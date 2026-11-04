@@ -64,7 +64,8 @@ impl ProjectionRuntime {
     }
 
     /// Runs every processor until `shutdown` is cancelled and all of them have stopped; dropping the future
-    /// cancels the token, so the processors stop on their own.
+    /// cancels the token, so the processors stop on their own. A runtime without processors waits for the token too:
+    /// a process without views lives until its stop like any other.
     pub async fn run(self, shutdown: CancellationToken) -> Result<(), ProjectionRuntimeError> {
         let _cancel_on_exit = shutdown.clone().drop_guard();
         let mut tasks = JoinSet::new();
@@ -81,6 +82,9 @@ impl ProjectionRuntime {
                 first.get_or_insert(ProjectionRuntimeError::Panicked { projection });
             }
         }
+        // The guard would cancel the token on the way out: without processors (or should every one end on its own)
+        // that would stop the process it runs in, so the runtime ends only once the stop was asked for.
+        shutdown.cancelled().await;
         first.map_or(Ok(()), Err)
     }
 }

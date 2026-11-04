@@ -195,7 +195,12 @@ impl Cqrsx {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{memory::InMemory, settings::SettingsError, setup::SetupError, test_support::*};
+    use crate::{
+        memory::InMemory,
+        settings::{Settings, SettingsError},
+        setup::SetupError,
+        test_support::*,
+    };
     use cqrsx::projection::checkpoint::CheckpointStore;
     use std::{
         future::{pending, ready},
@@ -351,6 +356,52 @@ mod tests {
             rows.iter().all(|row| row.owner.is_none()),
             "the processors gave their checkpoints back: {rows:?}"
         );
+    }
+
+    /// A process without views, the event store and the outbox alone, runs its tasks and lives until the signal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_process_without_views_runs_the_tasks_until_the_signal() {
+        let mailbox = Arc::new(Mailbox::default());
+        let cqrsx = Arc::new(
+            Cqrsx::with_settings(Settings::default())
+                .event_store(InMemory)
+                .module(shows_and_wallets_without_views)
+                .provide(mailbox.clone())
+                .build()
+                .await
+                .unwrap(),
+        );
+        cqrsx
+            .source("ui")
+            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .await
+            .unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut running = tokio::spawn({
+            let cqrsx = cqrsx.clone();
+            async move {
+                cqrsx
+                    .run(cqrsx.no_server(), async move {
+                        let _ = stopped.await;
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while mailbox.sent().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the task runtime ran the chain");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut running).await.is_err(),
+            "a process without views must live until its signal"
+        );
+        assert!(!cqrsx.stopping().is_cancelled(), "nothing but the signal stops it");
+        stop.send(()).unwrap();
+        assert_eq!(running.await.unwrap(), Ok(()));
     }
 
     #[test]

@@ -6,12 +6,24 @@ use cqrsx::{command::causation::CORRELATION_ID, journal::feed::Position};
 use cqrsx_fixtures::mongo::Mongo;
 #[cfg(feature = "operation-utils")]
 use cqrsx_framework::views::JournalTotals;
-use cqrsx_framework::{Cqrsx, build::BuildError, memory::InMemory, postgres::Postgres, settings::Defaults};
+use cqrsx_framework::{
+    Cqrsx,
+    build::BuildError,
+    memory::InMemory,
+    module::Module,
+    postgres::Postgres,
+    settings::Defaults,
+    setup::{Setup, SetupError},
+};
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
 
 /// The connections' name of these frameworks.
 const SHOP: Defaults = Defaults::new("shop-test", &[]);
+
+/// The table of the halls in PostgreSQL, in the shape `PostgresViewRepository` reads.
+const HALLS_TABLE: &str = "CREATE TABLE halls (view_id TEXT COLLATE \"C\" PRIMARY KEY, revision BIGINT CHECK (revision >= 0), \
+                           last_sequence BIGINT NOT NULL DEFAULT 0, payload JSON NOT NULL)";
 
 /// The URL of the fixture's database (its password is the fixture's).
 fn url(database: &Database) -> String {
@@ -135,13 +147,7 @@ async fn the_modules_run_on_postgres_with_their_views_in_mongodb() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
     let database = Database::new().await;
-    sqlx::raw_sql(
-        "CREATE TABLE halls (view_id TEXT COLLATE \"C\" PRIMARY KEY, revision BIGINT CHECK (revision >= 0), \
-         last_sequence BIGINT NOT NULL DEFAULT 0, payload JSON NOT NULL)",
-    )
-    .execute(&database.pool)
-    .await
-    .unwrap();
+    sqlx::raw_sql(HALLS_TABLE).execute(&database.pool).await.unwrap();
     let outbox = Arc::new(Outbox::default());
     let cqrsx = framework(url(&database), "unused".into(), &outbox)
         .projections(Postgres)
@@ -149,12 +155,78 @@ async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
         .await
         .unwrap();
     book_and_follow_the_chain(&cqrsx, &outbox).await;
-    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM projection_checkpoints WHERE projection = 'halls'")
+    assert_eq!(
+        halls_checkpoints(&database).await,
+        1,
+        "the checkpoint is a row of the database"
+    );
+    drop(cqrsx);
+    database.close().await;
+}
+
+/// The box office before its halls: the shows alone.
+fn box_office_without_halls(_: &Setup) -> Result<Module, SetupError> {
+    Ok(Module::new("box_office").aggregate::<Show>(()))
+}
+
+/// The number of checkpoint rows of the halls.
+async fn halls_checkpoints(database: &Database) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM projection_checkpoints WHERE projection = 'halls'")
         .fetch_one(&database.pool)
         .await
+        .unwrap()
+}
+
+/// A node of the event store and the outbox alone takes commands and runs their tasks; the halls added to a later
+/// assembly over the same database get their checkpoint then and apply the journal from its start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_view_added_later_applies_the_journal_from_its_start() {
+    let database = Database::new().await;
+    sqlx::raw_sql(HALLS_TABLE).execute(&database.pool).await.unwrap();
+    let outbox = Arc::new(Outbox::default());
+    let mail: Arc<Mailer> = outbox.clone();
+    let without_views = Cqrsx::from_lookup("SHOP", variables(url(&database), "unused".into()))
+        .defaults(SHOP)
+        .event_store(Postgres)
+        .module(box_office_without_halls)
+        .module(wallets)
+        .provide(mail)
+        .build()
+        .await
         .unwrap();
-    assert_eq!(stored, 1, "the checkpoint is a row of the database");
-    drop(cqrsx);
+    for (seat, fan) in [("A1", "fox"), ("A2", "panda")] {
+        let booking_id = Uuid::now_v7();
+        let book = BookSeat {
+            seat: seat.into(),
+            fan: fan.into(),
+            booking_id,
+        };
+        without_views
+            .source("ui")
+            .execute_with_id::<Show>(booking_id, &"s-1".into(), book)
+            .await
+            .unwrap();
+    }
+    assert_eq!(without_views.run_tasks().await, 4, "both steps and both e-mails");
+    assert_eq!(*outbox.0.lock().unwrap(), ["fox:A1", "panda:A2"]);
+    assert_eq!(halls_checkpoints(&database).await, 0, "no view, no checkpoint");
+    drop(without_views);
+
+    let with_halls = framework(url(&database), "unused".into(), &outbox)
+        .projections(Postgres)
+        .build()
+        .await
+        .unwrap();
+    with_halls.catch_up().await;
+    let hall = with_halls.view::<Hall>().get(&"s-1").await.unwrap().unwrap();
+    assert_eq!(
+        hall.view.seats,
+        BTreeMap::from([("A1".to_owned(), "fox".to_owned()), ("A2".to_owned(), "panda".to_owned())]),
+        "the bookings made before the view"
+    );
+    assert_eq!(with_halls.views().lag("halls").await.unwrap(), 0);
+    assert_eq!(halls_checkpoints(&database).await, 1, "the checkpoint came with the view");
+    drop(with_halls);
     database.close().await;
 }
 

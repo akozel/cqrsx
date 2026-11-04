@@ -353,6 +353,16 @@ pub(crate) fn wallets(_: &Setup) -> Result<Module, SetupError> {
         .task(SendMail, mail))
 }
 
+/// Both modules without their views: a node of the event store and the outbox alone.
+pub(crate) fn shows_and_wallets_without_views(_: &Setup) -> Result<Module, SetupError> {
+    Ok(Module::new("shows_and_wallets")
+        .aggregate::<Show>(())
+        .aggregate::<Wallet>(())
+        .provide(Arc::new(Mailbox::default()))
+        .task(RecordInWallet, TaskPolicy::default())
+        .task(SendMail, TaskPolicy::default()))
+}
+
 /// A builder over the stores in memory, for the journal and the views: what a test adds its modules to.
 pub(crate) fn memory_builder() -> Builder {
     Cqrsx::with_settings(Settings::default())
