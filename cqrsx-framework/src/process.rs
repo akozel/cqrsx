@@ -269,6 +269,7 @@ mod tests {
                 second: "5".into(),
             }),
             ServeError::Build(BuildError::ViewsWithoutJournal("MongoDB")),
+            ServeError::Build(BuildError::ViewTypeTwice("Hall")),
             ServeError::Build(BuildError::NoJournal),
             ServeError::Build(BuildError::ViewsWithoutStore),
             bind(io::ErrorKind::AddrInUse, "in use"),
@@ -299,6 +300,10 @@ mod tests {
             (
                 "invalid configuration: the views in MongoDB need the journal in PostgreSQL",
                 Configuration,
+            ),
+            (
+                "the view type `Hall` is registered twice: one view type, one aggregate type",
+                Defect,
             ),
             (
                 "invalid configuration: the framework has no journal: give the builder `event_store(..)`",

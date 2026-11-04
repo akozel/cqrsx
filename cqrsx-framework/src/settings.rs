@@ -33,6 +33,25 @@ use std::{
 };
 use thiserror::Error;
 
+/// `url` with the password of its user info replaced by `***`, for a log line or a description: the one way the
+/// framework prints a connection URL. The authority is what follows `://` up to the first `/`, `?` or `#`; its last `@`
+/// ends the user info, whose first `:` starts the password. A string without a scheme, a user info or a password is
+/// returned unchanged: an unparsable string is not this function's failure.
+pub fn redacted(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    let Some((user_info, host)) = authority.rsplit_once('@') else {
+        return url.to_owned();
+    };
+    let Some((user, _password)) = user_info.split_once(':') else {
+        return url.to_owned();
+    };
+    format!("{scheme}://{user}:***@{host}{tail}")
+}
+
 /// A snapshot of an aggregate every ten events.
 pub const DEFAULT_SNAPSHOT_EVERY: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 /// Events counted at most for how far a view is behind its journal: the cap of `count_after` on PostgreSQL.
@@ -625,6 +644,27 @@ mod tests {
     use super::*;
     use cqrsx::worker::runtime::worker_pool_config::{TaskWorkerPoolConfig, TaskWorkerPoolConfigError};
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn a_password_in_a_url_is_replaced_and_nothing_else_is() {
+        for (url, expected) in [
+            (
+                "postgresql://cqrsx:s3cret@localhost:5433/cqrsx",
+                "postgresql://cqrsx:***@localhost:5433/cqrsx",
+            ),
+            ("postgresql://cqrsx@host/db", "postgresql://cqrsx@host/db"),
+            ("mongodb://localhost:27017", "mongodb://localhost:27017"),
+            ("postgresql://u:p@ss@host/db", "postgresql://u:***@host/db"),
+            (
+                "mongodb+srv://u:pw@cluster.example.net/?retryWrites=true",
+                "mongodb+srv://u:***@cluster.example.net/?retryWrites=true",
+            ),
+            ("postgresql://host/db?user=a@b", "postgresql://host/db?user=a@b"),
+            ("just text", "just text"),
+        ] {
+            assert_eq!(redacted(url), expected, "{url}");
+        }
+    }
 
     /// What the demo of the repository sets where its variables are absent: the task runtime and the wake delay the moved
     /// tests of its configuration were written with.

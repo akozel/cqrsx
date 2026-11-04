@@ -195,27 +195,6 @@ impl Decide<Wallet> for Record {
     }
 }
 
-/// An aggregate no module registers: the type of a command the framework does not know.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Stranger;
-
-impl Aggregate for Stranger {
-    const TYPE: &'static str = "stranger";
-    type Id = String;
-    type Command = Record;
-    type Event = WalletEvent;
-    type Rejection = AlreadyRecorded;
-    type Rules = ();
-
-    fn apply(&mut self, _: WalletEvent) {}
-}
-
-impl Decide<Stranger> for Record {
-    fn decide(self, _: &Stranger, _: &()) -> Result<WalletEvent, AlreadyRecorded> {
-        Ok(WalletEvent::Recorded { seat: self.seat })
-    }
-}
-
 /// A recorded ticket is mailed to its fan.
 impl Reactions for Wallet {
     fn react(decided: &Decided<'_, Self>, then: &mut Then) {

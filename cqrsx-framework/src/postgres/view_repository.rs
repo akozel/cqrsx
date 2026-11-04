@@ -25,7 +25,7 @@ pub struct PostgresViewRepository<V, A> {
     list_sql: String,
     range_sql: String,
     pool: Pool<Postgres>,
-    _phantom: PhantomData<(V, A)>,
+    _phantom: PhantomData<fn() -> (V, A)>,
 }
 
 // By hand: a derive would require the view and the aggregate to be `Debug`. The pool prints its size and options,

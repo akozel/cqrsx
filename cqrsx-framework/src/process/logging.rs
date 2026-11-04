@@ -23,10 +23,16 @@ impl LoggingConfig {
         Self { level_filter }
     }
 
-    /// Preserve LevelFilter parsing, including case, numeric aliases and empty input.
+    /// `RUST_LOG` as `LevelFilter` parses it (case, numeric aliases), trimmed; blank counts as absent, as every other
+    /// variable of the framework does: `info`.
     pub fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self, LoggingError> {
-        let level = lookup("RUST_LOG").as_deref().unwrap_or("info").parse();
-        Ok(Self::new(level.map_err(LoggingError::Level)?))
+        let given = lookup("RUST_LOG");
+        let level = given
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("info");
+        Ok(Self::new(level.parse().map_err(LoggingError::Level)?))
     }
 
     pub fn from_env() -> Result<Self, LoggingError> {
@@ -126,11 +132,16 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            LoggingConfig::from_lookup(|_| Some(String::new())).unwrap().level_filter(),
-            LevelFilter::ERROR
-        );
-        for value in ["invalid", "6", "-1", " info ", "cqrsx=debug", "info,sqlx=warn"] {
+        for blank_or_padded in ["", "  ", " info "] {
+            assert_eq!(
+                LoggingConfig::from_lookup(|_| Some(blank_or_padded.into()))
+                    .unwrap()
+                    .level_filter(),
+                LevelFilter::INFO,
+                "{blank_or_padded:?}: blank counts as absent, a value is trimmed"
+            );
+        }
+        for value in ["invalid", "6", "-1", "cqrsx=debug", "info,sqlx=warn"] {
             let error = LoggingConfig::from_lookup(|_| Some(value.into())).unwrap_err();
             assert!(error.to_string().starts_with("RUST_LOG: "), "{error}");
             assert_eq!(error.cause(), FailureCause::Configuration);
@@ -170,6 +181,8 @@ mod tests {
             assert!(!tracing::dispatcher::has_been_set());
             let expected = std::env::var("RUST_LOG")
                 .ok()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| "info".into())
                 .parse::<tracing::level_filters::LevelFilter>();
             match (LoggingConfig::from_env(), expected) {

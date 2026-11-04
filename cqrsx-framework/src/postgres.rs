@@ -45,13 +45,13 @@ use self::{
 };
 use crate::{
     build::BuildError,
-    settings::{Settings, SettingsError, VariableReader, duration_text},
+    settings::{Settings, SettingsError, VariableReader, duration_text, redacted},
 };
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{collections::BTreeMap, num::NonZeroU32, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32, sync::Arc, time::Duration};
 
 /// The journal, the snapshots, the outbox and the task queue in PostgreSQL (`Builder::event_store`), or the views and
 /// their checkpoints (`Builder::projections`).
@@ -205,13 +205,26 @@ pub(crate) const VARIABLES: [&str; 5] = [
 /// checkpoints and the views in PostgreSQL, the count of a lag) under a statement timeout; the projection pool (the
 /// processors' reads of the journal) under the same timeout but apart from the commands' connections; the history pool
 /// (verify, the size of the journal, the history of one aggregate: feature `operation-utils`) without one.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PostgresSettings {
     url: String,
     main_pool_size: NonZeroU32,
     statement_timeout: StatementTimeout,
     history_pool_size: NonZeroU32,
     projection_pool_size: NonZeroU32,
+}
+
+// By hand: the URL holds a password, which a log line must not carry.
+impl fmt::Debug for PostgresSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PostgresSettings")
+            .field("url", &redacted(&self.url))
+            .field("main_pool_size", &self.main_pool_size)
+            .field("statement_timeout", &self.statement_timeout)
+            .field("history_pool_size", &self.history_pool_size)
+            .field("projection_pool_size", &self.projection_pool_size)
+            .finish()
+    }
 }
 
 impl Default for PostgresSettings {
@@ -314,7 +327,7 @@ impl PostgresSettings {
     /// The variables of these settings and the plan of the pools, in the order described.
     pub(crate) fn entries(&self, name: &dyn Fn(&str) -> String, application_name: &str) -> Vec<(String, String)> {
         let mut entries = vec![
-            (name(DATABASE_URL), self.url.clone()),
+            (name(DATABASE_URL), redacted(&self.url)),
             (name(DATABASE_MAIN_POOL_SIZE), self.main_pool_size.to_string()),
             (name(DATABASE_STATEMENT_TIMEOUT_MS), self.statement_timeout.to_string()),
             (name(DATABASE_HISTORY_POOL_SIZE), self.history_pool_size.to_string()),
@@ -425,6 +438,26 @@ mod tests {
     use super::*;
     use crate::settings::{Defaults, Settings};
     use std::{collections::HashMap, num::NonZeroUsize};
+
+    #[test]
+    fn the_settings_print_and_describe_their_url_without_the_password() {
+        let settings = PostgresSettings::try_new(
+            "postgresql://cqrsx:s3cret@localhost:5433/cqrsx",
+            DEFAULT_MAX_CONNECTIONS,
+            StatementTimeout::Default,
+            DEFAULT_HISTORY_POOL_SIZE,
+            DEFAULT_PROJECTION_POOL_SIZE,
+        )
+        .unwrap();
+        let printed = format!("{settings:?}");
+        assert!(
+            !printed.contains("s3cret") && printed.contains("cqrsx:***@localhost"),
+            "{printed}"
+        );
+        let entries = settings.entries(&|name| name.to_owned(), "cqrsx");
+        assert_eq!(entries[0].1, "postgresql://cqrsx:***@localhost:5433/cqrsx");
+        assert_eq!(settings.url(), "postgresql://cqrsx:s3cret@localhost:5433/cqrsx");
+    }
 
     /// The table of the halls, in the shape `PostgresViewRepository` reads.
     #[cfg(feature = "projections-postgres")]

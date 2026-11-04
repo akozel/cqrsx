@@ -62,7 +62,7 @@ use cqrsx_framework::{
     Cqrsx,
     build::{BuildError, Builder},
     memory::InMemory,
-    settings::{Settings, duration_text},
+    settings::{Settings, duration_text, redacted},
     setup::Setup,
     views::JournalTotals,
 };
@@ -259,7 +259,7 @@ fn checkpoint_keys() -> Vec<CheckpointKey> {
 async fn effective_configuration() -> String {
     let config = Config::from_lookup(|_| None).unwrap();
     let cqrsx = config.framework().build().await.unwrap();
-    render(cqrsx.description())
+    render(cqrsx.description().clone())
 }
 
 /// The keys of the settings read from a variable: the names of the variables.
@@ -298,10 +298,19 @@ fn the_golden_configuration_is_what_env_example_documents() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.env.example");
     let example = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     // `# NAME=value`: every variable has a default, the commented line shows it.
-    let documented: BTreeMap<&str, &str> = example
+    // The golden file never holds a password: a URL or URI of the example is redacted as the description does.
+    let documented: BTreeMap<&str, String> = example
         .lines()
         .filter_map(|line| line.strip_prefix("# ")?.split_once('='))
         .filter(|(name, _)| name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .map(|(name, value)| {
+            let documented = if name.ends_with("_URL") || name.ends_with("_URI") {
+                redacted(value)
+            } else {
+                value.to_owned()
+            };
+            (name, documented)
+        })
         .collect();
     let golden = parse(EFFECTIVE_CONFIG);
     for name in variables(EFFECTIVE_CONFIG) {
@@ -315,7 +324,7 @@ fn the_golden_configuration_is_what_env_example_documents() {
             value.to_owned()
         };
         assert_eq!(
-            documented.get(name).copied(),
+            documented.get(name).map(String::as_str),
             Some(in_unit.as_str()),
             "{name}: .env.example and tests/golden/effective_config.txt"
         );

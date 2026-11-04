@@ -1,5 +1,6 @@
 //! The stores of the framework in memory, over `cqrsx::memory` (the core's feature `test-utils`, which this feature
 //! enables); `InMemory` lets a builder choose them.
+use crate::build::BuildError;
 use cqrsx::{
     domain::aggregate::Aggregate,
     memory::{
@@ -52,12 +53,27 @@ impl MemoryViewStore {
     }
 
     /// The repository of the view `V` in memory, made on the first call.
-    pub(crate) fn documents<V: View<A> + 'static, A: Aggregate + 'static>(&mut self) -> Arc<MemoryViewRepository<V, A>> {
+    ///
+    /// # Errors
+    /// [`BuildError::ViewTypeTwice`] when the type was installed for another aggregate type: the build refuses that
+    /// before, so this is a violated invariant.
+    pub(crate) fn documents<V: View<A> + 'static, A: Aggregate + 'static>(
+        &mut self,
+    ) -> Result<Arc<MemoryViewRepository<V, A>>, BuildError> {
         let documents = self
             .documents
             .entry(TypeId::of::<V>())
             .or_insert_with(|| Arc::new(MemoryViewRepository::<V, A>::default()));
-        documents.clone().downcast().unwrap_or_default()
+        documents.clone().downcast().map_err(|_| {
+            let view = std::any::type_name::<V>();
+            tracing::error!(
+                component = "framework",
+                operation = "install_view",
+                view_type = view,
+                "the view type is installed for two aggregate types"
+            );
+            BuildError::ViewTypeTwice(view)
+        })
     }
 
     /// The repository of the view `V` if a view of that type was installed.

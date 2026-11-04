@@ -305,7 +305,7 @@ impl Journal {
         match self {
             #[cfg(feature = "test-utils")]
             Self::Memory { journal, views } => {
-                let documents = views.documents::<V, A>();
+                let documents = views.documents::<V, A>()?;
                 let checkpoints = views.checkpoints.clone();
                 let journal = journal.journal.clone();
                 parts.register::<V, A, _, _, _, _, _>(
@@ -323,7 +323,7 @@ impl Journal {
                 #[cfg(feature = "test-utils")]
                 ViewStore::Memory(views) => {
                     let (feed, history, counter) = pools.view_readers();
-                    let (documents, checkpoints) = (views.documents::<V, A>(), views.checkpoints.clone());
+                    let (documents, checkpoints) = (views.documents::<V, A>()?, views.checkpoints.clone());
                     parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history, counter);
                     Ok(())
                 }

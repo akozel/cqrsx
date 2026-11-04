@@ -62,6 +62,9 @@ pub enum BuildError {
     AggregateTwice(&'static str),
     #[error("the view `{0}` is registered twice: one projection per name")]
     ViewTwice(&'static str),
+    /// A view type registered for two aggregate types: a query names the view type only, so it could read one of them.
+    #[error("the view type `{0}` is registered twice: one view type, one aggregate type")]
+    ViewTypeTwice(&'static str),
     #[error("the module `{0}` registers a second observer of the commands or of the processors")]
     ObserverTwice(&'static str),
     /// One key of the framework's description ([`Cqrsx::description`]) with two values: from the framework's settings, a module
@@ -123,6 +126,7 @@ impl BuildError {
             | Self::ViewsWithoutStore => FailureCause::Configuration,
             Self::AggregateTwice(_)
             | Self::ViewTwice(_)
+            | Self::ViewTypeTwice(_)
             | Self::ObserverTwice(_)
             | Self::DescribedTwice { .. }
             | Self::Policy(_)
@@ -369,8 +373,11 @@ impl Builder {
         let described = merge_described(settings.entries().into_iter().chain(setup.described()))?;
         let (mut dependencies, mut command_observer, mut projection_observer) = (Dependencies::default(), None, None);
         let mut endpoints = Vec::new();
+        // Merged here, before any store is opened: axum panics on two modules routing one path.
+        #[cfg(feature = "axum")]
+        let mut routes = ::axum::Router::new();
         let mut policies = Policies::builder();
-        let (mut registered, mut named) = (HashSet::new(), HashSet::new());
+        let (mut registered, mut named, mut view_types) = (HashSet::new(), HashSet::new(), HashSet::new());
         let (mut aggregates, mut views, mut adapters) = (Vec::new(), Vec::new(), Vec::new());
         for module in modules {
             for entry in module.aggregates {
@@ -385,6 +392,10 @@ impl Builder {
                     .insert(entry.name)
                     .then_some(())
                     .ok_or(BuildError::ViewTwice(entry.name))?;
+                view_types
+                    .insert(entry.id)
+                    .then_some(())
+                    .ok_or(BuildError::ViewTypeTwice(entry.type_name))?;
                 views.push(entry);
             }
             for task in module.tasks {
@@ -404,6 +415,10 @@ impl Builder {
                 }
             }
             endpoints.extend(module.endpoints);
+            #[cfg(feature = "axum")]
+            for module_routes in module.routes {
+                routes = routes.merge(module_routes);
+            }
         }
         Ok(Assembly {
             owner: settings.node_name().map_or_else(|| Uuid::new_v4().to_string(), str::to_owned),
@@ -414,6 +429,8 @@ impl Builder {
             projection_observer,
             described,
             endpoints,
+            #[cfg(feature = "axum")]
+            routes,
             aggregates,
             views,
             adapters,
@@ -435,8 +452,7 @@ impl Assembly {
         let journal = stores.open(event_store, &self.settings, &names).await?;
         let mut cqrsx = self.over(journal);
         for entry in aggregates {
-            // The rules are gone only when a test took them.
-            entry.rules.map_or(Ok(()), |rules| (entry.install)(&mut cqrsx, rules))?;
+            (entry.install)(&mut cqrsx)?;
         }
         for entry in views {
             (entry.install)(&mut cqrsx)?;
@@ -468,6 +484,8 @@ impl Assembly {
             journal,
             processors: Mutex::new(ProjectionRuntime::new()),
             endpoints: self.endpoints,
+            #[cfg(feature = "axum")]
+            routes: self.routes,
             _stop: shutdown.clone().drop_guard(),
             shutdown,
         }
@@ -511,6 +529,9 @@ pub(crate) struct Assembly {
     described: BTreeMap<String, String>,
     /// The endpoints of every module in the order the modules were registered.
     endpoints: Vec<Box<dyn Any + Send + Sync>>,
+    /// The routes of every module, merged in the order the modules were registered.
+    #[cfg(feature = "axum")]
+    routes: ::axum::Router<Arc<Cqrsx>>,
     aggregates: Vec<AggregateEntry>,
     views: Vec<ViewEntry>,
     adapters: Vec<BoxedTaskAdapter>,
@@ -539,13 +560,6 @@ impl Assembly {
     /// The names of the views, in the order of the assembly.
     pub(crate) fn view_names(&self) -> Vec<&'static str> {
         self.views.iter().map(|entry| entry.name).collect()
-    }
-
-    #[cfg(test)]
-    /// The rules of the aggregate type `A`, once.
-    pub(crate) fn take_rules<A: Aggregate + 'static>(&mut self) -> Option<A::Rules> {
-        let entry = self.aggregates.iter_mut().find(|entry| entry.id == TypeId::of::<A>())?;
-        entry.rules.take()?.downcast::<A::Rules>().ok().map(|rules| *rules)
     }
 
     #[cfg(test)]
@@ -584,19 +598,15 @@ impl Assembly {
 impl Cqrsx {
     /// Installs the executor of `A` over the framework's journal, with the rules its module registered: one per aggregate
     /// type, shared by the entry points (`source(..).execute`) and the task handlers (`ctx.execute`).
-    pub(crate) fn install_aggregate<A>(&mut self, rules: Box<dyn Any + Send>) -> Result<(), BuildError>
+    pub(crate) fn install_aggregate<A>(&mut self, rules: A::Rules) -> Result<(), BuildError>
     where
         A: Reactions + Clone + 'static,
         A::Command: Command + Clone,
         A::Rejection: Rejection + Send + 'static,
     {
-        // The entry of `A` holds the rules of `A`.
-        let Ok(rules) = rules.downcast::<A::Rules>() else {
-            return Ok(());
-        };
         let settings = &self.settings;
         let parts = ExecutorParts::<A> {
-            rules: *rules,
+            rules,
             conflict_retry: settings.conflict_retry(),
             lock_limits: settings.lock_limits(),
             planner: ReactionsPlanner::<A>::new(self.policies.clone()),
@@ -826,6 +836,39 @@ mod tests {
                 .err(),
             Some(BuildError::AggregateTwice("show"))
         ));
+    }
+
+    /// One view type that is the view of two aggregate types under two names.
+    #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Totals;
+
+    impl View<Show> for Totals {
+        const NAME: &'static str = "show_totals";
+
+        fn apply(&mut self, _: &cqrsx::domain::event::EventEnvelope<Show>) {}
+    }
+
+    impl View<Wallet> for Totals {
+        const NAME: &'static str = "wallet_totals";
+
+        fn apply(&mut self, _: &cqrsx::domain::event::EventEnvelope<Wallet>) {}
+    }
+
+    #[test]
+    fn a_view_type_registered_for_two_aggregate_types_is_refused() {
+        let twice = module(|module| module.view::<Totals, Show>().view::<Totals, Wallet>());
+        let refused = refusal(memory_builder().module(twice));
+        assert!(
+            matches!(refused, BuildError::ViewTypeTwice(name) if name.ends_with("Totals")),
+            "{refused:?}"
+        );
+        assert_eq!(refused.cause(), FailureCause::Defect);
+        assert!(
+            refused
+                .to_string()
+                .ends_with("is registered twice: one view type, one aggregate type"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -1258,13 +1301,6 @@ mod tests {
         assert_eq!(assembly.aggregate_types(), ["show", "wallet"]);
         assert_eq!(assembly.view_names(), ["halls", "tickets"]);
         assert_eq!(assembly.settings().snapshot_every().get(), 10);
-        assert_eq!(assembly.take_rules::<Show>(), Some(()));
-        assert_eq!(assembly.take_rules::<Show>(), None, "once");
-        assert_eq!(
-            assembly.take_rules::<Stranger>(),
-            None,
-            "not an aggregate type of the modules"
-        );
         assert_eq!(assembly.policies().max_attempts(&TaskFormat::of::<MailTicket>()).get(), 6);
         assert_eq!(*assembly.dependency::<String>().unwrap(), "extra");
         assert!(assembly.dependency::<u8>().is_err());

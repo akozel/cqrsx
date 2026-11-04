@@ -78,6 +78,17 @@ async fn a_row_is_claimed_by_one_owner_until_it_is_released_or_its_lease_runs_ou
 }
 
 #[tokio::test]
+async fn a_recorded_failure_keeps_at_most_2048_characters() {
+    let db = Database::new().await;
+    let store = PostgresCheckpointStore::new(db.pool.clone());
+    store.register(&key()).await.unwrap();
+    let owner = store.claim(&key(), "a", LONG).await.unwrap().unwrap();
+    assert!(store.record_failure(&key(), owner.token, &"é".repeat(10_000)).await.unwrap());
+    let row = store.status(Some("halls")).await.unwrap().remove(0);
+    assert_eq!(row.last_error.map(|text| text.chars().count()), Some(2048));
+}
+
+#[tokio::test]
 async fn advance_moves_only_forward_counts_a_repeat_once_and_clears_the_failures() {
     let db = Database::new().await;
     let store = PostgresCheckpointStore::new(db.pool.clone());

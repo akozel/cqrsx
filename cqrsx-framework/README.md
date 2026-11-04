@@ -334,7 +334,7 @@ async fn main() -> ExitCode {
 | `event-store-postgres` | the event store (the journal, the snapshots, the outbox and the task queue) in PostgreSQL: the marker `Postgres` of `Builder::event_store`, and the module `postgres` with the stores, the pools and the schemas | yes |
 | `projections-postgres` | the views and the checkpoints of their processors in PostgreSQL: the marker `Postgres` of `Builder::projections`; includes `event-store-postgres` | no |
 | `projections-mongodb` | the views and the checkpoints of their processors in MongoDB: the marker `MongoDb` of `Builder::projections`, and the module `mongodb`; includes `event-store-postgres` | no |
-| `axum` | the HTTP API over axum 0.8: `Module::routes`, `Cqrsx::router` (with `TraceLayer`) and the server `axum::server`; the process (logger, shutdown signals, the coordinated stop of the server, the task runtime and the processors) is the crate's own, whatever the feature. `Cqrsx::run` takes any server (or `Cqrsx::no_server()` for a process without one), and `Module::endpoints` holds a module's endpoints in the type of a server the application brings (gRPC, MQTT) | no |
+| `axum` | the HTTP API over axum 0.8: `Module::routes`, `Cqrsx::router` (with `TraceLayer`) and the server `axum::server`; the process (logger, shutdown signals, the coordinated stop of the server, the task runtime and the processors) is the crate's own, whatever the feature. `Cqrsx::run` takes any server (or `Cqrsx::no_server()` for a process without one), and `Module::endpoints` holds a module's endpoints in the type of a server the application brings (gRPC, MQTT); the routes of the modules are merged when the framework is assembled, so two modules routing one path fail `build` with axum's panic before any store is opened | no |
 | `operation-utils` | the operations that read without a bound or change the read side: `Cqrsx::history` and `Cqrsx::dispatcher`; `Views::{totals, verify, count_after, request_rebuild, request_rebuild_key}`; `ViewQuery::rebuild`. The criterion is the API rule in [components](../doc/components.md#naming-and-integration-rules) | no |
 | `test-utils` | the framework in memory: the marker `memory::InMemory` for `Builder::event_store` and `Builder::projections`, and the helpers of a test that drives it: `Cqrsx::{run_tasks, catch_up}` and the raw stores, `journal`, `outbox`, `checkpoints`, `documents::<V, A>` (the stores themselves come with the core's feature `test-utils`, which this one enables). An application enables it in `[dev-dependencies]`; the crate's own tests have it. The criterion is the API rule in [components](../doc/components.md#naming-and-integration-rules) | no |
 
@@ -387,7 +387,7 @@ The table lists every variable with the library's default, as `Settings::descrip
 | `OUTBOX_STORAGE_TIMEOUT_MS` | `6 s` | the budget of one call to the task queue's storage: a claim, a settlement, a recovery |
 | `OUTBOX_WORKER_RESTART_LIMIT` | `20` | task workers that die this many times within the window stop the task runtime and the process (code 75) instead of restarting in a loop |
 | `OUTBOX_WORKER_RESTART_WINDOW_MS` | `10 s` | the window of `OUTBOX_WORKER_RESTART_LIMIT` |
-| `DATABASE_URL` | `postgresql://cqrsx:cqrsx@localhost:5433/cqrsx` | the PostgreSQL database (feature `event-store-postgres`) |
+| `DATABASE_URL` | `postgresql://cqrsx:***@localhost:5433/cqrsx` | the PostgreSQL database (feature `event-store-postgres`) |
 | `DATABASE_MAIN_POOL_SIZE` | `10` | connections for the commands, the task queue, the checkpoints and the views in PostgreSQL |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `4 s` | the statement timeout of the main and the projection pools; 0: no cap |
 | `DATABASE_HISTORY_POOL_SIZE` | `1` | connections for whole-history reads: verify, the size of the journal, the history of one aggregate (feature `operation-utils`) |
@@ -399,8 +399,9 @@ The table lists every variable with the library's default, as `Settings::descrip
 
 `Cqrsx::description()` (and `Settings::description()`) lists the values a running framework uses under the same names,
 with the values derived from them under dotted names in lower case (`outbox.lease_budget`, the plan of each pool:
-`postgres.main.max_connections`, …) and the keys its modules describe. It holds `DATABASE_URL` as given, password
-included.
+`postgres.main.max_connections`, …) and the keys its modules describe. `DATABASE_URL` and `MONGODB_URI` are described
+with the password replaced by `***` (`settings::redacted`); `Settings` and the settings of the stores print the same
+way.
 
 ## Testing
 
@@ -414,7 +415,7 @@ framework in memory need the feature `test-utils` in the test's `[dev-dependenci
 ### Logs
 
 `Builder::serve` installs the process logger: `RUST_LOG` is one level (`error`, `warn`, `info`, `debug`, `trace` or `off`,
-default `info`), not a list of directives. An application that does not call `Builder::serve` installs a `tracing` subscriber of
+default `info`; blank counts as absent), not a list of directives. An application that does not call `Builder::serve` installs a `tracing` subscriber of
 its own. A log line names the failure by category and code (`storage_category`, `storage_code`), never by the message of a
 driver or the data of a command. The logger of `serve` also logs every panic of the process as `panicked` with its place
 and thread, without its text (the standard hook still prints it to stderr).
@@ -484,7 +485,7 @@ own process only; the others find it at their next poll (`PROJECTION_POLL_MS`).
 ### Errors of building and serving
 
 `build` fails with a `BuildError`: a setting (`Settings`, the variable named), a module's refusal (`Setup`), an
-aggregate type, a view, an observer or a task type registered twice, one key of the description with two values, the
+aggregate type, a view or a view type, an observer or a task type registered twice, one key of the description with two values, the
 task handlers refused, no journal (`event_store(..)` not called), views with no store (`projections(..)` not called),
 views in a database over a journal in memory, a URL or URI that does not parse, a database not reachable (each pool
 named), a table missing or lacking a column (`Schema`, the table named), a MongoDB that does not answer or refuses.

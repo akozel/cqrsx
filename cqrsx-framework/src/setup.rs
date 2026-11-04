@@ -106,6 +106,7 @@ impl Setup {
     /// dotted name in lower case (`mail.request_timeout`). A key has one value: described again with the same value (two
     /// modules reading one shared variable) it is one entry, with another value, by this module, another one or the
     /// framework's settings, it fails the framework's build ([`BuildError::DescribedTwice`](super::build::BuildError)).
+    /// A value that holds a secret (a URL with a password) is described through [`redacted`](crate::settings::redacted).
     pub fn describe(&self, key: impl Into<String>, value: impl Into<String>) {
         let mut described = lock(&self.described, "setup descriptions");
         described.push((key.into(), value.into()));

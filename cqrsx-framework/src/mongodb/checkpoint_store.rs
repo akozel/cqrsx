@@ -313,7 +313,7 @@ impl CheckpointStore for MongoDbCheckpointStore {
     async fn record_failure(&self, key: &CheckpointKey, token: LeaseToken, error: &str) -> Result<bool, CheckpointError> {
         let update = doc! {
             "failures": { "$add": ["$failures", 1_i64] },
-            "last_error": literal(error),
+            "last_error": literal(&crate::diagnostics::last_error(error)),
             "updated_at": "$$NOW",
         };
         self.fenced("record_failure", owned(key, token), update).await

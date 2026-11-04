@@ -72,6 +72,9 @@ pub struct Cqrsx {
     processors: Mutex<ProjectionRuntime>,
     /// The endpoints of every module in the order the modules were registered.
     endpoints: Vec<Box<dyn Any + Send + Sync>>,
+    /// The routes of every module, merged when the framework was assembled.
+    #[cfg(feature = "axum")]
+    routes: ::axum::Router<Arc<Cqrsx>>,
     shutdown: CancellationToken,
     /// Cancels `shutdown` when the framework is dropped.
     _stop: DropGuard,
@@ -135,8 +138,8 @@ impl Cqrsx {
 
     /// The settings of the framework ([`Settings::description`]) and what its modules read and described, by key. A key has
     /// one value: the build refuses one described twice with two ([`BuildError::DescribedTwice`](build::BuildError)).
-    pub fn description(&self) -> BTreeMap<String, String> {
-        self.described.clone()
+    pub fn description(&self) -> &BTreeMap<String, String> {
+        &self.described
     }
 
     /// A token cancelled once the framework stops (it is served no more, or dropped); cancelling it stops nothing. A

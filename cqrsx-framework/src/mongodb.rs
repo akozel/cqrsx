@@ -20,7 +20,7 @@ pub mod view_repository;
 use crate::{
     build::BuildError,
     process::FailureCause,
-    settings::{Settings, SettingsError, VariableReader, duration_text},
+    settings::{Settings, SettingsError, VariableReader, duration_text, redacted},
 };
 use ::mongodb::{
     Client, Database,
@@ -28,7 +28,7 @@ use ::mongodb::{
     options::ClientOptions,
 };
 use cqrsx::journal::PersistenceError;
-use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32, time::Duration};
 
 /// The views and their checkpoints in MongoDB (`Builder::projections`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -207,11 +207,22 @@ pub(crate) fn client_failure_cause(error: &Error) -> FailureCause {
 }
 
 /// The client of a framework with its views in MongoDB and their database.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MongoDbSettings {
     uri: String,
     pool_size: NonZeroU32,
     database: String,
+}
+
+// By hand: the URI may hold a password, which a log line must not carry.
+impl fmt::Debug for MongoDbSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MongoDbSettings")
+            .field("uri", &redacted(&self.uri))
+            .field("pool_size", &self.pool_size)
+            .field("database", &self.database)
+            .finish()
+    }
 }
 
 impl Default for MongoDbSettings {
@@ -265,7 +276,7 @@ impl MongoDbSettings {
     /// The variables of these settings and the plan of the client, in the order described.
     pub(crate) fn entries(&self, name: &dyn Fn(&str) -> String, application_name: &str) -> Vec<(String, String)> {
         let mut entries = vec![
-            (name(MONGODB_URI), self.uri.clone()),
+            (name(MONGODB_URI), redacted(&self.uri)),
             (name(MONGODB_POOL_SIZE), self.pool_size.to_string()),
             (name(MONGODB_DATABASE), self.database.clone()),
         ];
@@ -316,6 +327,23 @@ impl ClientPlan {
 mod tests {
     use super::*;
     use crate::settings::{Defaults, Settings};
+
+    #[test]
+    fn the_settings_print_and_describe_their_uri_without_the_password() {
+        let settings = MongoDbSettings::new(
+            "mongodb://u:s3cret@localhost:27017",
+            DEFAULT_MONGODB_POOL_SIZE,
+            DEFAULT_MONGODB_DATABASE,
+        );
+        let printed = format!("{settings:?}");
+        assert!(
+            !printed.contains("s3cret") && printed.contains("u:***@localhost"),
+            "{printed}"
+        );
+        let entries = settings.entries(&|name| name.to_owned(), "cqrsx");
+        assert_eq!(entries[0].1, "mongodb://u:***@localhost:27017");
+        assert_eq!(settings.uri(), "mongodb://u:s3cret@localhost:27017");
+    }
 
     fn pool_size(value: Option<&str>) -> Result<NonZeroU32, SettingsError> {
         let lookup = |name: &str| {

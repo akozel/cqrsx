@@ -43,7 +43,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 /// The longest reason a settlement keeps, as the PostgreSQL queue keeps it.
-const MAX_REASON_CHARS: usize = 2048;
+pub(crate) const MAX_REASON_CHARS: usize = 2048;
 
 /// The reason a recovered task keeps.
 const LEASE_EXPIRED: &str = "worker lease expired";
