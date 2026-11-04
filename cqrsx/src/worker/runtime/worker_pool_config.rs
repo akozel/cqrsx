@@ -284,9 +284,11 @@ impl TaskWorkerPoolConfig {
             .worker_restart_window(restart_window)
             .build()
     }
-    /// Conservative healthy-pool budget: lease > 2*S + H + margin + ceil(Q/C)*(H+S).
-    /// Queue time consumes the original lease; per-delivery deadline checks remain mandatory.
-    pub fn validate_for_storage_timeout(&self, storage_timeout: Duration) -> Result<(), TaskWorkerPoolConfigError> {
+    /// What the lease must exceed, a conservative healthy-pool budget: 2·S + H + margin + ⌈Q/C⌉·(H + S) for the storage
+    /// timeout S (a claim and a settlement), the handler timeout H, the safety margin, the buffer capacity Q and the
+    /// concurrency C (every wave of the buffer ahead of a delivery). Queue time consumes the original lease; per-delivery
+    /// deadline checks remain mandatory.
+    pub fn required_lease(&self, storage_timeout: Duration) -> Result<Duration, TaskWorkerPoolConfigError> {
         if storage_timeout.is_zero() {
             return Err(TaskWorkerPoolConfigError::ZeroStorageTimeout);
         }
@@ -302,13 +304,16 @@ impl TaskWorkerPoolConfig {
         let queued_seconds =
             u64::try_from(queued_nanos / 1_000_000_000).map_err(|_| TaskWorkerPoolConfigError::LeaseBudgetOverflow)?;
         let queued = Duration::new(queued_seconds, (queued_nanos % 1_000_000_000) as u32);
-        let required = storage_timeout
+        storage_timeout
             .checked_mul(2)
             .and_then(|budget| budget.checked_add(self.handler_timeout))
             .and_then(|budget| budget.checked_add(LEASE_SAFETY_MARGIN))
             .and_then(|budget| budget.checked_add(queued))
-            .ok_or(TaskWorkerPoolConfigError::LeaseBudgetOverflow)?;
-        if self.lease <= required {
+            .ok_or(TaskWorkerPoolConfigError::LeaseBudgetOverflow)
+    }
+    /// The lease is longer than [`required_lease`](Self::required_lease) for the storage timeout.
+    pub fn validate_for_storage_timeout(&self, storage_timeout: Duration) -> Result<(), TaskWorkerPoolConfigError> {
+        if self.lease <= self.required_lease(storage_timeout)? {
             return Err(TaskWorkerPoolConfigError::LeaseTooShort);
         }
         Ok(())
@@ -700,5 +705,52 @@ mod tests {
             Err(TaskWorkerPoolConfigError::LeaseTooShort)
         );
         build(256, 75).validate_for_storage_timeout(Duration::from_secs(6)).unwrap();
+    }
+
+    #[test]
+    fn the_required_lease_is_the_bound_the_validation_checks() {
+        let sized = |concurrency, queue, handler_ms, lease_ms| {
+            pool(
+                concurrency,
+                queue,
+                Duration::from_secs(1),
+                Duration::from_millis(handler_ms),
+                Duration::from_millis(lease_ms),
+            )
+            .unwrap()
+        };
+        // The demo's settings: 2·3 + 5 + 5 + 1·(5 + 3) s.
+        let demo = sized(2, 2, 5000, 30_000);
+        assert_eq!(demo.required_lease(Duration::from_secs(3)), Ok(Duration::from_secs(24)));
+        // More than one wave: 2·1.5 + 2 + 5 + 3·(2 + 1.5) s.
+        let waves = sized(2, 5, 2000, 60_000);
+        assert_eq!(
+            waves.required_lease(Duration::from_millis(1500)),
+            Ok(Duration::from_millis(20_500))
+        );
+        for (config, storage) in [(demo.clone(), Duration::from_secs(3)), (waves, Duration::from_millis(1500))] {
+            let required = config.required_lease(storage).unwrap();
+            let with_lease = |lease| {
+                pool(
+                    config.concurrency(),
+                    config.buffer_capacity(),
+                    config.poll_interval(),
+                    config.handler_timeout(),
+                    lease,
+                )
+                .unwrap()
+                .validate_for_storage_timeout(storage)
+            };
+            assert_eq!(with_lease(required), Err(TaskWorkerPoolConfigError::LeaseTooShort));
+            assert_eq!(with_lease(required + Duration::from_nanos(1)), Ok(()));
+        }
+        assert_eq!(
+            demo.required_lease(Duration::ZERO),
+            Err(TaskWorkerPoolConfigError::ZeroStorageTimeout)
+        );
+        assert_eq!(
+            demo.required_lease(Duration::MAX),
+            Err(TaskWorkerPoolConfigError::LeaseBudgetOverflow)
+        );
     }
 }

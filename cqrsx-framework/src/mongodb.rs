@@ -20,7 +20,7 @@ pub mod view_repository;
 use crate::{
     build::BuildError,
     process::FailureCause,
-    settings::{Settings, SettingsError, VariableReader, duration_text, redacted},
+    settings::{Settings, SettingsError, duration_text, redacted, variables::VariableReader},
 };
 use ::mongodb::{
     Client, Database,

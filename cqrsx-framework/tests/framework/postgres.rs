@@ -12,9 +12,12 @@ use cqrsx_framework::{
     build::BuildError,
     memory::InMemory,
     module::Module,
-    postgres::Postgres,
+    postgres::{
+        DEFAULT_HISTORY_POOL_SIZE, DEFAULT_PROJECTION_POOL_SIZE, Postgres, PostgresSettings,
+        pool::{DEFAULT_MAX_CONNECTIONS, StatementTimeout},
+    },
     process::{FailureCause, ServeError},
-    settings::Defaults,
+    settings::{Defaults, Settings},
     setup::{Setup, SetupError},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -349,6 +352,36 @@ async fn the_framework_opens_its_pools_as_the_plan_says() {
         ));
         assert_eq!(error.cause(), FailureCause::Configuration);
     }
+    database.close().await;
+}
+
+/// G-29: settings built by hand name the database and the connections: no variable, no `DATABASE_URL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_built_by_hand_name_the_database_and_the_connections() {
+    let database = Database::new().await;
+    let postgres = PostgresSettings::try_new(
+        url(&database),
+        DEFAULT_MAX_CONNECTIONS,
+        StatementTimeout::Default,
+        DEFAULT_HISTORY_POOL_SIZE,
+        DEFAULT_PROJECTION_POOL_SIZE,
+    )
+    .unwrap();
+    let settings = Settings::default()
+        .with_postgres(postgres)
+        .with_application_name("shop-by-hand");
+    let cqrsx = Cqrsx::with_settings(settings)
+        .event_store(Postgres)
+        .projections(InMemory)
+        .build()
+        .await
+        .unwrap();
+    let opened: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'shop-by-hand'")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    assert_eq!(opened, 3, "the three pools, under the name given by hand");
+    drop(cqrsx);
     database.close().await;
 }
 

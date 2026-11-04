@@ -338,7 +338,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
   <h2>The lease budget</h2>
   <p class="prose">A task's lease starts at the claim, not when a worker takes it: time in the buffer is spent from the lease. So the runtime refuses to start unless the lease covers the worst healthy case, checked by <code>TaskRuntimeConfig::try_new</code>: a claim and a settlement (two storage timeouts S), the handler (H), the margin, and every wave of the buffer ahead of the task, ⌈Q / C⌉ times a handler and a settlement.</p>
   <div class="math">
-    <div><span class="k">Rule</span><span class="v">lease &gt; 2·S + H + 5 s + ⌈Q/C⌉·(H + S)</span><span class="d"><code>validate_for_storage_timeout</code></span></div>
+    <div><span class="k">Rule</span><span class="v">lease &gt; 2·S + H + 5 s + ⌈Q/C⌉·(H + S)</span><span class="d"><code>required_lease</code>, checked by <code>validate_for_storage_timeout</code></span></div>
     <div><span class="k">Library defaults</span><span class="v">60 s &gt; 53 s</span><span class="d">S 6 s, H 15 s, Q = C = 128: 12 + 15 + 5 + 21</span></div>
     <div><span class="k">Demo</span><span class="v">30 s &gt; 24 s</span><span class="d">S 3 s, H 5 s, Q = C = 2: 6 + 5 + 5 + 8</span></div>
   </div>

@@ -357,6 +357,39 @@ are, with the application's `Defaults` where a variable is absent. A variable of
 absent when blank; a value that does not parse or is out of its bounds fails the build and names its variable. A
 module reads its own variables through its `Setup`, under the same prefix.
 
+Settings can also be built by hand, without a variable: `Settings::try_new(..)` checks the lock limits against the handler
+timeout, and the `with_*` methods set the rest (`with_postgres`, `with_mongodb`, `with_application_name`, `with_http_addr`,
+`with_lag_cap`, `with_status_timeout`, `with_conflict_retry`, `with_node_name`). They check nothing, since their values
+come already checked (`PostgresSettings::try_new`, `NonZeroU64`).
+
+```rust
+# #[cfg(feature = "event-store-postgres")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use cqrsx_framework::{
+    Cqrsx,
+    postgres::{
+        DEFAULT_HISTORY_POOL_SIZE, DEFAULT_PROJECTION_POOL_SIZE, Postgres, PostgresSettings,
+        pool::{DEFAULT_MAX_CONNECTIONS, StatementTimeout},
+    },
+    settings::Settings,
+};
+
+let postgres = PostgresSettings::try_new(
+    "postgresql://shop:secret@db.internal/shop",
+    DEFAULT_MAX_CONNECTIONS,
+    StatementTimeout::Default,
+    DEFAULT_HISTORY_POOL_SIZE,
+    DEFAULT_PROJECTION_POOL_SIZE,
+)?;
+let settings = Settings::default().with_postgres(postgres).with_application_name("shop");
+// Nothing is opened until `build().await`.
+let _builder = Cqrsx::with_settings(settings).event_store(Postgres);
+# Ok(())
+# }
+# #[cfg(not(feature = "event-store-postgres"))]
+# fn main() {}
+```
+
 The table lists every variable with the library's default, as `Settings::description` writes it; a test of this crate
 (`tests/readme.rs`) compares it with the code.
 

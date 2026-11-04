@@ -17,7 +17,7 @@ use crate::postgres::{
 use crate::postgres::{checkpoint_store::PostgresCheckpointStore, view_repository::PostgresViewRepository};
 use crate::{
     build::{BuildError, ExecutorParts, ViewParts},
-    settings::{Settings, SettingsError, VariableReader},
+    settings::{Settings, SettingsError, variables::VariableReader},
     views::Counts,
 };
 #[cfg(feature = "operation-utils")]

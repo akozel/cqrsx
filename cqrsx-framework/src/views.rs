@@ -316,7 +316,7 @@ impl Views<'_> {
         let view = self.cqrsx.views.named(name)?;
         let rows = view.checkpoints().status(Some(name)).await?;
         let after = rows.first().map_or(Position::START, |row| row.position);
-        Ok(view.count_after(after, self.cqrsx.settings.lag_cap()).await?)
+        Ok(view.count_after(after, self.cqrsx.settings.lag_cap().get()).await?)
     }
 }
 

@@ -1,5 +1,5 @@
 //! What a module gets when the framework is built: its variables of the environment and the settings of the framework.
-use crate::settings::{Settings, duration_text, variable};
+use crate::settings::{Settings, duration_text, variables::variable};
 use cqrsx::mutex::{get_mut, lock};
 use std::{
     error::Error,
@@ -81,9 +81,9 @@ impl Setup {
         Ok(value)
     }
 
-    /// The variable `name` as milliseconds; `default_ms` when it is not set. Described as a duration (`1 s`, `80 ms`).
-    pub fn millis(&self, name: &str, default_ms: u64) -> Result<Duration, SetupError> {
-        let value = Duration::from_millis(self.read(name, default_ms)?);
+    /// The variable `name` as milliseconds; `default` when it is not set. Described as a duration (`1 s`, `80 ms`).
+    pub fn millis(&self, name: &str, default: Duration) -> Result<Duration, SetupError> {
+        let value = self.read_set(name)?.map_or(default, Duration::from_millis);
         self.describe(self.variable(name), duration_text(value));
         Ok(value)
     }
@@ -121,13 +121,21 @@ impl Setup {
     where
         T::Err: Display,
     {
+        Ok(self.read_set(name)?.unwrap_or(default))
+    }
+
+    /// The variable `name` parsed, `None` when it is absent or blank.
+    fn read_set<T: FromStr>(&self, name: &str) -> Result<Option<T>, SetupError>
+    where
+        T::Err: Display,
+    {
         let variable = self.variable(name);
         match (self.lookup)(&variable).map(|value| value.trim().to_owned()) {
-            Some(value) if !value.is_empty() => value.parse().map_err(|error: T::Err| SetupError::Invalid {
+            Some(value) if !value.is_empty() => value.parse().map(Some).map_err(|error: T::Err| SetupError::Invalid {
                 message: format!("cannot parse {value:?}: {error}"),
                 variable,
             }),
-            _ => Ok(default),
+            _ => Ok(None),
         }
     }
 
@@ -162,8 +170,14 @@ mod tests {
         assert_eq!(encore.env("ABSENT", String::from("http://mail")).unwrap(), "http://mail");
         let bare = setup("", &[("TICKET_LIMIT", "9"), ("RETRY_MS", "250")]);
         assert_eq!(bare.env("TICKET_LIMIT", 4).unwrap(), 9, "no prefix: the name as it is");
-        assert_eq!(bare.millis("RETRY_MS", 1000).unwrap(), Duration::from_millis(250));
-        assert_eq!(bare.millis("ABSENT_MS", 1000).unwrap(), Duration::from_secs(1));
+        assert_eq!(
+            bare.millis("RETRY_MS", Duration::from_secs(1)).unwrap(),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            bare.millis("ABSENT_MS", Duration::from_secs(1)).unwrap(),
+            Duration::from_secs(1)
+        );
         assert_eq!(bare.settings().snapshot_every(), DEFAULT_SNAPSHOT_EVERY);
     }
 
@@ -172,7 +186,13 @@ mod tests {
         let encore = setup("ENCORE", &[("ENCORE_TICKET_LIMIT", "four")]);
         let error = r#"ENCORE_TICKET_LIMIT: cannot parse "four": invalid digit found in string"#;
         assert_eq!(encore.env::<usize>("TICKET_LIMIT", 4).unwrap_err().to_string(), error);
-        assert_eq!(encore.millis("TICKET_LIMIT", 1).unwrap_err().to_string(), error);
+        assert_eq!(
+            encore
+                .millis("TICKET_LIMIT", Duration::from_millis(1))
+                .unwrap_err()
+                .to_string(),
+            error
+        );
         let failed = SetupError::failed(std::io::Error::other("no client"));
         assert_eq!(failed.to_string(), "no client");
     }
@@ -188,8 +208,14 @@ mod tests {
             ],
         );
         assert_eq!(encore.env("TICKET_LIMIT", 4).unwrap(), 7);
-        assert_eq!(encore.millis("RETRY_MS", 1000).unwrap(), Duration::from_millis(1500));
-        assert_eq!(encore.millis("PACE_MS", 1000).unwrap(), Duration::from_secs(1));
+        assert_eq!(
+            encore.millis("RETRY_MS", Duration::from_secs(1)).unwrap(),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            encore.millis("PACE_MS", Duration::from_secs(1)).unwrap(),
+            Duration::from_secs(1)
+        );
         assert_eq!(encore.env("URL", String::new()).unwrap(), "http://mail/");
         encore.describe("mail.request_timeout", "4 s");
         encore.describe("mail.request_timeout", "3 s");

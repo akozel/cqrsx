@@ -45,7 +45,7 @@ use self::{
 };
 use crate::{
     build::BuildError,
-    settings::{Settings, SettingsError, VariableReader, duration_text, redacted},
+    settings::{Settings, SettingsError, duration_text, redacted, variables::VariableReader},
 };
 use sqlx::{
     PgPool,
