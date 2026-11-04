@@ -12,6 +12,7 @@ use cqrsx_framework::{
     memory::InMemory,
     module::Module,
     postgres::Postgres,
+    process::{FailureCause, ServeError},
     settings::Defaults,
     setup::{Setup, SetupError},
 };
@@ -289,7 +290,44 @@ async fn the_framework_opens_its_pools_as_the_plan_says() {
             error,
             BuildError::DatabaseUrl { .. } | BuildError::MongoDbUri { .. }
         ));
+        assert_eq!(error.cause(), FailureCause::Configuration);
     }
+    database.close().await;
+}
+
+/// A database that refuses the password or does not exist is the configuration, which a new start does not mend; a
+/// database that does not answer in time is a failure of the moment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_database_that_refuses_the_connection_is_the_configuration() {
+    let database = Database::new().await;
+    let good = url(&database);
+    let refuse = |url: String| async move {
+        Cqrsx::from_lookup("SHOP", move |name| (name == "SHOP_DATABASE_URL").then(|| url.clone()))
+            .event_store(Postgres)
+            .module(box_office_without_halls)
+            .build()
+            .await
+            .err()
+            .unwrap()
+    };
+    let wrong_password = refuse(good.replace(":cqrsx_test@", ":wrong@")).await;
+    let options = database.pool.connect_options();
+    let missing_database = refuse(good.replace(
+        &format!("/{}?", options.get_database().unwrap_or_default()),
+        "/no_such_database?",
+    ))
+    .await;
+    for error in [&wrong_password, &missing_database] {
+        assert!(matches!(error, BuildError::MainPool(_)), "{error:?}");
+        assert_eq!(error.cause(), FailureCause::Configuration, "{error}");
+    }
+    assert_eq!(BuildError::MainPool(sqlx::Error::PoolTimedOut).cause(), FailureCause::Runtime);
+    assert!(
+        ServeError::from(wrong_password)
+            .to_string()
+            .starts_with("invalid configuration: cannot connect to PostgreSQL: "),
+        "a refused connection reads as the configuration"
+    );
     database.close().await;
 }
 

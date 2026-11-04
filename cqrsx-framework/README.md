@@ -302,15 +302,12 @@ applied before the first start ([Applying the schemas](#applying-the-schemas)).
 //! API of the modules next to the task runtime and the projection processors until a signal.
 use cqrsx_framework::{Cqrsx, mongodb::MongoDb, postgres::Postgres};
 use encore_backend::{DEMO_DEFAULTS, concert, fan, operations};
+use std::process::ExitCode;
 
-fn fail(message: impl std::fmt::Display) -> ! {
-    tracing::error!("{message}");
-    eprintln!("encore-backend: {message}");
-    std::process::exit(2)
-}
-
+/// The exit code tells the supervisor whether a new start can help: 0 after the signal, 78 for the configuration, 70 for
+/// a defect, 75 for a failure of the moment.
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     dotenvy::dotenv().ok();
     let served = Cqrsx::from_env("ENCORE")
         .defaults(DEMO_DEFAULTS)
@@ -321,9 +318,12 @@ async fn main() {
         .module(operations::module)
         .serve(cqrsx_framework::axum::server)
         .await;
-    if let Err(error) = served {
-        fail(error)
-    }
+    let Err(error) = served else {
+        return ExitCode::SUCCESS;
+    };
+    tracing::error!(cause = %error.cause(), "{error}");
+    eprintln!("encore-backend: {error}");
+    error.exit_code()
 }
 ```
 
@@ -481,9 +481,25 @@ own process only; the others find it at their next poll (`PROJECTION_POLL_MS`).
 aggregate type, a view, an observer or a task type registered twice, one key of the description with two values, the
 task handlers refused, no journal (`event_store(..)` not called), views with no store (`projections(..)` not called),
 views in a database over a journal in memory, a URL or URI that does not parse, a database not reachable (each pool
-named). `Builder::serve` adds `ServeError`: the logger, the address taken, or the read side stopped (a
-processor panicked); a `BuildError` of a setting, a module's variable, a URL or URI or the store choice is written as
-`invalid configuration: …`.
+named). `Cqrsx::run` answers `Ok` after the signal and a `ProcessError` when a component stopped the process: the
+server failed or ended before the signal, the task runtime failed or ended, the read side stopped (a processor
+panicked), the signal could not be observed. `Builder::serve` adds `ServeError`: the logger (`RUST_LOG` that does not
+parse, a second logger), a `BuildError`, the address, or a `ProcessError`.
+
+Each of the three errors names its `FailureCause` with `cause()`, and `exit_code()` gives the exit code of the process
+(`sysexits.h`), so that the supervisor knows whether a new start can help:
+
+- `Configuration`, code 78: a setting, a module's variable, a URL or URI that does not parse, the store choice, a
+  database that refuses the password or does not exist, an address of another host or a port the process may not take;
+  the error is written as `invalid configuration: …`;
+- `Defect`, code 70: the code of the application, found at assembly: an aggregate type, a view, an observer or a task
+  type registered twice, one key described with two values, a second logger;
+- `Runtime`, code 75: a database not reachable, an address in use, a module's resource it could not make, and every
+  failure of the running process.
+
+The demo's `main` logs the cause and returns the code (above). Under systemd, `Restart=on-failure` with
+`RestartPreventExitStatus=78 70` restarts the process only when a new start can help; Kubernetes restarts a pod of a
+Deployment whatever the code, which `kubectl describe` and the alerts still show.
 
 ## Further reading
 

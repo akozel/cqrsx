@@ -84,27 +84,19 @@ where
     }
 }
 
-/// What stopped the components of a process ([`run_with_processors`]): the process's outcome, as [`run`] reports it, and
-/// the read side's.
-#[derive(Debug)]
-#[must_use = "the process's and the read side's failures are lost unless they are checked"]
-pub struct Stopped {
-    pub process: Result<(), ProcessError>,
-    pub read_side: Result<(), ReadSideStopped>,
-}
-
 /// Runs the inbound server and the task runtime under [`run`], with the projection processors beside them on the same
 /// token: the processors start only now, after everything that could fail at start has succeeded, so a failed start
 /// never leaves a checkpoint held. Whatever stops first stops the rest (the projection runtime cancels the token when it
 /// ends). The processors are awaited after the server and the task runtime: they finish what is in flight and give
-/// their checkpoints back; a panicking processor is the read side's failure.
+/// their checkpoints back. The answer is the first failure: the process's as [`run`] reports it, else the read side's
+/// (a panicking processor); a failure of the read side after the process's is logged.
 pub async fn run_with_processors<I, T, S>(
     inbound: I,
     task_runtime: T,
     processors: ProjectionRuntime,
     shutdown: CancellationToken,
     signal: S,
-) -> Stopped
+) -> Result<(), ProcessError>
 where
     I: Future<Output = io::Result<()>>,
     T: Future<Output = Result<(), TaskRuntimeError>> + Send + 'static,
@@ -115,9 +107,11 @@ where
     let read_side = match read_side.await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(ReadSideStopped(error.to_string())),
-        Err(error) => Err(ReadSideStopped(error.to_string())),
+        // Never the JoinError's text: it carries the panic payload.
+        Err(error) if error.is_panic() => Err(ReadSideStopped("the projection runtime panicked".to_owned())),
+        Err(_) => Err(ReadSideStopped("the projection runtime was cancelled".to_owned())),
     };
-    Stopped { process, read_side }
+    preserve_primary_failure(process, read_side.map_err(ProcessError::ReadSide))
 }
 
 fn preserve_primary_failure(primary: Result<(), ProcessError>, secondary: Result<(), ProcessError>) -> Result<(), ProcessError> {
@@ -701,6 +695,7 @@ mod tests {
 
     mod processors {
         use super::*;
+        use crate::process::FailureCause;
         use cqrsx::{
             domain::{
                 aggregate::Aggregate,
@@ -821,9 +816,9 @@ mod tests {
                 shutdown.clone(),
                 std::future::pending(),
             )
-            .await
-            .read_side;
-            assert!(matches!(result, Err(ReadSideStopped(message)) if message.contains("totals")));
+            .await;
+            assert!(matches!(&result, Err(ProcessError::ReadSide(ReadSideStopped(message))) if message.contains("totals")));
+            assert_eq!(result.unwrap_err().cause(), FailureCause::Runtime);
             assert!(shutdown.is_cancelled(), "the panic stopped everything else");
         }
 
@@ -836,11 +831,9 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 stop.cancel();
             });
-            let stopped =
+            let result =
                 run_with_processors(inbound, task_runtime, runtime(None), shutdown.clone(), std::future::pending()).await;
-            let result = stopped.read_side;
             assert!(result.is_ok(), "{result:?}");
-            assert!(stopped.process.is_ok());
         }
     }
 }

@@ -1,5 +1,6 @@
 //! Explicit process logger setup; importing this module installs nothing.
 
+use super::FailureCause;
 use std::fmt;
 use thiserror::Error;
 use tracing::level_filters::{LevelFilter, ParseLevelFilterError};
@@ -23,11 +24,12 @@ impl LoggingConfig {
     }
 
     /// Preserve LevelFilter parsing, including case, numeric aliases and empty input.
-    pub fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self, ParseLevelFilterError> {
-        Ok(Self::new(lookup("RUST_LOG").as_deref().unwrap_or("info").parse()?))
+    pub fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self, LoggingError> {
+        let level = lookup("RUST_LOG").as_deref().unwrap_or("info").parse();
+        Ok(Self::new(level.map_err(LoggingError::Level)?))
     }
 
-    pub fn from_env() -> Result<Self, ParseLevelFilterError> {
+    pub fn from_env() -> Result<Self, LoggingError> {
         Self::from_lookup(|name| std::env::var(name).ok())
     }
 
@@ -38,28 +40,41 @@ impl LoggingConfig {
 
     /// Explicitly install the fmt subscriber and existing log compatibility bridge.
     /// Returns an error when a global subscriber or log logger is already installed.
-    pub fn try_init(&self) -> Result<(), LoggingInitError> {
+    pub fn try_init(&self) -> Result<(), LoggingError> {
         tracing_subscriber::fmt()
             .with_target(false)
             .with_thread_names(true)
             .with_max_level(self.level_filter)
             .finish()
             .try_init()
-            .map_err(|source| LoggingInitError { source })
+            .map_err(LoggingError::Installed)
     }
 }
 
-/// Preserves the initialization cause without formatting it implicitly.
+/// Why the process logger was not installed: `RUST_LOG` does not name a level, or a logger is installed already (the
+/// application installs one of its own, or starts a second process in one).
 #[derive(Error)]
-#[error("unable to initialize process logger")]
-pub struct LoggingInitError {
-    #[source]
-    source: TryInitError,
+pub enum LoggingError {
+    #[error("RUST_LOG: {0}")]
+    Level(#[source] ParseLevelFilterError),
+    #[error("unable to initialize process logger")]
+    Installed(#[source] TryInitError),
 }
 
-impl fmt::Debug for LoggingInitError {
+// By hand: the text, without the sources formatted implicitly.
+impl fmt::Debug for LoggingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+impl LoggingError {
+    /// A level that does not parse is the configuration; a second logger is the application's code.
+    pub fn cause(&self) -> FailureCause {
+        match self {
+            Self::Level(_) => FailureCause::Configuration,
+            Self::Installed(_) => FailureCause::Defect,
+        }
     }
 }
 
@@ -99,7 +114,9 @@ mod tests {
             LevelFilter::ERROR
         );
         for value in ["invalid", "6", "-1", " info ", "cqrsx=debug", "info,sqlx=warn"] {
-            assert!(LoggingConfig::from_lookup(|_| Some(value.into())).is_err());
+            let error = LoggingConfig::from_lookup(|_| Some(value.into())).unwrap_err();
+            assert!(error.to_string().starts_with("RUST_LOG: "), "{error}");
+            assert_eq!(error.cause(), FailureCause::Configuration);
         }
     }
 
@@ -128,6 +145,7 @@ mod tests {
             assert!(error.source().is_some());
             assert_eq!(error.to_string(), "unable to initialize process logger");
             assert_eq!(format!("{error:?}"), error.to_string());
+            assert_eq!(error.cause(), FailureCause::Defect);
             return;
         }
         test_support::isolated(

@@ -9,6 +9,7 @@ use crate::postgres::PostgresPools;
 use crate::{
     Cqrsx,
     module::{AggregateEntry, Module, ObservedProcessor, ProjectionObserverFactory, ViewEntry},
+    process::FailureCause,
     settings::{Defaults, Settings, SettingsError},
     setup::{Lookup, Setup, SetupError},
     stores::{EventStoreKind, Executor, Journal, ProjectionStoreKind, Stores},
@@ -101,6 +102,60 @@ pub enum BuildError {
     #[cfg(feature = "projections-mongodb")]
     #[error("MongoDB client: {0}")]
     MongoDbClient(::mongodb::error::Error),
+}
+
+impl BuildError {
+    /// What kind of failure it is. The configuration: a setting, a module's variable, a URL or URI that does not parse,
+    /// the store choice, a database that refuses the credentials or does not exist. A defect: a type, a view, an
+    /// observer or a task type registered twice, one key described with two values (the code reads one key in two
+    /// ways, which no value of a variable mends for good). The rest is a failure of the moment: a database not reachable,
+    /// a module's resource it could not make.
+    pub fn cause(&self) -> FailureCause {
+        match self {
+            Self::Settings(_)
+            | Self::Setup(SetupError::Invalid { .. })
+            | Self::ViewsWithoutJournal(_)
+            | Self::NoJournal
+            | Self::ViewsWithoutStore => FailureCause::Configuration,
+            Self::AggregateTwice(_)
+            | Self::ViewTwice(_)
+            | Self::ObserverTwice(_)
+            | Self::DescribedTwice { .. }
+            | Self::Policy(_)
+            | Self::Tasks(_) => FailureCause::Defect,
+            Self::Setup(SetupError::Failed(_)) => FailureCause::Runtime,
+            #[cfg(feature = "event-store-postgres")]
+            Self::DatabaseUrl { .. } => FailureCause::Configuration,
+            #[cfg(feature = "event-store-postgres")]
+            Self::MainPool(error) | Self::HistoryPool(error) | Self::ProjectionPool(error) => connection_failure_cause(error),
+            #[cfg(feature = "projections-mongodb")]
+            Self::MongoDbUri { .. } => FailureCause::Configuration,
+            #[cfg(feature = "projections-mongodb")]
+            Self::MongoDbClient(_) => FailureCause::Runtime,
+        }
+    }
+}
+
+/// SQLSTATE of PostgreSQL that no new start mends: the password (`28P01`), the authorization (`28000`), a database that
+/// does not exist (`3D000`).
+#[cfg(feature = "event-store-postgres")]
+const REFUSED_BY_CONFIGURATION: [&str; 3] = ["28P01", "28000", "3D000"];
+
+/// A connection refused for its credentials, its database or its options (TLS among them) is the configuration; a
+/// database not reachable is a failure of the moment.
+#[cfg(feature = "event-store-postgres")]
+fn connection_failure_cause(error: &sqlx::Error) -> FailureCause {
+    match error {
+        sqlx::Error::Configuration(_) | sqlx::Error::Tls(_) => FailureCause::Configuration,
+        sqlx::Error::Database(database)
+            if database
+                .code()
+                .is_some_and(|code| REFUSED_BY_CONFIGURATION.contains(&code.as_ref())) =>
+        {
+            FailureCause::Configuration
+        }
+        _ => FailureCause::Runtime,
+    }
 }
 
 type ModuleRoot = Box<dyn FnOnce(&Setup) -> Result<Module, SetupError>>;

@@ -1,10 +1,12 @@
+use super::{FailureCause, ReadSideStopped};
 use cqrsx::worker::runtime::TaskRuntimeError;
-use std::{fmt, io};
+use std::{fmt, io, process::ExitCode};
 use thiserror::Error;
 use tokio::task::JoinError;
 use tracing::error;
 
-/// A signal observation or component failure encountered by the process.
+/// Why a running process stopped with a failure ([`Cqrsx::run`](crate::Cqrsx::run)): the shutdown signal could not be
+/// observed, the server or the task runtime failed or ended before the stop, or the read side stopped.
 #[derive(Error)]
 pub enum ProcessError {
     #[error("failed to observe a shutdown signal")]
@@ -19,6 +21,8 @@ pub enum ProcessError {
     TaskRuntime(#[source] TaskRuntimeError),
     #[error("task runtime terminated before shutdown")]
     TaskRuntimeStopped,
+    #[error(transparent)]
+    ReadSide(#[from] ReadSideStopped),
 }
 
 // Debug is also used by Rust's Result termination report. Never format a
@@ -35,14 +39,34 @@ impl fmt::Debug for ProcessError {
                 .field("panicked", &error.is_panic())
                 .field("cancelled", &error.is_cancelled())
                 .finish(),
+            Self::ReadSide(error) => f.debug_tuple("ReadSide").field(error).finish(),
             Self::InboundStopped | Self::TaskRuntimeStopped => fmt::Display::fmt(self, f),
         }
     }
 }
 
 impl ProcessError {
+    /// What kind of failure it is: the configuration of the task runtime, or a failure of the running process, which a
+    /// new start may not repeat (a panic and a server that ended may hang on a race or on the data).
+    pub fn cause(&self) -> FailureCause {
+        match self {
+            Self::TaskRuntime(TaskRuntimeError::Configuration(_)) => FailureCause::Configuration,
+            Self::ShutdownSignal(_)
+            | Self::Inbound(_)
+            | Self::InboundStopped
+            | Self::TaskRuntimeJoin(_)
+            | Self::TaskRuntimeStopped
+            | Self::ReadSide(_) => FailureCause::Runtime,
+        }
+    }
+
+    /// The exit code of the process for its supervisor: the code of [`cause`](Self::cause).
+    pub fn exit_code(&self) -> ExitCode {
+        self.cause().exit_code()
+    }
+
     /// Log the failure without formatting a runtime task's panic payload.
-    pub fn log(&self, message: &str) {
+    pub(crate) fn log(&self, message: &str) {
         match self {
             Self::TaskRuntimeJoin(source) => error!(
                 error = %self, tokio_task_id = %source.id(), panicked = source.is_panic(),
@@ -102,6 +126,8 @@ mod tests {
         .await;
         assert!(log.contains("PermissionDenied"));
         assert!(log.contains("LeaseTooShort"));
+        let configuration = ProcessError::TaskRuntime(TaskRuntimeError::Configuration(TaskWorkerPoolConfigError::LeaseTooShort));
+        assert_eq!(configuration.cause(), FailureCause::Configuration, "the runtime's settings");
         assert!(!log.contains("private_"));
         assert!(!log.contains("mail@example.com"));
     }
