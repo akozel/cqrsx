@@ -420,7 +420,10 @@ driver or the data of a command.
 
 The framework creates no tables. Before the first start apply the schemas of
 [`sql/`](sql/) in the order of their numbers (the documentation of the module `postgres` says how); each view kept in PostgreSQL also needs a table of its own, whose shape `PostgresViewRepository::new`
-gives. MongoDB needs nothing: a collection appears with its first document.
+gives. MongoDB needs nothing: a collection appears with its first document. At start the framework asks the database it
+opened for every table it will use with its columns, and MongoDB for the collections of its database: a schema not
+applied, a table of a view not created or a store that refuses fails the build instead of every command after the
+start. Pools and a client the application hands over (`postgres_pools`, `mongodb_client`) are its own and are not asked.
 
 ### Retrying a failed task
 
@@ -481,7 +484,7 @@ own process only; the others find it at their next poll (`PROJECTION_POLL_MS`).
 aggregate type, a view, an observer or a task type registered twice, one key of the description with two values, the
 task handlers refused, no journal (`event_store(..)` not called), views with no store (`projections(..)` not called),
 views in a database over a journal in memory, a URL or URI that does not parse, a database not reachable (each pool
-named). `Cqrsx::run` answers `Ok` after the signal and a `ProcessError` when a component stopped the process: the
+named), a table missing or lacking a column (`Schema`, the table named), a MongoDB that does not answer or refuses. `Cqrsx::run` answers `Ok` after the signal and a `ProcessError` when a component stopped the process: the
 server failed or ended before the signal, the task runtime failed or ended, the read side stopped (a processor
 panicked), the signal could not be observed. `Builder::serve` adds `ServeError`: the logger (`RUST_LOG` that does not
 parse, a second logger), a `BuildError`, the address, or a `ProcessError`.
@@ -490,7 +493,8 @@ Each of the three errors names its `FailureCause` with `cause()`, and `exit_code
 (`sysexits.h`), so that the supervisor knows whether a new start can help:
 
 - `Configuration`, code 78: a setting, a module's variable, a URL or URI that does not parse, the store choice, a
-  database that refuses the password or does not exist, an address of another host or a port the process may not take;
+  database that refuses the password or does not exist, a table missing, lacking a column or not granted, a MongoDB that
+  refuses the credentials or the database, an address of another host or a port the process may not take;
   the error is written as `invalid configuration: …`;
 - `Defect`, code 70: the code of the application, found at assembly: an aggregate type, a view, an observer or a task
   type registered twice, one key described with two values, a second logger;

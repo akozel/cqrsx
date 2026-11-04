@@ -93,6 +93,10 @@ pub enum BuildError {
     #[cfg(feature = "event-store-postgres")]
     #[error("cannot connect the projection pool to PostgreSQL: {0}")]
     ProjectionPool(sqlx::Error),
+    /// A table of the framework's schemas or of a view is missing or lacks a column, or the database refused it.
+    #[cfg(feature = "event-store-postgres")]
+    #[error("the table `{table}`: {source}")]
+    Schema { table: &'static str, source: sqlx::Error },
     #[cfg(feature = "projections-mongodb")]
     #[error("{variable}: {source}")]
     MongoDbUri {
@@ -106,10 +110,10 @@ pub enum BuildError {
 
 impl BuildError {
     /// What kind of failure it is. The configuration: a setting, a module's variable, a URL or URI that does not parse,
-    /// the store choice, a database that refuses the credentials or does not exist. A defect: a type, a view, an
-    /// observer or a task type registered twice, one key described with two values (the code reads one key in two
-    /// ways, which no value of a variable mends for good). The rest is a failure of the moment: a database not reachable,
-    /// a module's resource it could not make.
+    /// the store choice, a database that refuses the credentials or does not exist, a table missing, lacking a column or
+    /// not granted. A defect: a type, a view, an observer or a task type registered twice, one key described with two
+    /// values (the code reads one key in two ways, which no value of a variable mends for good). The rest is a failure
+    /// of the moment: a database not reachable, a module's resource it could not make.
     pub fn cause(&self) -> FailureCause {
         match self {
             Self::Settings(_)
@@ -128,10 +132,12 @@ impl BuildError {
             Self::DatabaseUrl { .. } => FailureCause::Configuration,
             #[cfg(feature = "event-store-postgres")]
             Self::MainPool(error) | Self::HistoryPool(error) | Self::ProjectionPool(error) => connection_failure_cause(error),
+            #[cfg(feature = "event-store-postgres")]
+            Self::Schema { source, .. } => schema_failure_cause(source),
             #[cfg(feature = "projections-mongodb")]
             Self::MongoDbUri { .. } => FailureCause::Configuration,
             #[cfg(feature = "projections-mongodb")]
-            Self::MongoDbClient(_) => FailureCause::Runtime,
+            Self::MongoDbClient(error) => crate::mongodb::client_failure_cause(error),
         }
     }
 }
@@ -140,6 +146,22 @@ impl BuildError {
 /// does not exist (`3D000`).
 #[cfg(feature = "event-store-postgres")]
 const REFUSED_BY_CONFIGURATION: [&str; 3] = ["28P01", "28000", "3D000"];
+
+/// SQLSTATE of a schema that is not the one the stores need: a table missing (`42P01`), a column missing (`42703`),
+/// a table not granted (`42501`).
+#[cfg(feature = "event-store-postgres")]
+const SCHEMA_REFUSED: [&str; 3] = ["42P01", "42703", "42501"];
+
+/// A table missing, lacking a column or not granted is the configuration; the rest as a connection's failure.
+#[cfg(feature = "event-store-postgres")]
+fn schema_failure_cause(error: &sqlx::Error) -> FailureCause {
+    match error {
+        sqlx::Error::Database(database) if database.code().is_some_and(|code| SCHEMA_REFUSED.contains(&code.as_ref())) => {
+            FailureCause::Configuration
+        }
+        other => connection_failure_cause(other),
+    }
+}
 
 /// A connection refused for its credentials, its database or its options (TLS among them) is the configuration; a
 /// database not reachable is a failure of the moment.
@@ -409,7 +431,8 @@ impl Assembly {
         let views = std::mem::take(&mut self.views);
         let adapters = std::mem::take(&mut self.adapters);
         let stores = std::mem::take(&mut self.stores);
-        let journal = stores.open(event_store, &self.settings).await?;
+        let names: Vec<&'static str> = views.iter().map(|entry| entry.name).collect();
+        let journal = stores.open(event_store, &self.settings, &names).await?;
         let mut cqrsx = self.over(journal);
         for entry in aggregates {
             // The rules are gone only when a test took them.

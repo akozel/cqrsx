@@ -169,14 +169,21 @@ impl Stores {
 
     /// The journal over the chosen stores (`event_store`, the kind [`ensure_chosen`](Self::ensure_chosen) gave), opened
     /// now or taken from the application: in memory (a test), or the pools of PostgreSQL in the order of the plan (main,
-    /// projection, history) with the views in PostgreSQL (the main pool), in MongoDB (a lazy client) or in memory. The
-    /// checkpoints live with the views: a framework without views has none.
-    pub(crate) async fn open(self, event_store: EventStoreKind, settings: &Settings) -> Result<Journal, BuildError> {
+    /// projection, history) with the views in PostgreSQL (the main pool), in MongoDB or in memory. The checkpoints live
+    /// with the views: a framework without views has none. What the framework opens it asks at once for what it will use
+    /// (the tables of the journal, of the checkpoints and of each view of `views`; the database of MongoDB), so that a
+    /// schema not applied fails here; stores the application hands over are its own and are not asked.
+    pub(crate) async fn open(
+        self,
+        event_store: EventStoreKind,
+        settings: &Settings,
+        views: &[&'static str],
+    ) -> Result<Journal, BuildError> {
         match event_store {
             #[cfg(feature = "test-utils")]
             EventStoreKind::Memory => {
-                // Nothing to open in memory.
-                let _ = settings;
+                // Nothing to open or to ask in memory.
+                let _ = (settings, views);
                 Ok(Journal::Memory {
                     journal: MemoryJournal::new(),
                     views: MemoryViewStore::new(),
@@ -186,7 +193,11 @@ impl Stores {
             EventStoreKind::Postgres => {
                 let pools = match self.pools {
                     Some(pools) => pools,
-                    None => crate::postgres::open(settings).await?,
+                    None => {
+                        let pools = crate::postgres::open(settings).await?;
+                        crate::postgres::probe(&pools.main, &tables_to_probe(self.views, views)).await?;
+                        pools
+                    }
                 };
                 let views = match self.views {
                     #[cfg(feature = "test-utils")]
@@ -195,7 +206,11 @@ impl Stores {
                     Some(ProjectionStoreKind::MongoDb) => {
                         let client = match self.client {
                             Some(client) => client,
-                            None => crate::mongodb::client(settings).await?,
+                            None => {
+                                let client = crate::mongodb::client(settings).await?;
+                                crate::mongodb::probe(&client.database(settings.mongodb().database())).await?;
+                                client
+                            }
                         };
                         ViewStore::MongoDb(client.database(settings.mongodb().database()))
                     }
@@ -208,6 +223,24 @@ impl Stores {
             }
         }
     }
+}
+
+/// The tables a framework over PostgreSQL asks for at start, with their columns: those of the journal and the outbox,
+/// and with views in PostgreSQL those of the checkpoints and the table of each view of `names`.
+#[cfg(feature = "event-store-postgres")]
+fn tables_to_probe(views: Option<ProjectionStoreKind>, names: &[&'static str]) -> Vec<(&'static str, &'static str)> {
+    let journal = crate::postgres::JOURNAL_TABLES.into_iter();
+    #[cfg(feature = "projections-postgres")]
+    if matches!(views, Some(ProjectionStoreKind::Postgres)) {
+        let tables_of_views = names.iter().map(|&name| (name, crate::postgres::VIEW_COLUMNS));
+        return journal
+            .chain(crate::postgres::CHECKPOINT_TABLES)
+            .chain(tables_of_views)
+            .collect();
+    }
+    // Without views in PostgreSQL the database holds the journal alone.
+    let _ = (views, names);
+    journal.collect()
 }
 
 /// Where the framework keeps the journal, the snapshots, the outbox and the task queue, and its views.

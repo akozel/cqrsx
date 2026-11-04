@@ -232,7 +232,7 @@ async fn a_view_added_later_applies_the_journal_from_its_start() {
 }
 
 /// G-29: the framework opens its three pools at once, one connection each, under the connections' name; a URL or a URI it
-/// cannot read names its variable.
+/// cannot read names its variable; a MongoDB that does not answer fails the build as a failure of the moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_framework_opens_its_pools_as_the_plan_says() {
     let database = Database::new().await;
@@ -251,7 +251,7 @@ async fn the_framework_opens_its_pools_as_the_plan_says() {
         "the main, the projection and the history pool, one connection each"
     );
     drop(cqrsx);
-    let lazy = Cqrsx::from_lookup("SHOP", {
+    let unreachable = Cqrsx::from_lookup("SHOP", {
         let url = url(&database);
         move |name| match name {
             "SHOP_DATABASE_URL" => Some(url.clone()),
@@ -263,8 +263,15 @@ async fn the_framework_opens_its_pools_as_the_plan_says() {
     .projections(cqrsx_framework::mongodb::MongoDb)
     .module(box_office)
     .build()
-    .await;
-    assert!(lazy.is_ok(), "the client of MongoDB connects when it is first used");
+    .await
+    .err()
+    .unwrap();
+    assert!(matches!(unreachable, BuildError::MongoDbClient(_)), "{unreachable:?}");
+    assert_eq!(
+        unreachable.cause(),
+        FailureCause::Runtime,
+        "the server may answer at the next start"
+    );
     for (name, value, refused) in [
         (
             "SHOP_DATABASE_URL",
@@ -295,8 +302,38 @@ async fn the_framework_opens_its_pools_as_the_plan_says() {
     database.close().await;
 }
 
-/// A database that refuses the password or does not exist is the configuration, which a new start does not mend; a
-/// database that does not answer in time is a failure of the moment.
+/// A schema not applied fails the build as the configuration: here the checkpoints of views in PostgreSQL, then the
+/// table of a view.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schema_not_applied_fails_the_build_as_the_configuration() {
+    let database = Database::new().await;
+    let outbox = Arc::new(Outbox::default());
+    let build = || {
+        framework(url(&database), "unused".into(), &outbox)
+            .projections(Postgres)
+            .build()
+    };
+    let no_halls = build().await.err().unwrap();
+    assert!(matches!(no_halls, BuildError::Schema { table: "halls", .. }), "{no_halls:?}");
+    sqlx::raw_sql(HALLS_TABLE).execute(&database.pool).await.unwrap();
+    sqlx::raw_sql("DROP TABLE projection_rebuild_keys, projection_checkpoints")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let refused = ServeError::from(build().await.err().unwrap());
+    assert!(
+        refused
+            .to_string()
+            .starts_with("invalid configuration: the table `projection_checkpoints`: "),
+        "{refused}"
+    );
+    assert_eq!(refused.cause(), FailureCause::Configuration);
+    assert_eq!(refused.exit_code(), FailureCause::Configuration.exit_code());
+    database.close().await;
+}
+
+/// A database that refuses the password or does not exist, and a MongoDB that refuses the credentials, are the
+/// configuration, which a new start does not mend; a database that does not answer in time is a failure of the moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_database_that_refuses_the_connection_is_the_configuration() {
     let database = Database::new().await;
@@ -322,6 +359,30 @@ async fn a_database_that_refuses_the_connection_is_the_configuration() {
         assert_eq!(error.cause(), FailureCause::Configuration, "{error}");
     }
     assert_eq!(BuildError::MainPool(sqlx::Error::PoolTimedOut).cause(), FailureCause::Runtime);
+    let mongo = Mongo::start().await;
+    let address = mongo.address.clone();
+    let wrong_user = Cqrsx::from_lookup("SHOP", {
+        let good = good.clone();
+        move |name| match name {
+            "SHOP_DATABASE_URL" => Some(good.clone()),
+            "SHOP_MONGODB_URI" => Some(format!("mongodb://nobody:wrong@{address}/?directConnection=true")),
+            _ => None,
+        }
+    })
+    .event_store(Postgres)
+    .projections(cqrsx_framework::mongodb::MongoDb)
+    .module(box_office)
+    .build()
+    .await
+    .err()
+    .unwrap();
+    assert!(matches!(wrong_user, BuildError::MongoDbClient(_)), "{wrong_user:?}");
+    assert_eq!(
+        wrong_user.cause(),
+        FailureCause::Configuration,
+        "MongoDB refused the credentials"
+    );
+    mongo.close().await;
     assert!(
         ServeError::from(wrong_password)
             .to_string()

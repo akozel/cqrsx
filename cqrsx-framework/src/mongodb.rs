@@ -19,10 +19,11 @@ pub mod view_repository;
 
 use crate::{
     build::BuildError,
+    process::FailureCause,
     settings::{Settings, SettingsError, VariableReader, duration_text},
 };
 use ::mongodb::{
-    Client,
+    Client, Database,
     error::{Error, ErrorKind, WriteFailure},
     options::ClientOptions,
 };
@@ -168,7 +169,8 @@ pub(crate) mod test_support {
     }
 }
 
-/// The client of the settings: their URI with the plan on top. It connects when it is first used.
+/// The client of the settings: their URI with the plan on top. It connects when it is first used; the build uses it at
+/// once ([`probe`]).
 pub(crate) async fn client(settings: &Settings) -> Result<Client, BuildError> {
     let mongodb = settings.mongodb();
     let mut options = ClientOptions::parse(mongodb.uri())
@@ -179,6 +181,29 @@ pub(crate) async fn client(settings: &Settings) -> Result<Client, BuildError> {
         })?;
     mongodb.client_plan(settings.application_name()).apply(&mut options);
     Client::with_options(options).map_err(BuildError::MongoDbClient)
+}
+
+/// Asks the database of the views at start for its collections: an unreachable server, credentials refused or a
+/// database not granted fail the build ([`BuildError::MongoDbClient`]) instead of every processor after the start.
+pub(crate) async fn probe(database: &Database) -> Result<(), BuildError> {
+    database
+        .list_collection_names()
+        .await
+        .map(drop)
+        .map_err(BuildError::MongoDbClient)
+}
+
+/// MongoDB's codes of a refusal no new start mends: unauthorized (13), authentication failed (18).
+const REFUSED_BY_CONFIGURATION: [i32; 2] = [13, 18];
+
+/// Credentials refused or a database not granted are the configuration; a server not reachable is a failure of the
+/// moment.
+pub(crate) fn client_failure_cause(error: &Error) -> FailureCause {
+    match error.kind.as_ref() {
+        ErrorKind::Authentication { .. } | ErrorKind::InvalidArgument { .. } => FailureCause::Configuration,
+        ErrorKind::Command(command) if REFUSED_BY_CONFIGURATION.contains(&command.code) => FailureCause::Configuration,
+        _ => FailureCause::Runtime,
+    }
 }
 
 /// The client of a framework with its views in MongoDB and their database.

@@ -22,7 +22,8 @@
 //! of the database container, or from code through the same texts in [`EVENT_STORE_SCHEMA`],
 //! [`TRANSACTIONAL_OUTBOX_SCHEMA`] and `PROJECTION_CHECKPOINTS_SCHEMA` (`sqlx::raw_sql(EVENT_STORE_SCHEMA)`). A view
 //! kept in PostgreSQL has a table of its own, created by the application in the shape
-//! `PostgresViewRepository::new` gives. `sql/requeue-failed-outbox.sql` ([`REQUEUE_FAILED_OUTBOX_TASK`]) is an
+//! `PostgresViewRepository::new` gives. A framework that opens its pools asks the database for these tables with their
+//! columns before it starts ([`BuildError::Schema`]). `sql/requeue-failed-outbox.sql` ([`REQUEUE_FAILED_OUTBOX_TASK`]) is an
 //! operator's statement, not a schema: it returns one failed task to the queue.
 //!
 //! Derived in part from `postgres-es` 0.5.0 (Apache-2.0), copyright 2023 Serverless Technology Consulting, LLC; the
@@ -125,6 +126,55 @@ pub(crate) async fn open(settings: &Settings) -> Result<PostgresPools, BuildErro
         history,
         projection,
     })
+}
+
+/// The tables of the journal and the outbox (`sql/001`, `sql/002`) with their columns: what [`probe`] asks of the
+/// database. A test holds them to the canonical schemas.
+pub(crate) const JOURNAL_TABLES: [(&str, &str); 3] = [
+    (
+        "events",
+        "aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata, tx",
+    ),
+    ("snapshots", "aggregate_type, aggregate_id, last_sequence, revision, payload"),
+    (
+        "transactional_outbox",
+        "id, aggregate_type, aggregate_id, aggregate_sequence, task_type, task_version, payload, metadata, status, \
+         created_at, available_at, finished_at, attempts, max_attempts, last_error, owner, lease_token, lease_until",
+    ),
+];
+
+/// The tables of the checkpoints (`sql/003`) with their columns, for views in PostgreSQL.
+#[cfg(feature = "projections-postgres")]
+pub(crate) const CHECKPOINT_TABLES: [(&str, &str); 2] = [
+    (
+        "projection_checkpoints",
+        "projection, aggregate_type, position, delivered, rebuild_requested, rebuild_pace_ms, rebuild_cursor, rebuilt, \
+         owner, lease_token, lease_until, failures, last_error, updated_at",
+    ),
+    (
+        "projection_rebuild_keys",
+        "projection, aggregate_type, aggregate_id, requested_at",
+    ),
+];
+
+/// The columns of the table of a view in PostgreSQL ([`view_repository::PostgresViewRepository`]).
+#[cfg(feature = "projections-postgres")]
+pub(crate) const VIEW_COLUMNS: &str = "view_id, revision, last_sequence, payload";
+
+/// Asks the database at start for every table of `tables` with its columns, reading no row: a schema not applied, a
+/// table of a view not created or a column missing fails the build ([`BuildError::Schema`]) instead of every command,
+/// task and processor after the start.
+pub(crate) async fn probe(pool: &PgPool, tables: &[(&'static str, &'static str)]) -> Result<(), BuildError> {
+    // One connection for every table: a pool gives a connection back in the background, so a query per acquire could
+    // open more connections than the plan's one.
+    let mut connection = pool.acquire().await.map_err(BuildError::MainPool)?;
+    for &(table, columns) in tables {
+        sqlx::raw_sql(&format!("SELECT {columns} FROM {table} LIMIT 0"))
+            .execute(&mut *connection)
+            .await
+            .map_err(|source| BuildError::Schema { table, source })?;
+    }
+    Ok(())
 }
 
 /// The database the framework connects to.
@@ -376,6 +426,23 @@ mod tests {
     use crate::settings::{Defaults, Settings};
     use std::{collections::HashMap, num::NonZeroUsize};
 
+    /// The table of the halls, in the shape `PostgresViewRepository` reads.
+    #[cfg(feature = "projections-postgres")]
+    const HALLS_TABLE: &str = "CREATE TABLE halls (view_id TEXT COLLATE \"C\" PRIMARY KEY, revision BIGINT, \
+                               last_sequence BIGINT NOT NULL DEFAULT 0, payload JSON NOT NULL)";
+
+    /// A database on a container with every schema of the framework, for a build that asks it for its tables.
+    async fn journal_database() -> cqrsx_fixtures::postgres::Postgres {
+        let mut schemas = vec![EVENT_STORE_SCHEMA, TRANSACTIONAL_OUTBOX_SCHEMA];
+        #[cfg(feature = "projections-postgres")]
+        schemas.push(PROJECTION_CHECKPOINTS_SCHEMA);
+        cqrsx_fixtures::postgres::Postgres::start(
+            |options| PgPoolOptions::new().max_connections(2).connect_with(options),
+            &schemas,
+        )
+        .await
+    }
+
     /// `value` as the variable of the statement timeout under the prefix `ENCORE` (`None`: absent; blank counts as a
     /// value here, as the configuration's parser saw it).
     fn statement_timeout(value: Option<String>) -> Result<StatementTimeout, SettingsError> {
@@ -559,6 +626,60 @@ mod tests {
             Err(CommandError::Unavailable)
         );
         assert_eq!(*heard.0.lock().unwrap(), ["unavailable"]);
+    }
+
+    /// The probe asks for the columns of the canonical schemas, no more and no fewer; a table missing or lacking a
+    /// column fails it as the configuration.
+    #[tokio::test]
+    async fn the_probe_holds_to_the_canonical_schemas_and_refuses_what_is_missing() {
+        use crate::process::FailureCause;
+        let database = journal_database().await;
+        let mut tables = JOURNAL_TABLES.to_vec();
+        #[cfg(feature = "projections-postgres")]
+        tables.extend(CHECKPOINT_TABLES);
+        for (table, columns) in &tables {
+            let mut canonical: Vec<String> =
+                sqlx::query_scalar("SELECT column_name::text FROM information_schema.columns WHERE table_name = $1")
+                    .bind(table)
+                    .fetch_all(&database.pool)
+                    .await
+                    .unwrap();
+            canonical.sort();
+            let mut probed: Vec<String> = columns.split(',').map(|column| column.trim().to_owned()).collect();
+            probed.sort();
+            assert_eq!(
+                probed, canonical,
+                "the probe of `{table}` asks for the columns of the canonical schema"
+            );
+        }
+        probe(&database.pool, &tables).await.unwrap();
+        #[cfg(feature = "projections-postgres")]
+        {
+            let halls = [("halls", VIEW_COLUMNS)];
+            let missing = probe(&database.pool, &halls).await.unwrap_err();
+            assert!(matches!(missing, BuildError::Schema { table: "halls", .. }), "{missing:?}");
+            assert_eq!(missing.cause(), FailureCause::Configuration);
+            sqlx::raw_sql(HALLS_TABLE).execute(&database.pool).await.unwrap();
+            probe(&database.pool, &halls).await.unwrap();
+            sqlx::raw_sql("ALTER TABLE halls DROP COLUMN last_sequence")
+                .execute(&database.pool)
+                .await
+                .unwrap();
+            let lacking = probe(&database.pool, &halls).await.unwrap_err();
+            assert!(lacking.to_string().contains("last_sequence"), "{lacking}");
+            assert_eq!(lacking.cause(), FailureCause::Configuration);
+        }
+        sqlx::raw_sql("DROP TABLE transactional_outbox")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let missing = probe(&database.pool, &JOURNAL_TABLES).await.unwrap_err();
+        assert!(
+            missing.to_string().starts_with("the table `transactional_outbox`: "),
+            "{missing}"
+        );
+        assert_eq!(missing.cause(), FailureCause::Configuration);
+        database.close().await;
     }
 
     #[tokio::test]
