@@ -47,7 +47,7 @@ async fn a_cancellation_refunds_the_fan() {
     ui.execute::<Concert>(&concert_id(), cancel("A1", "fox", Uuid::now_v7()))
         .await
         .unwrap();
-    assert_eq!(cqrsx.run_tasks().await, 4, "two steps of the ledger, two e-mails");
+    assert_eq!(cqrsx.run_tasks().await.unwrap(), 4, "two steps of the ledger, two e-mails");
     assert_eq!(mail.kinds(), ["e_ticket", "refund"]);
     assert_eq!(
         deliveries(&cqrsx),
@@ -75,19 +75,19 @@ async fn a_delivery_repeated_after_a_lost_acknowledgement_records_one_ticket_and
         .unwrap();
     cqrsx.outbox().unwrap().lose_settlements(true);
     assert_eq!(
-        cqrsx.run_tasks().await,
+        cqrsx.run_tasks().await.unwrap(),
         2,
         "the step and the e-mail ran; their acknowledgements are lost"
     );
     cqrsx.outbox().unwrap().lose_settlements(false);
     tokio::time::advance(cqrsx.settings().task_lease()).await;
     assert_eq!(
-        cqrsx.run_tasks().await,
+        cqrsx.run_tasks().await.unwrap(),
         0,
         "returned by the recovery, they wait the redelivery backoff"
     );
     tokio::time::advance(Duration::from_secs(6)).await;
-    assert_eq!(cqrsx.run_tasks().await, 2, "both delivered again");
+    assert_eq!(cqrsx.run_tasks().await.unwrap(), 2, "both delivered again");
     assert_eq!(
         deliveries(&cqrsx),
         [done("encore_record_ticket", 2), done("encore_send_e_ticket", 2)],
@@ -119,7 +119,7 @@ async fn a_cancellation_that_overtook_its_ticket_is_retried_and_refunds_after_th
         .claim(&record_ticket, "node-b", 1, Duration::from_secs(60))
         .await
         .unwrap();
-    assert_eq!(cqrsx.run_tasks().await, 1, "the cancellation came first");
+    assert_eq!(cqrsx.run_tasks().await.unwrap(), 1, "the cancellation came first");
     let tasks = cqrsx.outbox().unwrap().tasks();
     assert_eq!(
         (tasks[1].status, tasks[1].last_error.as_deref()),
@@ -130,10 +130,10 @@ async fn a_cancellation_that_overtook_its_ticket_is_retried_and_refunds_after_th
         reason: "unavailable".into(),
     };
     cqrsx.outbox().unwrap().settle(&held.remove(0), retry).await.unwrap();
-    assert_eq!(cqrsx.run_tasks().await, 0, "both wait a second");
+    assert_eq!(cqrsx.run_tasks().await.unwrap(), 0, "both wait a second");
     tokio::time::advance(Duration::from_secs(1)).await;
     assert_eq!(
-        cqrsx.run_tasks().await,
+        cqrsx.run_tasks().await.unwrap(),
         4,
         "the ticket, the cancellation, the e-ticket, the refund"
     );
@@ -163,7 +163,7 @@ async fn the_concert_halls_catch_up_with_the_journal() {
     ui.execute::<Concert>(&concert_id(), cancel("A1", "fox", Uuid::now_v7()))
         .await
         .unwrap();
-    cqrsx.catch_up().await;
+    cqrsx.catch_up().await.unwrap();
     let halls = cqrsx.view::<ConcertHallView>();
     let hall = halls.get(&concert_id()).await.unwrap().unwrap();
     assert_eq!(

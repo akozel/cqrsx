@@ -260,10 +260,10 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
 }
 
 #[tokio::test]
-async fn custom_tables_distinguish_optimistic_keys_from_unrelated_unique_constraints() {
+async fn the_event_repository_tells_its_conflicts_from_unrelated_unique_constraints() {
     let db = Database::new().await;
-    sqlx::raw_sql("CREATE TABLE custom_events (LIKE events INCLUDING ALL); CREATE TABLE custom_snapshots (LIKE snapshots INCLUDING ALL); CREATE UNIQUE INDEX unrelated_event ON custom_events (event_type); CREATE UNIQUE INDEX unrelated_snapshot ON custom_snapshots ((payload::text));").execute(&db.pool).await.unwrap();
-    let repo = PostgresEventRepository::new(db.pool.clone()).with_tables("custom_events", "custom_snapshots");
+    sqlx::raw_sql("CREATE UNIQUE INDEX unrelated_event ON events (event_type); CREATE UNIQUE INDEX unrelated_snapshot ON snapshots ((payload::text));").execute(&db.pool).await.unwrap();
+    let repo = PostgresEventRepository::new(db.pool.clone());
     let snapshot = |id: &str| {
         Some(SerializedSnapshot {
             aggregate_id: id.into(),
@@ -295,6 +295,7 @@ async fn custom_tables_distinguish_optimistic_keys_from_unrelated_unique_constra
     ));
     assert_eq!(repo.events::<Ledger>("one").await.unwrap(), [event_for("one", 1, 1)]);
     assert_eq!(repo.snapshot::<Ledger>("one").await.unwrap().unwrap().revision, 1);
+    sqlx::query("DROP INDEX unrelated_snapshot").execute(&db.pool).await.unwrap();
     db.close().await;
 }
 

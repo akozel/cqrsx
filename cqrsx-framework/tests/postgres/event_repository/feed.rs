@@ -264,30 +264,6 @@ async fn the_feed_filters_by_aggregate_type() {
 }
 
 #[tokio::test]
-async fn custom_table_names_feed_too() {
-    let db = Database::new().await;
-    sqlx::query("CREATE TABLE custom_events (LIKE events INCLUDING ALL)")
-        .execute(&db.pool)
-        .await
-        .unwrap();
-    let custom = PostgresEventRepository::new(db.pool.clone()).with_tables("custom_events", "snapshots");
-    custom.persist::<Ledger>(&[event_for("a", 1, 1)], None).await.unwrap();
-    custom.persist::<Ledger>(&[event_for("a", 2, 2)], None).await.unwrap();
-    custom.persist::<Ledger>(&[event_for("b", 1, 1)], None).await.unwrap();
-    let first = custom.feed_after::<Ledger>(Position::START, 2).await.unwrap();
-    assert_eq!(first.len(), 2, "two commits of one event each fill the page exactly");
-    let second = custom.feed_after::<Ledger>(first[1].position, 2).await.unwrap();
-    assert_eq!(second.len(), 1);
-    assert_eq!(second[0].event.aggregate_id, "b");
-    assert_eq!(custom.head::<Ledger>().await.unwrap(), second[0].position);
-    assert_eq!(custom.aggregate_ids_after::<Ledger>("", 10).await.unwrap(), ["a", "b"]);
-    let default = PostgresEventRepository::new(db.pool.clone());
-    assert_eq!(default.head::<Ledger>().await.unwrap(), Position::START);
-    assert!(default.feed_after::<Ledger>(Position::START, 10).await.unwrap().is_empty());
-    db.close().await;
-}
-
-#[tokio::test]
 async fn invalid_feed_arguments_are_refused() {
     let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
     pool.close().await;

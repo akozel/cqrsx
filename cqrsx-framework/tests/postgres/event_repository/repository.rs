@@ -63,51 +63,6 @@ use cqrsx::journal::repository::EventRepository;
 use cqrsx_framework::postgres::event_repository::PostgresEventRepository;
 
 #[tokio::test]
-async fn custom_tables_keep_the_event_and_snapshot_contracts() {
-    let db = Database::new().await;
-    sqlx::raw_sql(
-        "CREATE TABLE custom_events (LIKE events INCLUDING ALL); CREATE TABLE custom_snapshots (LIKE snapshots INCLUDING ALL)",
-    )
-    .execute(&db.pool)
-    .await
-    .unwrap();
-    let repository = PostgresEventRepository::new(db.pool.clone()).with_tables("custom_events", "custom_snapshots");
-    let mut event = test_serialized_event("custom", 1, &TestEvent::Created(Created { id: "custom".into() }));
-    event.metadata = serde_json::json!({});
-    let aggregate = serde_json::json!({"id": "custom", "description": "", "tests": []});
-    repository
-        .persist::<TestAggregate>(
-            std::slice::from_ref(&event),
-            Some(SerializedSnapshot {
-                aggregate_id: "custom".into(),
-                payload: aggregate.clone(),
-                last_sequence: 1,
-                revision: 1,
-            }),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        repository.events::<TestAggregate>("custom").await.unwrap(),
-        vec![event.clone()]
-    );
-    assert!(
-        repository
-            .events_after::<TestAggregate>("custom", 1)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        repository.snapshot::<TestAggregate>("custom").await.unwrap(),
-        Some(serialized_snapshot("custom".into(), 1, 1, aggregate))
-    );
-    let default = PostgresEventRepository::new(db.pool.clone());
-    assert!(default.events::<TestAggregate>("custom").await.unwrap().is_empty());
-    db.close().await;
-}
-
-#[tokio::test]
 async fn event_repositories() {
     let db = Database::new().await;
     let pool = db.pool.clone();

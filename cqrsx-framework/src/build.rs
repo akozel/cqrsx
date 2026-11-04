@@ -1057,7 +1057,7 @@ mod tests {
             .execute::<Show>(&"s-1".into(), book("A1", "fox"))
             .await
             .unwrap();
-        cqrsx.run_tasks().await;
+        cqrsx.run_tasks().await.unwrap();
         assert_eq!(mailbox.sent(), ["fox:A1"], "the letter went to the mailbox of the test");
     }
 
@@ -1244,7 +1244,7 @@ mod tests {
         let ui = cqrsx.source("ui");
         ui.execute::<Show>(&"s-1".into(), book("A1", "fox")).await.unwrap();
         ui.execute::<Show>(&"s-1".into(), book("A1", "panda")).await.unwrap_err();
-        cqrsx.run_tasks().await;
+        cqrsx.run_tasks().await.unwrap();
         let again = ui.execute::<Wallet>(&"fox".into(), Record { seat: "A1".into() }).await;
         assert_eq!(again.unwrap_err(), cqrsx::command::CommandError::Rejected(AlreadyRecorded));
         assert_eq!(

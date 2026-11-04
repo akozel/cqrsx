@@ -107,32 +107,9 @@ impl PostgresEventRepository {
     /// }
     /// ```
     pub fn new(pool: Pool<Postgres>) -> Self {
-        Self::from_tables(pool, DEFAULT_EVENT_TABLE, DEFAULT_SNAPSHOT_TABLE)
-    }
-
-    /// Configures a `PostgresEventRepository` to use the provided table names.
-    ///
-    /// _Example: configure the repository to use "my_event_table" and "my_snapshot_table"
-    /// for the event and snapshot table names._
-    /// ```
-    /// use sqlx::Pool;
-    /// use sqlx::Postgres;
-    /// use cqrsx_framework::postgres::event_repository::PostgresEventRepository;
-    ///
-    /// fn configure_repo(pool: Pool<Postgres>) -> PostgresEventRepository {
-    ///     let store = PostgresEventRepository::new(pool);
-    ///     store.with_tables("my_event_table", "my_snapshot_table")
-    /// }
-    /// ```
-    pub fn with_tables(mut self, events_table: &str, snapshots_table: &str) -> Self {
-        self.query_factory = Arc::new(SqlTexts::new(events_table, snapshots_table));
-        self
-    }
-
-    fn from_tables(pool: Pool<Postgres>, events_table: &str, snapshots_table: &str) -> Self {
         Self {
             pool,
-            query_factory: Arc::new(SqlTexts::new(events_table, snapshots_table)),
+            query_factory: Arc::new(SqlTexts::new(DEFAULT_EVENT_TABLE, DEFAULT_SNAPSHOT_TABLE)),
         }
     }
 
@@ -210,31 +187,14 @@ mod configuration_tests {
     }
 
     #[tokio::test]
-    async fn custom_tables_reach_every_query() {
+    async fn clones_share_the_sql_texts() {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/unused")
             .unwrap();
-        let repository = PostgresEventRepository::new(pool.clone()).with_tables("custom_events", "custom_snapshots");
-        assert!(repository.query_factory.select_events().contains("FROM custom_events"));
-        assert!(repository.query_factory.count_events().contains("FROM custom_events"));
-        assert!(repository.query_factory.count_after().contains("FROM custom_events"));
-        assert!(repository.query_factory.select_snapshot().contains("FROM custom_snapshots"));
-        pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn clones_share_the_sql_texts_and_new_tables_build_their_own() {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/unused")
-            .unwrap();
-        let repository = PostgresEventRepository::new(pool.clone()).with_tables("custom_events", "custom_snapshots");
+        let repository = PostgresEventRepository::new(pool.clone());
         let clone = repository.clone();
         assert!(repository.shares_queries_with(&clone));
-        assert!(clone.query_factory.select_events().contains("FROM custom_events"));
-        let other = clone.clone().with_tables("other_events", "other_snapshots");
-        assert!(!repository.shares_queries_with(&other));
-        assert!(other.query_factory.select_events().contains("FROM other_events"));
-        assert!(repository.query_factory.select_events().contains("FROM custom_events"));
+        assert!(clone.query_factory.select_events().contains("FROM events"));
         pool.close().await;
     }
 }

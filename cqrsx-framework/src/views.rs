@@ -344,8 +344,8 @@ mod tests {
     async fn a_view_answers_get_list_and_range_once_caught_up() {
         let (cqrsx, _) = framework().await;
         book_every(&cqrsx, &[("s-2", "A1", "fox"), ("s-1", "B2", "panda"), ("s-3", "C3", "fox")]).await;
-        cqrsx.catch_up().await;
-        cqrsx.catch_up().await;
+        cqrsx.catch_up().await.unwrap();
+        cqrsx.catch_up().await.unwrap();
         let halls = cqrsx.view::<Hall>();
         let hall = halls.get(&"s-2").await.unwrap().unwrap();
         assert_eq!(
@@ -385,7 +385,7 @@ mod tests {
             "nothing applied before the processors run"
         );
         assert!(views.status().await.unwrap().is_empty());
-        cqrsx.catch_up().await;
+        cqrsx.catch_up().await.unwrap();
         assert_eq!(views.lag("halls").await.unwrap(), 0);
         let rows = views.status().await.unwrap();
         let named: Vec<(&str, &str, bool)> = rows
@@ -438,7 +438,7 @@ mod tests {
             .build()
             .await
             .unwrap();
-        cqrsx.catch_up().await;
+        cqrsx.catch_up().await.unwrap();
         let start = tokio::time::Instant::now();
         book_every(&cqrsx, &[("s-1", "A1", "fox")]).await;
         while cqrsx.view::<Hall>().get(&"s-1").await.unwrap().is_none() {

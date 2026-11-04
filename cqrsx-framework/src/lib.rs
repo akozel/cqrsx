@@ -25,7 +25,7 @@ mod stores;
 #[cfg(test)]
 mod test_support;
 #[cfg(feature = "test-utils")]
-mod test_utils;
+pub mod test_utils;
 pub mod views;
 
 use crate::{module::ProjectionObserverFactory, settings::Settings, views::Registry};

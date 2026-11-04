@@ -197,7 +197,7 @@ mod tests {
         let (cqrsx, _) = framework().await;
         book_every(&cqrsx, &[("s-1", "A1", "fox"), ("s-1", "A2", "panda"), ("s-2", "A1", "fox")]).await;
         let views = cqrsx.views();
-        cqrsx.catch_up().await;
+        cqrsx.catch_up().await.unwrap();
         let verified = views.verify("halls").await.unwrap();
         assert_eq!((verified.checked, verified.differences.len()), (2, 0));
         assert_eq!(
@@ -248,7 +248,7 @@ mod tests {
         let unknown = cqrsx.view::<String>().rebuild(&"s-1").await.unwrap_err();
         assert_eq!(unknown.to_string(), "the view `alloc::string::String` is not registered");
 
-        cqrsx.catch_up().await;
+        cqrsx.catch_up().await.unwrap();
         let revision = async |id: &str| halls.get(&id).await.unwrap().unwrap().revision;
         let (first, second) = (revision("s-1").await, revision("s-2").await);
         halls.rebuild(&String::from("s-1")).await.unwrap();
@@ -287,7 +287,7 @@ mod tests {
             },
             "the shows, the wallets have no event yet"
         );
-        cqrsx.run_tasks().await;
+        cqrsx.run_tasks().await.unwrap();
         assert_eq!(
             views.totals().await.unwrap(),
             JournalTotals {

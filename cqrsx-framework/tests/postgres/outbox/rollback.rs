@@ -132,3 +132,47 @@ async fn rolls_back_events_and_outbox_when_snapshot_lock_is_stale() {
 
     database.close().await;
 }
+
+#[tokio::test]
+async fn a_conflict_is_recognised_by_the_table_whatever_the_keys_are_called() {
+    let db = Database::new().await;
+    sqlx::raw_sql(
+        "ALTER TABLE events RENAME CONSTRAINT events_pkey TO pk_events; ALTER TABLE snapshots RENAME CONSTRAINT snapshots_pkey TO pk_snapshots",
+    )
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    let repo = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
+    let first_snapshot = |sequence: usize| SerializedSnapshot {
+        aggregate_id: "a".into(),
+        payload: json!([sequence]),
+        last_sequence: sequence,
+        revision: 1,
+    };
+    // The taken event key, with a first snapshot: the event insert raises the unique violation.
+    repo.persist::<Ledger>(&[event_for("a", 1, 10)], None).await.unwrap();
+    assert!(matches!(
+        repo.persist_with_tasks::<Ledger>(&[event_for("a", 1, 20)], Some(first_snapshot(1)), &[new_task()])
+            .await,
+        Err(PersistenceError::Conflict)
+    ));
+    // The taken snapshot key, with a free event key: only the snapshot insert raises the unique violation.
+    sqlx::query(
+        "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, payload) VALUES ($1, 'a', 2, 1, '[]')",
+    )
+    .bind(Ledger::TYPE)
+    .execute(&db.pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        repo.persist_with_tasks::<Ledger>(&[event_for("a", 2, 30)], Some(first_snapshot(2)), &[new_task()])
+            .await,
+        Err(PersistenceError::Conflict)
+    ));
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM events")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "both losers rolled back");
+    db.close().await;
+}

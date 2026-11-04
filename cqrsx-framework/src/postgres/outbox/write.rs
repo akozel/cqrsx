@@ -129,11 +129,14 @@ pub(super) async fn persist_one<A: Aggregate>(
     }
 }
 fn map_sqlx_error(error: sqlx::Error) -> PersistenceError {
+    // A conflict is a unique violation on `events` or `snapshots`, not on a key of a given name: the canonical schema has
+    // no other unique key on those two tables (G-32), and the name of a key depends on who created it. A violation on
+    // `transactional_outbox` (the same task id twice) stays technical.
     let is_optimistic_conflict = matches!(
         &error,
         sqlx::Error::Database(database_error)
-            if database_error.code().as_deref() == Some("23505")
-                && matches!(database_error.constraint(), Some("events_pkey" | "snapshots_pkey"))
+            if database_error.kind() == sqlx::error::ErrorKind::UniqueViolation
+                && matches!(database_error.table(), Some("events" | "snapshots"))
     );
     if is_optimistic_conflict {
         return PersistenceError::Conflict;
@@ -147,6 +150,73 @@ fn map_sqlx_error(error: sqlx::Error) -> PersistenceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug)]
+    struct Fault {
+        kind: sqlx::error::ErrorKind,
+        table: &'static str,
+    }
+
+    impl std::fmt::Display for Fault {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("fault")
+        }
+    }
+
+    impl std::error::Error for Fault {}
+
+    impl sqlx::error::DatabaseError for Fault {
+        fn message(&self) -> &str {
+            "fault"
+        }
+
+        fn table(&self) -> Option<&str> {
+            Some(self.table)
+        }
+
+        fn constraint(&self) -> Option<&str> {
+            Some("a_key_with_any_name")
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            match self.kind {
+                sqlx::error::ErrorKind::UniqueViolation => sqlx::error::ErrorKind::UniqueViolation,
+                _ => sqlx::error::ErrorKind::Other,
+            }
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+    }
+
+    fn violation(kind: sqlx::error::ErrorKind, table: &'static str) -> PersistenceError {
+        map_sqlx_error(sqlx::Error::Database(Box::new(Fault { kind, table })))
+    }
+
+    #[test]
+    fn a_unique_violation_on_the_event_or_snapshot_table_is_a_conflict_whatever_the_key_is_called() {
+        for table in ["events", "snapshots"] {
+            let result = violation(sqlx::error::ErrorKind::UniqueViolation, table);
+            assert!(matches!(result, PersistenceError::Conflict), "{table}");
+        }
+    }
+
+    #[test]
+    fn other_unique_violations_and_other_errors_on_those_tables_stay_unexpected() {
+        let result = violation(sqlx::error::ErrorKind::UniqueViolation, "transactional_outbox");
+        assert!(matches!(result, PersistenceError::Unexpected(_)));
+        let result = violation(sqlx::error::ErrorKind::CheckViolation, "events");
+        assert!(matches!(result, PersistenceError::Unexpected(_)));
+    }
 
     #[test]
     fn maps_non_connection_database_errors_to_unexpected_errors() {

@@ -1,6 +1,6 @@
 //! The helpers of the feature `test-utils`: what a test does with a framework in memory. Their criterion is the API rule
 //! of the framework in [`doc/components.md`](../../doc/components.md#naming-and-integration-rules).
-use crate::{Cqrsx, stores::Queue};
+use crate::{Cqrsx, stores::Queue, views::ViewsError};
 use cqrsx::{
     domain::aggregate::Aggregate,
     memory::{
@@ -13,10 +13,26 @@ use cqrsx::{
         adapter::boxed::BoxedTaskAdapter,
         dispatcher::TaskDispatcher,
         executor::{TaskExecutor, default_executor::DefaultTaskExecutor},
-        queue::TaskQueue,
+        queue::{TaskProcessingError, TaskQueue},
     },
 };
 use std::{sync::Arc, time::Duration};
+use thiserror::Error;
+
+/// How long `catch_up` waits for the views before it gives up.
+pub const CATCH_UP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Every expired lease at once; the queue over PostgreSQL binds the limit as `bigint`.
+const RECOVERY_LIMIT: usize = i64::MAX as usize;
+
+/// Why `catch_up` did not see every view at the head of its journal.
+#[derive(Debug, Error)]
+pub enum CatchUpError {
+    #[error(transparent)]
+    Views(#[from] ViewsError),
+    #[error("the view `{view}` is still {lag} events behind after {timeout:?}")]
+    TimedOut { view: String, lag: u64, timeout: Duration },
+}
 
 impl Cqrsx {
     /// The journal in memory: the events, the snapshots and the outbox of every aggregate type; `None` when the framework
@@ -47,24 +63,29 @@ impl Cqrsx {
     /// order of their registration, then by when they became due, each attempt as the task runtime runs it (the
     /// handler's timeout, the pause of a retry by the policy of its type), on the framework's queue: in memory or in
     /// PostgreSQL. Expired leases return first; a delayed task and a retry wait for their time (in memory, the Tokio
-    /// clock). The answer is the number of attempts.
-    pub async fn run_tasks(&self) -> usize {
+    /// clock). The answer is `Ok(attempts)`. It fails when the lease recovery fails or the queue refuses a claim. An
+    /// attempt whose settlement could not be confirmed is still an attempt, not an error: the task runtime treats it so
+    /// (the lease returns the task later, at least once).
+    pub async fn run_tasks(&self) -> Result<usize, TaskProcessingError> {
         let Some(dispatcher) = &self.dispatcher else {
-            return 0;
+            return Ok(0);
         };
         self.run_due(&self.journal.task_queue(), dispatcher).await
     }
 
-    async fn run_due(&self, queue: &Arc<Queue>, dispatcher: &TaskDispatcher<BoxedTaskAdapter>) -> usize {
+    async fn run_due(
+        &self,
+        queue: &Arc<Queue>,
+        dispatcher: &TaskDispatcher<BoxedTaskAdapter>,
+    ) -> Result<usize, TaskProcessingError> {
         let settings = &self.settings;
         let executor = DefaultTaskExecutor::new(queue.clone(), *settings.task_storage()).with_policies(self.policies.clone());
         let mut attempts = 0;
         loop {
-            let _ = queue.recover_expired(isize::MAX as usize).await;
+            queue.recover_expired(RECOVERY_LIMIT).await?;
             let before = attempts;
             for format in dispatcher.formats() {
-                let claim = || queue.claim(format, &self.owner, 1, settings.task_lease());
-                while let Some(task) = claim().await.ok().and_then(|mut tasks| tasks.pop()) {
+                while let Some(task) = queue.claim(format, &self.owner, 1, settings.task_lease()).await?.pop() {
                     let _ = executor
                         .execute_and_settle(dispatcher, task, settings.handler_timeout())
                         .await;
@@ -72,34 +93,53 @@ impl Cqrsx {
                 }
             }
             if attempts == before {
-                return attempts;
+                return Ok(attempts);
             }
         }
     }
 
     /// Starts the projection processors on the first call, then waits until every view has applied the journal of its
-    /// aggregate type to its head.
-    pub async fn catch_up(&self) {
+    /// aggregate type to its head. It fails at once when a view's lag cannot be read, and after [`CATCH_UP_TIMEOUT`] when
+    /// a view stays behind.
+    pub async fn catch_up(&self) -> Result<(), CatchUpError> {
+        self.catch_up_within(CATCH_UP_TIMEOUT).await
+    }
+
+    async fn catch_up_within(&self, timeout: Duration) -> Result<(), CatchUpError> {
         let processors = std::mem::take(&mut *lock(&self.processors, "framework processors"));
         if !processors.is_empty() {
             tokio::spawn(processors.run(self.shutdown.clone()));
         }
+        let deadline = tokio::time::Instant::now() + timeout;
         for key in self.views().keys() {
-            while self.views().lag(key.projection()).await.map_or(true, |lag| lag > 0) {
+            loop {
+                let lag = self.views().lag(key.projection()).await?;
+                if lag == 0 {
+                    break;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(CatchUpError::TimedOut {
+                        view: key.projection().to_owned(),
+                        lag,
+                        timeout,
+                    });
+                }
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         }
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::CatchUpError;
     use crate::{Cqrsx, test_support::*};
     use cqrsx::{
         command::causation::{CAUSATION_ID, CORRELATION_ID, SOURCE},
         journal::repository::EventRepository,
         memory::task_queue::TaskStatus,
-        projection::checkpoint::CheckpointStore,
+        projection::checkpoint::{CheckpointKey, CheckpointStore},
         view::repository::ViewRepository,
     };
     use std::{sync::atomic::Ordering, time::Duration};
@@ -124,7 +164,11 @@ mod tests {
             .await
             .unwrap();
         let _ = cqrsx.source("ui").execute::<Show>(&"s-1".into(), book("A1", "panda")).await;
-        assert_eq!(cqrsx.run_tasks().await, 2, "the step and the first attempt of its e-mail");
+        assert_eq!(
+            cqrsx.run_tasks().await.unwrap(),
+            2,
+            "the step and the first attempt of its e-mail"
+        );
         assert_eq!(
             statuses(&cqrsx),
             [
@@ -134,9 +178,13 @@ mod tests {
             "only the booking that committed published a task"
         );
         assert!(mailbox.sent().is_empty());
-        assert_eq!(cqrsx.run_tasks().await, 0, "the retry waits a second (the mail policy)");
+        assert_eq!(
+            cqrsx.run_tasks().await.unwrap(),
+            0,
+            "the retry waits a second (the mail policy)"
+        );
         tokio::time::advance(Duration::from_secs(1)).await;
-        assert_eq!(cqrsx.run_tasks().await, 1);
+        assert_eq!(cqrsx.run_tasks().await.unwrap(), 1);
         assert_eq!(mailbox.sent(), ["fox:A1"]);
         let step = &cqrsx.outbox().unwrap().tasks()[0].entry.task;
         let recorded = cqrsx.journal().unwrap().events::<Wallet>("fox").await.unwrap();
@@ -164,11 +212,15 @@ mod tests {
             .execute::<Show>(&"s-1".into(), book("A1", "fox"))
             .await
             .unwrap();
-        assert_eq!(cqrsx.run_tasks().await, 2, "the step and the first attempt of its e-mail");
+        assert_eq!(
+            cqrsx.run_tasks().await.unwrap(),
+            2,
+            "the step and the first attempt of its e-mail"
+        );
         for pause in [1, 2, 4, 8, 8] {
-            assert_eq!(cqrsx.run_tasks().await, 0, "the retry waits {pause} s");
+            assert_eq!(cqrsx.run_tasks().await.unwrap(), 0, "the retry waits {pause} s");
             tokio::time::advance(Duration::from_secs(pause)).await;
-            assert_eq!(cqrsx.run_tasks().await, 1);
+            assert_eq!(cqrsx.run_tasks().await.unwrap(), 1);
         }
         assert_eq!(
             statuses(&cqrsx),
@@ -191,12 +243,16 @@ mod tests {
             .await
             .unwrap();
         cqrsx.outbox().unwrap().lose_settlements(true);
-        assert_eq!(cqrsx.run_tasks().await, 2);
+        assert_eq!(cqrsx.run_tasks().await.unwrap(), 2);
         cqrsx.outbox().unwrap().lose_settlements(false);
         tokio::time::advance(cqrsx.settings().task_lease()).await;
-        assert_eq!(cqrsx.run_tasks().await, 0, "returned, they wait the redelivery backoff");
+        assert_eq!(
+            cqrsx.run_tasks().await.unwrap(),
+            0,
+            "returned, they wait the redelivery backoff"
+        );
         tokio::time::advance(Duration::from_secs(6)).await;
-        assert_eq!(cqrsx.run_tasks().await, 2, "both again");
+        assert_eq!(cqrsx.run_tasks().await.unwrap(), 2, "both again");
         assert_eq!(
             statuses(&cqrsx),
             [
@@ -206,7 +262,7 @@ mod tests {
             "one e-mail task: one ticket"
         );
         assert_eq!(mailbox.sent(), ["fox:A1", "fox:A1"], "at least once");
-        cqrsx.catch_up().await;
+        cqrsx.catch_up().await.unwrap();
         let tickets = cqrsx.view::<Tickets>().get(&"fox").await.unwrap().unwrap();
         assert_eq!(tickets.view.seats, ["A1"]);
     }
@@ -219,7 +275,7 @@ mod tests {
             .execute::<Show>(&"s-1".into(), book("A1", "fox"))
             .await
             .unwrap();
-        assert_eq!(cqrsx.run_tasks().await, 0);
+        assert_eq!(cqrsx.run_tasks().await.unwrap(), 0);
         assert_eq!(statuses(&cqrsx), [("record_ticket v1".to_owned(), TaskStatus::Pending, 0)]);
     }
 
@@ -231,7 +287,7 @@ mod tests {
             .execute::<Show>(&"s-1".into(), book("A1", "fox"))
             .await
             .unwrap();
-        cqrsx.catch_up().await;
+        cqrsx.catch_up().await.unwrap();
         let halls = cqrsx.documents::<Hall, Show>().unwrap();
         assert!(halls.load("s-1").await.unwrap().is_some(), "the processor wrote it");
         assert!(cqrsx.documents::<Tickets, Wallet>().unwrap().list().await.unwrap().is_empty());
@@ -239,5 +295,46 @@ mod tests {
         assert_eq!(rows.len(), 2, "both processors registered their rows");
         let wallets_only = memory_builder().module(wallets).build().await.unwrap();
         assert!(wallets_only.documents::<Hall, Show>().is_none(), "no such view");
+    }
+
+    /// A store that does not answer fails `catch_up` at once, not after the timeout.
+    #[tokio::test]
+    async fn catch_up_over_an_unavailable_checkpoint_store_fails_without_waiting() {
+        let (cqrsx, _) = framework().await;
+        cqrsx
+            .source("ui")
+            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .await
+            .unwrap();
+        cqrsx.checkpoints().unwrap().set_unavailable(true);
+        let answer = tokio::time::timeout(Duration::from_secs(5), cqrsx.catch_up()).await;
+        assert!(matches!(answer, Ok(Err(CatchUpError::Views(_)))), "{answer:?}");
+    }
+
+    /// A view whose checkpoint another owner holds cannot advance: `catch_up` gives up and names it.
+    #[tokio::test(start_paused = true)]
+    async fn catch_up_names_the_view_that_stays_behind_after_its_timeout() {
+        let (cqrsx, _) = framework().await;
+        cqrsx
+            .source("ui")
+            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .await
+            .unwrap();
+        let key = CheckpointKey::of::<Hall, Show>();
+        let checkpoints = cqrsx.checkpoints().unwrap();
+        checkpoints.register(&key).await.unwrap();
+        checkpoints
+            .claim(&key, "other", Duration::from_secs(3600))
+            .await
+            .unwrap()
+            .unwrap();
+        let answer = cqrsx.catch_up_within(Duration::from_secs(1)).await;
+        match answer {
+            Err(CatchUpError::TimedOut { view, lag, timeout }) => {
+                assert_eq!((view.as_str(), timeout), (key.projection(), Duration::from_secs(1)));
+                assert!(lag > 0);
+            }
+            other => panic!("expected a timeout, got {other:?}"),
+        }
     }
 }

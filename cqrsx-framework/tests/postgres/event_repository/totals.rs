@@ -45,11 +45,11 @@ async fn totals_count_the_events_and_aggregates_of_one_type_only() {
     );
 
     // A table that does not exist is a repository error, never a count.
-    let missing = PostgresEventRepository::new(db.pool.clone()).with_tables("missing_events", "snapshots");
-    assert!(matches!(
-        missing.totals::<Ledger>().await,
-        Err(PersistenceError::Unexpected(_))
-    ));
+    sqlx::query("ALTER TABLE events RENAME TO events_gone")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert!(matches!(repo.totals::<Ledger>().await, Err(PersistenceError::Unexpected(_))));
     db.close().await;
 }
 
@@ -109,9 +109,12 @@ async fn count_after_counts_the_events_of_one_type_above_a_position_up_to_the_ca
             "cap {cap}"
         );
     }
-    let missing = PostgresEventRepository::new(db.pool.clone()).with_tables("missing_events", "snapshots");
+    sqlx::query("ALTER TABLE events RENAME TO events_gone")
+        .execute(&db.pool)
+        .await
+        .unwrap();
     assert!(matches!(
-        missing.count_after::<Ledger>(Position::START, 10).await,
+        repo.count_after::<Ledger>(Position::START, 10).await,
         Err(PersistenceError::Unexpected(_))
     ));
     db.close().await;

@@ -70,7 +70,7 @@ async fn book_and_follow_the_chain(cqrsx: &Cqrsx, outbox: &Outbox) {
         "the policy's budget from SHOP_ATTEMPTS"
     );
     assert_eq!(
-        cqrsx.run_tasks().await,
+        cqrsx.run_tasks().await.unwrap(),
         2,
         "the step on the queue in PostgreSQL, then its e-mail"
     );
@@ -80,8 +80,8 @@ async fn book_and_follow_the_chain(cqrsx: &Cqrsx, outbox: &Outbox) {
         let recorded = cqrsx.history::<Wallet>(&"fox".into()).await.unwrap();
         assert_eq!(recorded[0].metadata[CORRELATION_ID], booking_id.to_string(), "one chain");
     }
-    assert_eq!(cqrsx.run_tasks().await, 0, "nothing more is due");
-    cqrsx.catch_up().await;
+    assert_eq!(cqrsx.run_tasks().await.unwrap(), 0, "nothing more is due");
+    cqrsx.catch_up().await.unwrap();
     let hall = cqrsx.view::<Hall>().get(&"s-1").await.unwrap().unwrap();
     assert_eq!(hall.view.seats, BTreeMap::from([("A1".to_owned(), "fox".to_owned())]));
     let views = cqrsx.views();
@@ -208,7 +208,7 @@ async fn a_view_added_later_applies_the_journal_from_its_start() {
             .await
             .unwrap();
     }
-    assert_eq!(without_views.run_tasks().await, 4, "both steps and both e-mails");
+    assert_eq!(without_views.run_tasks().await.unwrap(), 4, "both steps and both e-mails");
     assert_eq!(*outbox.0.lock().unwrap(), ["fox:A1", "panda:A2"]);
     assert_eq!(halls_checkpoints(&database).await, 0, "no view, no checkpoint");
     drop(without_views);
@@ -218,7 +218,7 @@ async fn a_view_added_later_applies_the_journal_from_its_start() {
         .build()
         .await
         .unwrap();
-    with_halls.catch_up().await;
+    with_halls.catch_up().await.unwrap();
     let hall = with_halls.view::<Hall>().get(&"s-1").await.unwrap().unwrap();
     assert_eq!(
         hall.view.seats,
@@ -450,5 +450,29 @@ async fn the_process_runs_the_tasks_on_postgres_until_the_signal() {
         .await
         .unwrap();
     assert_eq!(left, 0, "the pools of the framework are closed");
+    database.close().await;
+}
+
+/// A queue that cannot be read is an error of `run_tasks`, not "no task is due".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_tasks_over_a_dropped_outbox_table_fails() {
+    let database = Database::new().await;
+    let outbox = Arc::new(Outbox::default());
+    let mail: Arc<Mailer> = outbox.clone();
+    let cqrsx = Cqrsx::from_lookup("SHOP", variables(url(&database), "unused".into()))
+        .defaults(SHOP)
+        .event_store(Postgres)
+        .module(box_office_without_halls)
+        .module(wallets)
+        .provide(mail)
+        .build()
+        .await
+        .unwrap();
+    sqlx::query("DROP TABLE transactional_outbox")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    assert!(cqrsx.run_tasks().await.is_err());
+    drop(cqrsx);
     database.close().await;
 }

@@ -49,7 +49,11 @@ async fn the_box_office_and_the_wallets_run_through_their_modules_in_memory() {
         CommandError::Rejected(ShowError::SeatTaken { seat: "A1".into() })
     );
 
-    assert_eq!(cqrsx.run_tasks().await, 2, "the step, then the e-mail its command published");
+    assert_eq!(
+        cqrsx.run_tasks().await.unwrap(),
+        2,
+        "the step, then the e-mail its command published"
+    );
     assert_eq!(*outbox.0.lock().unwrap(), ["fox:A1"]);
     let tasks = cqrsx.outbox().unwrap().tasks();
     let delivered: Vec<(&str, TaskStatus)> = tasks
@@ -77,7 +81,7 @@ async fn the_box_office_and_the_wallets_run_through_their_modules_in_memory() {
     let recorded = cqrsx.journal().unwrap().events::<Wallet>("fox").await.unwrap();
     assert_eq!(recorded[0].metadata[CORRELATION_ID], chain);
 
-    cqrsx.catch_up().await;
+    cqrsx.catch_up().await.unwrap();
     let hall = cqrsx.view::<Hall>().get(&"s-1").await.unwrap().unwrap();
     assert_eq!(hall.view.seats, BTreeMap::from([("A1".to_owned(), "fox".to_owned())]));
     #[cfg(feature = "operation-utils")]

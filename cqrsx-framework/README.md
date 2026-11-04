@@ -280,9 +280,9 @@ async fn main() {
     cqrsx.source("ui").execute::<Show>(&"show-1".into(), BookSeat {
         seat: "A1".into(), fan: "fox".into(), booking_id,
     }).await.unwrap();
-    assert_eq!(cqrsx.run_tasks().await, 2); // record the ticket, then mail it
+    assert_eq!(cqrsx.run_tasks().await.unwrap(), 2); // record the ticket, then mail it
     assert_eq!(*outbox.0.lock().unwrap(), ["fox:A1"]);
-    cqrsx.catch_up().await;
+    cqrsx.catch_up().await.unwrap();
     let hall = cqrsx.view::<Hall>().get(&"show-1").await.unwrap().unwrap();
     assert_eq!(hall.view.seats.get("A1").map(String::as_str), Some("fox"));
 }
@@ -410,6 +410,13 @@ modules over the stores in memory; the tools for an aggregate, a use case and a 
 [testing table of the core](../cqrsx/README.md#testing). `InMemory`, `run_tasks()`, `catch_up()` and the stores of the
 framework in memory need the feature `test-utils` in the test's `[dev-dependencies]`.
 
+The two helpers answer with a `Result`, so a store that is down fails the test with its reason:
+`run_tasks() -> Result<usize, TaskProcessingError>` is `Ok(attempts)` and fails when the lease recovery fails or the queue
+refuses a claim (an attempt whose settlement could not be confirmed still counts as an attempt: the lease returns the
+task later); `catch_up() -> Result<(), CatchUpError>` fails at once with `CatchUpError::Views` when a view's lag cannot be
+read, and with `CatchUpError::TimedOut { view, lag, timeout }` when a view is still behind after `CATCH_UP_TIMEOUT`
+(30 s). Both types are in `test_utils`.
+
 ## Operations
 
 ### Logs
@@ -428,6 +435,9 @@ gives. MongoDB needs nothing: a collection appears with its first document. At s
 opened for every table it will use with its columns, and MongoDB for the collections of its database: a schema not
 applied, a table of a view not created or a store that refuses fails the build instead of every command after the
 start. Pools and a client the application hands over (`postgres_pools`, `mongodb_client`) are its own and are not asked.
+`events` and `snapshots` carry no unique key but their primary keys, whatever these are named: a unique violation on
+either table is the race of two writers, and the command is retried; a unique index of one's own there would turn its
+violations into retries and a conflict.
 
 ### Retrying a failed task
 
