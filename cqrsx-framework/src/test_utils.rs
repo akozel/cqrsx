@@ -297,6 +297,18 @@ mod tests {
         assert!(wallets_only.documents::<Hall, Show>().is_none(), "no such view");
     }
 
+    /// The store in memory always keeps the views' store, with or without a view.
+    #[tokio::test]
+    async fn a_framework_without_views_in_memory_still_has_its_checkpoint_store() {
+        let cqrsx = memory_builder()
+            .module(shows_and_wallets_without_views)
+            .build()
+            .await
+            .unwrap();
+        let rows = cqrsx.checkpoints().unwrap().status(None).await.unwrap();
+        assert!(rows.is_empty(), "no view, no row");
+    }
+
     /// A store that does not answer fails `catch_up` at once, not after the timeout.
     #[tokio::test]
     async fn catch_up_over_an_unavailable_checkpoint_store_fails_without_waiting() {

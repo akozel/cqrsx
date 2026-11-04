@@ -190,7 +190,12 @@ impl Views<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::*;
+    use crate::{
+        module::Module,
+        setup::{Setup, SetupError},
+        test_support::*,
+    };
+    use serde::{Deserialize, Serialize};
 
     #[tokio::test]
     async fn views_verify_and_take_rebuild_requests() {
@@ -296,5 +301,44 @@ mod tests {
             },
             "every aggregate type of a view once: fox's second A1 is recorded already"
         );
+    }
+
+    /// The number of seats booked in a show: a second view over `Show`.
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Seats {
+        booked: usize,
+    }
+
+    impl View<Show> for Seats {
+        const NAME: &'static str = "seats";
+
+        fn apply(&mut self, _: &EventEnvelope<Show>) {
+            self.booked += 1;
+        }
+    }
+
+    /// The box office with two views over its shows.
+    fn shows_with_two_views(_: &Setup) -> Result<Module, SetupError> {
+        Ok(Module::new("shows")
+            .aggregate::<Show>(())
+            .view::<Hall, Show>()
+            .view::<Seats, Show>())
+    }
+
+    /// Two views of one aggregate type: `totals` reads the journal of the type once, `count_after` asks the first view.
+    #[tokio::test]
+    async fn two_views_over_one_aggregate_type_count_its_journal_once() {
+        let cqrsx = memory_builder().module(shows_with_two_views).build().await.unwrap();
+        book_every(&cqrsx, &[("s-1", "A1", "fox"), ("s-1", "A2", "panda"), ("s-2", "A1", "fox")]).await;
+        let views = cqrsx.views();
+        assert_eq!(
+            views.totals().await.unwrap(),
+            JournalTotals {
+                events: 3,
+                aggregates: 2
+            },
+            "the shows once, not once per view"
+        );
+        assert_eq!(views.count_after("show", Position::START, 10).await.unwrap(), 3);
     }
 }

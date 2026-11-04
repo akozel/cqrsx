@@ -180,8 +180,7 @@ impl Cqrsx {
     /// processors finish what is in flight and give their checkpoints back, and the pools close. The answer is `Ok` for
     /// the stop by the signal or by the framework; a failure of the server (a panic of its future included), of the task
     /// runtime, of the signal or of the read side (a panicking processor) stops the rest the same way, is logged and is
-    /// the answer. The processors
-    /// run once: a second call runs the rest without them.
+    /// the answer. The processors run once, and a stopped framework does not start again: a later call ends at once.
     pub async fn run(
         &self,
         inbound: impl Future<Output = io::Result<()>>,
@@ -501,7 +500,7 @@ mod tests {
             .unwrap();
         let checkpoints = cqrsx.checkpoints().unwrap().clone();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let running = tokio::spawn({
+        let mut running = tokio::spawn({
             let cqrsx = cqrsx.clone();
             async move {
                 cqrsx
@@ -519,6 +518,11 @@ mod tests {
         })
         .await
         .expect("the task runtime ran the chain and the processor wrote the hall");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut running).await.is_err(),
+            "a process with views must live until its signal"
+        );
+        assert!(!cqrsx.stopping().is_cancelled(), "nothing but the signal stops it");
         stop.send(()).unwrap();
         running.await.unwrap().unwrap();
         let rows = checkpoints.status(None).await.unwrap();
@@ -572,6 +576,139 @@ mod tests {
         assert!(!cqrsx.stopping().is_cancelled(), "nothing but the signal stops it");
         stop.send(()).unwrap();
         running.await.unwrap().unwrap();
+    }
+
+    /// `catch_up` took the processors: a `run` after it still runs the task runtime and lives until its signal, and the
+    /// signal stops it with `Ok`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_after_catch_up_runs_until_the_signal() {
+        let mailbox = Arc::new(Mailbox::default());
+        let cqrsx = Arc::new(
+            memory_builder()
+                .module(shows)
+                .module(wallets)
+                .provide(mailbox.clone())
+                .build()
+                .await
+                .unwrap(),
+        );
+        cqrsx
+            .source("ui")
+            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .await
+            .unwrap();
+        cqrsx.catch_up().await.unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut running = tokio::spawn({
+            let cqrsx = cqrsx.clone();
+            async move {
+                cqrsx
+                    .run(cqrsx.no_server(), async move {
+                        let _ = stopped.await;
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while mailbox.sent().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the task runtime ran the chain");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut running).await.is_err(),
+            "a run after `catch_up` must live until its signal"
+        );
+        assert!(!cqrsx.stopping().is_cancelled(), "nothing but the signal stops it");
+        stop.send(()).unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .expect("the signal stops it")
+            .unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+
+    /// A framework that a `run` stopped does not start again: the stop cancelled the shared token, so a later `run`
+    /// ends at once with `Ok`, even with a signal that never comes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_framework_does_not_run_again() {
+        let (cqrsx, _) = framework().await;
+        let first = tokio::time::timeout(Duration::from_secs(10), cqrsx.run(cqrsx.no_server(), ready(Ok(()))))
+            .await
+            .expect("the signal stops the first run");
+        assert!(first.is_ok(), "{first:?}");
+        assert!(cqrsx.stopping().is_cancelled());
+        let second = tokio::time::timeout(Duration::from_secs(2), cqrsx.run(cqrsx.no_server(), pending()))
+            .await
+            .expect("a stopped framework ends the second run at once");
+        assert!(second.is_ok(), "{second:?}");
+    }
+
+    /// `Builder::serve` whole, in a process of its own: it binds the address of the settings, hands the listener to the
+    /// server and lives until a real SIGTERM, which stops it with `Ok`. The signal is sent again every 200 ms, as one
+    /// that comes before `shutdown_signal` has its handler is lost.
+    #[cfg(unix)]
+    #[test]
+    fn serve_runs_until_sigterm_in_an_isolated_process() {
+        use crate::test_support;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if test_support::scenario().is_some() {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                // The handler of the OS goes in before the first SIGTERM: an early one must not kill the process.
+                let _kept = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+                let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = free.local_addr().unwrap();
+                drop(free);
+                let served = Arc::new(AtomicBool::new(false));
+                let done = Arc::new(AtomicBool::new(false));
+                let sender = std::thread::spawn({
+                    let done = done.clone();
+                    move || {
+                        while !done.load(Ordering::SeqCst) {
+                            let _ = std::process::Command::new("kill")
+                                .args(["-TERM", &std::process::id().to_string()])
+                                .status();
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                    }
+                });
+                let text = addr.to_string();
+                let answer = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    Cqrsx::from_lookup("SHOP", move |name| (name == "SHOP_HTTP_ADDR").then(|| text.clone()))
+                        .event_store(InMemory)
+                        .projections(InMemory)
+                        .module(shows)
+                        .serve({
+                            let served = served.clone();
+                            move |listener, cqrsx| {
+                                assert_eq!(listener.local_addr().unwrap(), addr);
+                                served.store(true, Ordering::SeqCst);
+                                async move {
+                                    cqrsx.stopping().cancelled().await;
+                                    drop(listener);
+                                    Ok(())
+                                }
+                            }
+                        }),
+                )
+                .await;
+                done.store(true, Ordering::SeqCst);
+                sender.join().unwrap();
+                let answer = answer.expect("SIGTERM stops the process");
+                assert!(answer.is_ok(), "{answer:?}");
+                assert!(served.load(Ordering::SeqCst), "the server got the listener");
+            });
+            return;
+        }
+        test_support::isolated(
+            concat!(module_path!(), "::serve_runs_until_sigterm_in_an_isolated_process"),
+            "serve_sigterm",
+            |_| {},
+        );
     }
 
     #[test]
