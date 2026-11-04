@@ -44,6 +44,75 @@ impl TaskExecutor for PanicOnce {
     }
 }
 
+/// An executor of one's own whose every attempt panics outside every handler: each worker dies on its first task.
+struct DiesOnEveryTask {
+    storage_timeout: Duration,
+    attempts: AtomicUsize,
+}
+
+impl TaskExecutor for DiesOnEveryTask {
+    fn storage_timeout(&self) -> Duration {
+        self.storage_timeout
+    }
+
+    async fn execute_and_settle<A: TaskAdapter>(
+        &self,
+        _: &TaskDispatcher<A>,
+        _: LeasedTask,
+        _: Duration,
+    ) -> Result<SettlementResult, TaskProcessingError> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        panic!("injected executor panic");
+    }
+}
+
+/// Workers that die the limit's number of times within the window stop the runtime: it drains, cancels the caller's
+/// token and answers the limit instead of restarting a worker in a loop.
+#[tokio::test]
+async fn workers_that_die_up_to_the_restart_limit_stop_the_runtime() {
+    let queue = Arc::new(Queue::default());
+    queue
+        .incoming
+        .lock()
+        .unwrap()
+        .extend([claimed(), claimed(), claimed(), claimed()]);
+    let executor = Arc::new(DiesOnEveryTask {
+        storage_timeout: TaskStorageConfig::default().storage_timeout(),
+        attempts: AtomicUsize::new(0),
+    });
+    let config = TaskWorkerPoolConfig::builder()
+        .concurrency(1)
+        .buffer_capacity(4)
+        .poll_interval(Duration::from_secs(3600))
+        .handler_timeout(Duration::from_secs(30))
+        .lease(Duration::from_secs(300))
+        .worker_restart_limit(3)
+        .worker_restart_window(Duration::from_secs(60))
+        .build()
+        .unwrap();
+    let stop = CancellationToken::new();
+    let dispatcher = TaskDispatcher::try_new(vec![CountingAdapter(Arc::new(AtomicUsize::new(0)))]).unwrap();
+    let answer = tokio::time::timeout(
+        Duration::from_secs(5),
+        run(queue.clone(), executor.clone(), dispatcher, config, stop.clone()),
+    )
+    .await
+    .expect("the runtime stops by itself");
+    assert_eq!(
+        answer,
+        Err(TaskRuntimeError::WorkerRestartLimit {
+            restarts: 3,
+            window: Duration::from_secs(60)
+        })
+    );
+    assert_eq!(
+        executor.attempts.load(Ordering::SeqCst),
+        3,
+        "the third death restarts no worker"
+    );
+    assert!(stop.is_cancelled(), "the caller hears of the stop");
+}
+
 #[tokio::test]
 async fn cancellation_before_a_restart_does_not_start_a_replacement_worker() {
     let queue = Arc::new(Queue::default());

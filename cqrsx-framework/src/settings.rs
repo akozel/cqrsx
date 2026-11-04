@@ -62,7 +62,7 @@ const PROJECTION_STATUS_TIMEOUT_MS: &str = "PROJECTION_STATUS_TIMEOUT_MS";
 const NODE_NAME: &str = "NODE_NAME";
 const HTTP_ADDR: &str = "HTTP_ADDR";
 /// The task runtime's own variables, read without the prefix and untrimmed (`TaskRuntimeConfig::from_lookup`).
-const OUTBOX: [&str; 7] = [
+const OUTBOX: [&str; 9] = [
     "OUTBOX_WORKER_CONCURRENCY",
     "OUTBOX_BUFFER_CAPACITY",
     "OUTBOX_BUFFER_REFILL_PERCENT",
@@ -70,6 +70,8 @@ const OUTBOX: [&str; 7] = [
     "OUTBOX_HANDLER_TIMEOUT_MS",
     "OUTBOX_LEASE_MS",
     "OUTBOX_STORAGE_TIMEOUT_MS",
+    "OUTBOX_WORKER_RESTART_LIMIT",
+    "OUTBOX_WORKER_RESTART_WINDOW_MS",
 ];
 
 /// The variables the framework reads, by their names after the prefix (`OUTBOX_*` as they are): those of the components
@@ -410,6 +412,14 @@ impl Settings {
             (
                 "OUTBOX_STORAGE_TIMEOUT_MS".to_owned(),
                 duration_text(self.task_runtime.storage().storage_timeout()),
+            ),
+            (
+                "OUTBOX_WORKER_RESTART_LIMIT".to_owned(),
+                worker.worker_restart_limit().to_string(),
+            ),
+            (
+                "OUTBOX_WORKER_RESTART_WINDOW_MS".to_owned(),
+                duration_text(worker.worker_restart_window()),
             ),
             (
                 "outbox.lease_budget".to_owned(),
@@ -1020,7 +1030,7 @@ mod tests {
         let mut names: Vec<&str> = variables();
         names.sort();
         assert_eq!(described, names, "every variable is described under its name");
-        let counted = 16 + 7 + 1;
+        let counted = 16 + 9 + 1;
         #[cfg(feature = "event-store-postgres")]
         let counted = counted + 5;
         #[cfg(feature = "projections-mongodb")]

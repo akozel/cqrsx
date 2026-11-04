@@ -54,7 +54,8 @@ impl ProcessError {
     pub fn cause(&self) -> FailureCause {
         match self {
             Self::TaskRuntime(TaskRuntimeError::Configuration(_)) => FailureCause::Configuration,
-            Self::ShutdownSignal(_)
+            Self::TaskRuntime(TaskRuntimeError::WorkerRestartLimit { .. })
+            | Self::ShutdownSignal(_)
             | Self::Inbound(_)
             | Self::InboundStopped
             | Self::InboundPanicked

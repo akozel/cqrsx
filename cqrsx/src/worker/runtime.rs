@@ -19,7 +19,7 @@ use crate::worker::{
         worker_pool_config::{TaskWorkerPoolConfig, TaskWorkerPoolConfigError},
     },
 };
-use std::{fmt, sync::Arc};
+use std::{fmt, sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
@@ -91,6 +91,10 @@ impl<Q: TaskQueue, E: TaskExecutor> QueueAndExecutor<Q, E> {
 pub enum TaskRuntimeError {
     #[error(transparent)]
     Configuration(#[from] TaskWorkerPoolConfigError),
+    /// Workers died and were restarted `restarts` times within `window`: a bug outside every handler that a restart
+    /// does not mend; the runtime drained what was started and stopped.
+    #[error("task workers died {restarts} times within {window:?}")]
+    WorkerRestartLimit { restarts: u32, window: Duration },
 }
 
 #[cfg(test)]

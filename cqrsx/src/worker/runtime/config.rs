@@ -163,10 +163,10 @@ mod tests {
             None
         })
         .unwrap();
-        assert_eq!(reads.len(), 7);
+        assert_eq!(reads.len(), 9);
         reads.sort_unstable();
         reads.dedup();
-        assert_eq!(reads.len(), 7);
+        assert_eq!(reads.len(), 9);
         let c = lookup(&[("OUTBOX_WORKER_CONCURRENCY", "256")]).unwrap();
         assert_eq!(c.worker_pool().buffer_capacity(), 128);
         assert_eq!(c.worker_pool().concurrency(), 256);

@@ -385,6 +385,8 @@ The table lists every variable with the library's default, as `Settings::descrip
 | `OUTBOX_HANDLER_TIMEOUT_MS` | `15 s` | how long a handler runs; then its attempt is retried |
 | `OUTBOX_LEASE_MS` | `60 s` | how long a claim lasts; it must cover the wait in the buffer, the handler and the storage calls (checked, see `outbox.lease_budget` in the description) |
 | `OUTBOX_STORAGE_TIMEOUT_MS` | `6 s` | the budget of one call to the task queue's storage: a claim, a settlement, a recovery |
+| `OUTBOX_WORKER_RESTART_LIMIT` | `20` | task workers that die this many times within the window stop the task runtime and the process (code 75) instead of restarting in a loop |
+| `OUTBOX_WORKER_RESTART_WINDOW_MS` | `10 s` | the window of `OUTBOX_WORKER_RESTART_LIMIT` |
 | `DATABASE_URL` | `postgresql://cqrsx:cqrsx@localhost:5433/cqrsx` | the PostgreSQL database (feature `event-store-postgres`) |
 | `DATABASE_MAIN_POOL_SIZE` | `10` | connections for the commands, the task queue, the checkpoints and the views in PostgreSQL |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `4 s` | the statement timeout of the main and the projection pools; 0: no cap |
@@ -414,7 +416,8 @@ framework in memory need the feature `test-utils` in the test's `[dev-dependenci
 `Builder::serve` installs the process logger: `RUST_LOG` is one level (`error`, `warn`, `info`, `debug`, `trace` or `off`,
 default `info`), not a list of directives. An application that does not call `Builder::serve` installs a `tracing` subscriber of
 its own. A log line names the failure by category and code (`storage_category`, `storage_code`), never by the message of a
-driver or the data of a command.
+driver or the data of a command. The logger of `serve` also logs every panic of the process as `panicked` with its place
+and thread, without its text (the standard hook still prints it to stderr).
 
 ### Applying the schemas
 

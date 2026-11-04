@@ -12,9 +12,13 @@ const DEFAULT_HANDLER_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_LEASE: Duration = Duration::from_secs(60);
 // A claim once fewer than a quarter of the buffer waits: chosen by measurement (ticket 04/19).
 const DEFAULT_BUFFER_REFILL_PERCENT: u64 = 25;
+// A healthy pool restarts no worker: a worker dies only of a bug outside every handler. A rare one is restarted; a
+// worker that dies at once, or every worker of a broken pool, reaches the limit within milliseconds.
+const DEFAULT_WORKER_RESTART_LIMIT: u64 = 20;
+const DEFAULT_WORKER_RESTART_WINDOW: Duration = Duration::from_secs(10);
 
 /// Independent process-wide execution and waiting limits, with validated local values.
-/// Defaults: C=128, Q=128, poll=1s, handler=15s, lease=60s, refill=25%.
+/// Defaults: C=128, Q=128, poll=1s, handler=15s, lease=60s, refill=25%, 20 worker restarts within 10s.
 /// Validate the combined queued-wave lease against the actual executor.
 #[derive(Clone, Debug)]
 pub struct TaskWorkerPoolConfig {
@@ -24,6 +28,8 @@ pub struct TaskWorkerPoolConfig {
     handler_timeout: Duration,
     lease: Duration,
     buffer_refill_percent: u8,
+    worker_restart_limit: u32,
+    worker_restart_window: Duration,
 }
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum TaskWorkerPoolConfigError {
@@ -57,6 +63,10 @@ pub enum TaskWorkerPoolConfigError {
     LeaseBudgetOverflow,
     #[error("lease must exceed claim + queued waves + handler + settlement + 5-second safety margin")]
     LeaseTooShort,
+    #[error("worker restart limit must be positive")]
+    ZeroWorkerRestartLimit,
+    #[error("worker restart window must be positive")]
+    ZeroWorkerRestartWindow,
 }
 impl Default for TaskWorkerPoolConfig {
     /// The defaults above, valid as [`build`](TaskWorkerPoolConfigBuilder::build) checks them (a test does).
@@ -68,6 +78,8 @@ impl Default for TaskWorkerPoolConfig {
             handler_timeout: DEFAULT_HANDLER_TIMEOUT,
             lease: DEFAULT_LEASE,
             buffer_refill_percent: DEFAULT_BUFFER_REFILL_PERCENT as u8,
+            worker_restart_limit: DEFAULT_WORKER_RESTART_LIMIT as u32,
+            worker_restart_window: DEFAULT_WORKER_RESTART_WINDOW,
         }
     }
 }
@@ -124,6 +136,21 @@ impl TaskWorkerPoolConfigBuilder {
         self
     }
 
+    /// The restarts of died workers (all workers together) within [`worker_restart_window`](Self::worker_restart_window)
+    /// at which the runtime stops instead of restarting one more; positive.
+    #[must_use]
+    pub fn worker_restart_limit(mut self, limit: u32) -> Self {
+        self.config.worker_restart_limit = limit;
+        self
+    }
+
+    /// The window in which [`worker_restart_limit`](Self::worker_restart_limit) restarts stop the runtime; positive.
+    #[must_use]
+    pub fn worker_restart_window(mut self, window: Duration) -> Self {
+        self.config.worker_restart_window = window;
+        self
+    }
+
     /// The limits, or the first one that is refused.
     pub fn build(self) -> Result<TaskWorkerPoolConfig, TaskWorkerPoolConfigError> {
         let config = self.config;
@@ -162,6 +189,12 @@ impl TaskWorkerPoolConfigBuilder {
         if config.buffer_refill_percent > 100 {
             return Err(TaskWorkerPoolConfigError::BufferRefillPercentTooLarge);
         }
+        if config.worker_restart_limit == 0 {
+            return Err(TaskWorkerPoolConfigError::ZeroWorkerRestartLimit);
+        }
+        if config.worker_restart_window.is_zero() {
+            return Err(TaskWorkerPoolConfigError::ZeroWorkerRestartWindow);
+        }
         Ok(config)
     }
 }
@@ -191,6 +224,13 @@ impl TaskWorkerPoolConfig {
     pub fn buffer_refill_percent(&self) -> u8 {
         self.buffer_refill_percent
     }
+    /// Restarts of died workers within [`worker_restart_window`](Self::worker_restart_window) that stop the runtime.
+    pub fn worker_restart_limit(&self) -> u32 {
+        self.worker_restart_limit
+    }
+    pub fn worker_restart_window(&self) -> Duration {
+        self.worker_restart_window
+    }
     /// Waiting deliveries below which the producer claims: ceil(Q * percent / 100), from 1 to Q.
     pub(super) fn buffer_refill_level(&self) -> usize {
         let level = (self.buffer_capacity as u128 * u128::from(self.buffer_refill_percent)).div_ceil(100);
@@ -203,7 +243,8 @@ impl TaskWorkerPoolConfig {
     }
     /// The limits from the variables, each an unsigned integer with its default: `OUTBOX_WORKER_CONCURRENCY` (128),
     /// `OUTBOX_BUFFER_CAPACITY` (128), `OUTBOX_POLL_MS` (1 000), `OUTBOX_HANDLER_TIMEOUT_MS` (15 000),
-    /// `OUTBOX_LEASE_MS` (60 000), `OUTBOX_BUFFER_REFILL_PERCENT` (25). A missing variable takes its default, one that is
+    /// `OUTBOX_LEASE_MS` (60 000), `OUTBOX_BUFFER_REFILL_PERCENT` (25), `OUTBOX_WORKER_RESTART_LIMIT` (20),
+    /// `OUTBOX_WORKER_RESTART_WINDOW_MS` (10 000). A missing variable takes its default, one that is
     /// not an unsigned integer is `NotAnInteger` with its name; the values are then checked as
     /// [`build`](TaskWorkerPoolConfigBuilder::build) checks them.
     /// The lease against the storage timeout is checked by [`TaskRuntimeConfig`](super::config::TaskRuntimeConfig).
@@ -226,6 +267,12 @@ impl TaskWorkerPoolConfig {
         let lease = Duration::from_millis(read_u64("OUTBOX_LEASE_MS", DEFAULT_LEASE.as_millis() as u64)?);
         let refill = u8::try_from(read_u64("OUTBOX_BUFFER_REFILL_PERCENT", DEFAULT_BUFFER_REFILL_PERCENT)?)
             .map_err(|_| TaskWorkerPoolConfigError::BufferRefillPercentTooLarge)?;
+        let restart_limit = u32::try_from(read_u64("OUTBOX_WORKER_RESTART_LIMIT", DEFAULT_WORKER_RESTART_LIMIT)?)
+            .map_err(|_| TaskWorkerPoolConfigError::NotAnInteger("OUTBOX_WORKER_RESTART_LIMIT"))?;
+        let restart_window = Duration::from_millis(read_u64(
+            "OUTBOX_WORKER_RESTART_WINDOW_MS",
+            DEFAULT_WORKER_RESTART_WINDOW.as_millis() as u64,
+        )?);
         Self::builder()
             .concurrency(concurrency)
             .buffer_capacity(buffer_capacity)
@@ -233,6 +280,8 @@ impl TaskWorkerPoolConfig {
             .handler_timeout(handler_timeout)
             .lease(lease)
             .buffer_refill_percent(refill)
+            .worker_restart_limit(restart_limit)
+            .worker_restart_window(restart_window)
             .build()
     }
     /// Conservative healthy-pool budget: lease > 2*S + H + margin + ceil(Q/C)*(H+S).
@@ -349,6 +398,10 @@ mod tests {
         assert_eq!(default.lease(), Duration::from_secs(60));
         assert_eq!(default.handler_timeout(), Duration::from_secs(15));
         assert_eq!(default.buffer_refill_percent(), 25);
+        assert_eq!(
+            (default.worker_restart_limit(), default.worker_restart_window()),
+            (20, Duration::from_secs(10))
+        );
         default.validate_for_storage_timeout(Duration::from_secs(6)).unwrap();
         let custom = TaskWorkerPoolConfig::from_lookup(|name| {
             Some(
@@ -359,6 +412,8 @@ mod tests {
                     "OUTBOX_HANDLER_TIMEOUT_MS" => "10000",
                     "OUTBOX_LEASE_MS" => "120000",
                     "OUTBOX_BUFFER_REFILL_PERCENT" => "100",
+                    "OUTBOX_WORKER_RESTART_LIMIT" => "5",
+                    "OUTBOX_WORKER_RESTART_WINDOW_MS" => "2500",
                     _ => panic!("unexpected variable {name}"),
                 }
                 .into(),
@@ -370,6 +425,10 @@ mod tests {
         assert_eq!(custom.poll_interval(), Duration::from_millis(50));
         assert_eq!(custom.handler_timeout(), Duration::from_secs(10));
         assert_eq!(custom.buffer_refill_percent(), 100);
+        assert_eq!(
+            (custom.worker_restart_limit(), custom.worker_restart_window()),
+            (5, Duration::from_millis(2500))
+        );
         let only_c =
             TaskWorkerPoolConfig::from_lookup(|name| (name == "OUTBOX_WORKER_CONCURRENCY").then(|| "1000".into())).unwrap();
         assert_eq!(only_c.buffer_capacity(), 128);
@@ -412,6 +471,25 @@ mod tests {
             TaskWorkerPoolConfigError::NotAnInteger("OUTBOX_BUFFER_REFILL_PERCENT")
         );
         assert_eq!(refill("0"), TaskWorkerPoolConfigError::ZeroBufferRefillPercent);
+        let one = |key: &'static str, value: &'static str| {
+            TaskWorkerPoolConfig::from_lookup(|name| (name == key).then(|| value.into())).unwrap_err()
+        };
+        assert_eq!(
+            one("OUTBOX_WORKER_RESTART_LIMIT", "garbage"),
+            TaskWorkerPoolConfigError::NotAnInteger("OUTBOX_WORKER_RESTART_LIMIT")
+        );
+        assert_eq!(
+            one("OUTBOX_WORKER_RESTART_LIMIT", "4294967296"),
+            TaskWorkerPoolConfigError::NotAnInteger("OUTBOX_WORKER_RESTART_LIMIT")
+        );
+        assert_eq!(
+            one("OUTBOX_WORKER_RESTART_LIMIT", "0"),
+            TaskWorkerPoolConfigError::ZeroWorkerRestartLimit
+        );
+        assert_eq!(
+            one("OUTBOX_WORKER_RESTART_WINDOW_MS", "0"),
+            TaskWorkerPoolConfigError::ZeroWorkerRestartWindow
+        );
         for value in ["101", "256"] {
             assert_eq!(
                 refill(value),

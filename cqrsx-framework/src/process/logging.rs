@@ -38,8 +38,8 @@ impl LoggingConfig {
         self.level_filter
     }
 
-    /// Explicitly install the fmt subscriber and existing log compatibility bridge.
-    /// Returns an error when a global subscriber or log logger is already installed.
+    /// Explicitly install the fmt subscriber and existing log compatibility bridge, then [log the panics](log_panics)
+    /// through it. Returns an error when a global subscriber or log logger is already installed.
     pub fn try_init(&self) -> Result<(), LoggingError> {
         tracing_subscriber::fmt()
             .with_target(false)
@@ -47,8 +47,25 @@ impl LoggingConfig {
             .with_max_level(self.level_filter)
             .finish()
             .try_init()
-            .map_err(LoggingError::Installed)
+            .map_err(LoggingError::Installed)?;
+        log_panics();
+        Ok(())
     }
+}
+
+/// A panic anywhere in the process (a handler of the server's connection, a task of the application) is an `error` of
+/// the process's log with its place and thread, then goes to the hook before (the standard one prints it to stderr).
+/// The payload stays out of the log: it may hold the data the code handled (no error texts in the log, G-31).
+fn log_panics() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        match info.location() {
+            Some(location) => tracing::error!(location = %location, thread = thread.name().unwrap_or("unnamed"), "panicked"),
+            None => tracing::error!(thread = thread.name().unwrap_or("unnamed"), "panicked"),
+        }
+        previous(info);
+    }));
 }
 
 /// Why the process logger was not installed: `RUST_LOG` does not name a level, or a logger is installed already (the
@@ -118,6 +135,29 @@ mod tests {
             assert!(error.to_string().starts_with("RUST_LOG: "), "{error}");
             assert_eq!(error.cause(), FailureCause::Configuration);
         }
+    }
+
+    // The panic hook is the process's: this test runs alone in a process of its own.
+    #[test]
+    fn a_panic_is_logged_with_its_place_and_without_its_text() {
+        use crate::test_support;
+
+        if test_support::scenario().is_some() {
+            log_panics();
+            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let (caught, log) = runtime.block_on(test_support::capture(async {
+                std::panic::catch_unwind(|| panic!("private_panic_payload"))
+            }));
+            assert!(caught.is_err());
+            assert!(log.contains("panicked") && log.contains("logging.rs:"), "{log}");
+            assert!(!log.contains("private_panic_payload"), "{log}");
+            return;
+        }
+        test_support::isolated(
+            concat!(module_path!(), "::a_panic_is_logged_with_its_place_and_without_its_text"),
+            "panic",
+            |_| {},
+        );
     }
 
     // The process logger can be installed once and never removed: this test runs alone in a process of its own.

@@ -421,7 +421,7 @@ pub(crate) async fn capture<T>(work: impl std::future::Future<Output = T>) -> (T
 pub(crate) use cqrsx_fixtures::process::scenario;
 
 /// The variables of the framework's settings (the core's `OUTBOX_*`): a child process starts without them.
-const VARIABLES: [&str; 7] = [
+const VARIABLES: [&str; 9] = [
     "OUTBOX_STORAGE_TIMEOUT_MS",
     "OUTBOX_WORKER_CONCURRENCY",
     "OUTBOX_BUFFER_CAPACITY",
@@ -429,6 +429,8 @@ const VARIABLES: [&str; 7] = [
     "OUTBOX_POLL_MS",
     "OUTBOX_HANDLER_TIMEOUT_MS",
     "OUTBOX_LEASE_MS",
+    "OUTBOX_WORKER_RESTART_LIMIT",
+    "OUTBOX_WORKER_RESTART_WINDOW_MS",
 ];
 
 /// Runs the unit test `test` (its `module_path!()` and name) again in a child process with the `scenario`, after

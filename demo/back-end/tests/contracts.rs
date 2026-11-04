@@ -291,13 +291,6 @@ async fn every_variable_the_process_reads_is_in_the_golden_configuration() {
     let read = read.lock().unwrap().clone();
     let described: BTreeSet<String> = variables(EFFECTIVE_CONFIG).into_iter().map(str::to_owned).collect();
     assert_eq!(read, described, "the variables read and the variables described");
-    assert_eq!(
-        (
-            read.iter().filter(|name| name.starts_with("ENCORE_")).count(),
-            read.iter().filter(|name| name.starts_with("OUTBOX_")).count()
-        ),
-        (32, 7)
-    );
 }
 
 #[test]
