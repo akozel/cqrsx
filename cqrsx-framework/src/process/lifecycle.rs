@@ -2,16 +2,36 @@ use super::{ReadSideStopped, error::ProcessError};
 #[cfg(test)]
 use cqrsx::worker::runtime::worker_pool_config::TaskWorkerPoolConfigError;
 use cqrsx::{projection::runtime::ProjectionRuntime, worker::runtime::TaskRuntimeError};
-use std::{future::Future, io};
+use std::{future::Future, io, panic::AssertUnwindSafe, task::Poll};
 use tokio::task::JoinError;
 use tokio_util::sync::CancellationToken;
 
 type TaskRuntimeExit = Result<Result<(), TaskRuntimeError>, JoinError>;
 
+/// What the inbound answered, a panic of any of its polls caught: the server is the application's code.
+type InboundExit = Result<io::Result<()>, Panicked>;
+
+/// The inbound panicked. The payload is dropped unread: it may hold the data the server handled.
+struct Panicked;
+
+/// Polls `future` and turns a panic in any poll into `Err(Panicked)`; a future that panicked is not polled again. The
+/// boundary with the application's server (rule 11 of the style): its panic becomes a failure of the process, which
+/// stops the rest in order, instead of unwinding through `run` past the drain.
+async fn catch_unwind<F: Future>(future: F) -> Result<F::Output, Panicked> {
+    let mut future = std::pin::pin!(future);
+    std::future::poll_fn(
+        move |cx| match std::panic::catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))) {
+            Ok(poll) => poll.map(Ok),
+            Err(_) => Poll::Ready(Err(Panicked)),
+        },
+    )
+    .await
+}
+
 enum StopReason {
     Signal(io::Result<()>),
     Requested,
-    Inbound(io::Result<()>),
+    Inbound(InboundExit),
     TaskRuntime(TaskRuntimeExit),
 }
 
@@ -27,7 +47,8 @@ enum StopReason {
 /// Secondary failures are logged separately.
 /// Fatal task_runtime errors cancel the shared token before draining, allowing inbound
 /// to stop admission immediately. Both components finish before resource cleanup;
-/// Inbound and resource cleanup currently have no process-wide shutdown deadline.
+/// Inbound and resource cleanup currently have no process-wide shutdown deadline. A panic of the inbound is caught and
+/// is an unexpected exit like its failure.
 /// Dropping or aborting a polled process requests cancellation and detaches the
 /// task_runtime task, allowing its own drain to continue on a live Tokio runtime.
 /// The inbound future is dropped; the process cannot await components or guarantee
@@ -45,6 +66,7 @@ where
 {
     let _cancel_on_exit = shutdown.clone().drop_guard();
     let runtime_task = tokio::spawn(task_runtime);
+    let inbound = catch_unwind(inbound);
     tokio::pin!(inbound);
     tokio::pin!(signal);
     tokio::pin!(runtime_task);
@@ -72,8 +94,9 @@ where
         }
         StopReason::Inbound(inbound_result) => {
             let primary = match inbound_result {
-                Ok(()) => ProcessError::InboundStopped,
-                Err(error) => ProcessError::Inbound(error),
+                Ok(Ok(())) => ProcessError::InboundStopped,
+                Ok(Err(error)) => ProcessError::Inbound(error),
+                Err(Panicked) => ProcessError::InboundPanicked,
             };
             preserve_primary_failure(Err(primary), expected_runtime_exit((&mut runtime_task).await))
         }
@@ -126,8 +149,11 @@ fn preserve_primary_failure(primary: Result<(), ProcessError>, secondary: Result
     }
 }
 
-fn expected_inbound_exit(result: io::Result<()>) -> Result<(), ProcessError> {
-    result.map_err(ProcessError::Inbound)
+fn expected_inbound_exit(result: InboundExit) -> Result<(), ProcessError> {
+    match result {
+        Ok(answer) => answer.map_err(ProcessError::Inbound),
+        Err(Panicked) => Err(ProcessError::InboundPanicked),
+    }
 }
 
 fn expected_runtime_exit(result: TaskRuntimeExit) -> Result<(), ProcessError> {
@@ -219,6 +245,42 @@ mod tests {
         assert!(matches!(result, Err(ProcessError::ShutdownSignal(_))));
         assert!(inbound_stopped.load(Ordering::SeqCst));
         assert!(runtime_stopped.load(Ordering::SeqCst));
+    }
+
+    /// A server that panics, at once or while it drains after the signal, stops the task runtime in order and is the
+    /// failure of the process; the panic's payload is not formatted.
+    #[tokio::test]
+    async fn a_panicking_inbound_stops_task_runtime_and_is_the_failure_of_the_process() {
+        for after_the_signal in [false, true] {
+            let shutdown = CancellationToken::new();
+            let runtime_stopped = Arc::new(AtomicBool::new(false));
+            let task_runtime = {
+                let (shutdown, stopped) = (shutdown.clone(), runtime_stopped.clone());
+                async move {
+                    wait_for_shutdown(shutdown, stopped).await;
+                    Ok(())
+                }
+            };
+            let inbound = {
+                let shutdown = shutdown.clone();
+                async move {
+                    if after_the_signal {
+                        shutdown.cancelled().await;
+                    }
+                    panic!("private_server_payload");
+                }
+            };
+            let signal = async move {
+                if !after_the_signal {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            };
+            let result = run(inbound, task_runtime, shutdown, signal).await;
+            assert!(matches!(result, Err(ProcessError::InboundPanicked)), "{result:?}");
+            assert!(!format!("{result:?}").contains("private_"));
+            assert!(runtime_stopped.load(Ordering::SeqCst), "the task runtime drained");
+        }
     }
 
     #[tokio::test]

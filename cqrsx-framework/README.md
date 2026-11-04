@@ -484,8 +484,9 @@ own process only; the others find it at their next poll (`PROJECTION_POLL_MS`).
 aggregate type, a view, an observer or a task type registered twice, one key of the description with two values, the
 task handlers refused, no journal (`event_store(..)` not called), views with no store (`projections(..)` not called),
 views in a database over a journal in memory, a URL or URI that does not parse, a database not reachable (each pool
-named), a table missing or lacking a column (`Schema`, the table named), a MongoDB that does not answer or refuses. `Cqrsx::run` answers `Ok` after the signal and a `ProcessError` when a component stopped the process: the
-server failed or ended before the signal, the task runtime failed or ended, the read side stopped (a processor
+named), a table missing or lacking a column (`Schema`, the table named), a MongoDB that does not answer or refuses.
+`Cqrsx::run` answers `Ok` after the signal and a `ProcessError` when a component stopped the process: the server
+failed, panicked or ended before the signal, the task runtime failed or ended, the read side stopped (a processor
 panicked), the signal could not be observed. `Builder::serve` adds `ServeError`: the logger (`RUST_LOG` that does not
 parse, a second logger), a `BuildError`, the address, or a `ProcessError`.
 
@@ -501,8 +502,9 @@ Each of the three errors names its `FailureCause` with `cause()`, and `exit_code
 - `Runtime`, code 75: a database not reachable, an address in use, a module's resource it could not make, and every
   failure of the running process.
 
-The demo's `main` logs the cause and returns the code (above). Under systemd, `Restart=on-failure` with
-`RestartPreventExitStatus=78 70` restarts the process only when a new start can help; Kubernetes restarts a pod of a
+The demo's `main` logs the cause and returns the code (above). A panic that reaches `main` (a module's code at
+assembly) exits with Rust's 101, a defect too. Under systemd, `Restart=on-failure` with
+`RestartPreventExitStatus=78 70 101` restarts the process only when a new start can help; Kubernetes restarts a pod of a
 Deployment whatever the code, which `kubectl describe` and the alerts still show.
 
 ## Further reading

@@ -48,7 +48,8 @@ pub enum FailureCause {
 impl FailureCause {
     /// The exit code of `sysexits.h`: 78 (`EX_CONFIG`) for the configuration, 70 (`EX_SOFTWARE`) for a defect, 75
     /// (`EX_TEMPFAIL`, try again later) for a runtime failure. Under systemd, `Restart=on-failure` with
-    /// `RestartPreventExitStatus=78 70` restarts the process only after a runtime failure.
+    /// `RestartPreventExitStatus=78 70 101` (101: a panic that reached `main`) restarts the process only after a
+    /// runtime failure.
     pub fn exit_code(self) -> ExitCode {
         ExitCode::from(match self {
             Self::Configuration => 78,
@@ -177,8 +178,9 @@ impl Cqrsx {
     /// that ends before the stop is a failure of the process, and the stop waits for it. `signal` ends the process
     /// ([`shutdown_signal`], or a test's future). Then the server stops taking requests, the task runtime drains, the
     /// processors finish what is in flight and give their checkpoints back, and the pools close. The answer is `Ok` for
-    /// the stop by the signal or by the framework; a failure of the server, of the task runtime, of the signal or of
-    /// the read side (a panicking processor) stops the rest the same way, is logged and is the answer. The processors
+    /// the stop by the signal or by the framework; a failure of the server (a panic of its future included), of the task
+    /// runtime, of the signal or of the read side (a panicking processor) stops the rest the same way, is logged and is
+    /// the answer. The processors
     /// run once: a second call runs the rest without them.
     pub async fn run(
         &self,
@@ -277,6 +279,7 @@ mod tests {
             ))),
             ServeError::from(ProcessError::Inbound(io::Error::other("accept"))),
             ServeError::from(ProcessError::InboundStopped),
+            ServeError::from(ProcessError::InboundPanicked),
             ServeError::from(ProcessError::ShutdownSignal(io::Error::other("no handler"))),
             ServeError::from(ProcessError::TaskRuntimeStopped),
         ];
@@ -311,6 +314,7 @@ mod tests {
             ("the read side stopped: projection processor halls panicked", Runtime),
             ("inbound adapter failed", Runtime),
             ("inbound adapter terminated before shutdown", Runtime),
+            ("inbound adapter panicked", Runtime),
             ("failed to observe a shutdown signal", Runtime),
             ("task runtime terminated before shutdown", Runtime),
         ];

@@ -6,7 +6,8 @@ use tokio::task::JoinError;
 use tracing::error;
 
 /// Why a running process stopped with a failure ([`Cqrsx::run`](crate::Cqrsx::run)): the shutdown signal could not be
-/// observed, the server or the task runtime failed or ended before the stop, or the read side stopped.
+/// observed, the server failed, panicked or ended before the stop, the task runtime failed or ended, or the read side
+/// stopped.
 #[derive(Error)]
 pub enum ProcessError {
     #[error("failed to observe a shutdown signal")]
@@ -15,6 +16,8 @@ pub enum ProcessError {
     Inbound(#[source] io::Error),
     #[error("inbound adapter terminated before shutdown")]
     InboundStopped,
+    #[error("inbound adapter panicked")]
+    InboundPanicked,
     #[error("task runtime task failed")]
     TaskRuntimeJoin(#[source] JoinError),
     #[error("task runtime failed")]
@@ -40,7 +43,7 @@ impl fmt::Debug for ProcessError {
                 .field("cancelled", &error.is_cancelled())
                 .finish(),
             Self::ReadSide(error) => f.debug_tuple("ReadSide").field(error).finish(),
-            Self::InboundStopped | Self::TaskRuntimeStopped => fmt::Display::fmt(self, f),
+            Self::InboundStopped | Self::InboundPanicked | Self::TaskRuntimeStopped => fmt::Display::fmt(self, f),
         }
     }
 }
@@ -54,6 +57,7 @@ impl ProcessError {
             Self::ShutdownSignal(_)
             | Self::Inbound(_)
             | Self::InboundStopped
+            | Self::InboundPanicked
             | Self::TaskRuntimeJoin(_)
             | Self::TaskRuntimeStopped
             | Self::ReadSide(_) => FailureCause::Runtime,
