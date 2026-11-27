@@ -233,7 +233,7 @@ impl OpenedStores {
     pub(crate) fn task_queue(&self) -> Arc<JournalTaskQueue> {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory(stores) => Arc::new(JournalTaskQueue::Memory(stores.task_queue())),
+            Self::Memory(stores) => Arc::new(JournalTaskQueue::Memory(stores.task_queue.clone())),
             #[cfg(feature = "event-store-postgres")]
             Self::Postgres(stores) => Arc::new(JournalTaskQueue::Postgres(stores.task_queue())),
         }
@@ -276,7 +276,7 @@ impl OpenedStores {
         match self {
             Self::Memory(stores) => stores.projections(),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres(stores) => stores.projections(),
+            Self::Postgres(stores) => stores.memory_projections(),
         }
     }
 }

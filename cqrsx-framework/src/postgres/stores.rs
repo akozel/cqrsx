@@ -59,7 +59,7 @@ enum OpenedProjectionStore {
 }
 
 impl PostgresStores {
-    /// The stores `stores` chose, over the pools and the client the application handed over or opened now, in the order of
+    /// The stores `choice` names, over the pools and the client the application handed over or opened now, in the order of
     /// the plan (main, projection, history). What the framework opens it asks at once for what it will use: the tables of
     /// the journal, of the checkpoints and of each view of `views`, the database of MongoDB; what the application hands
     /// over is its own and is not asked.
@@ -170,7 +170,7 @@ impl PostgresStores {
 
     /// The views in memory; `None` when the framework keeps its views in PostgreSQL or MongoDB, or has none.
     #[cfg(feature = "test-utils")]
-    pub(crate) fn projections(&self) -> Option<&MemoryProjectionStore> {
+    pub(crate) fn memory_projections(&self) -> Option<&MemoryProjectionStore> {
         match &self.projections {
             OpenedProjectionStore::Memory(views) => Some(views),
             #[cfg(feature = "projections-postgres")]

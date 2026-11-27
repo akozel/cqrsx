@@ -4,7 +4,7 @@
 ([`cqrsx-framework/src/postgres.rs`](../../cqrsx-framework/src/postgres.rs)). Only the operations of the feature
 `operation-utils` read the history pool: `Cqrsx::history`, `Views::verify` and `Views::totals`. A framework built without
 the feature still opens it, and the variable `DATABASE_HISTORY_POOL_SIZE` is read and described although it changes
-nothing. The field `Registered.history` of [`cqrsx-framework/src/views.rs`](../../cqrsx-framework/src/views.rs) carries
+nothing. The field `RegisteredView.history_journal` of [`cqrsx-framework/src/views.rs`](../../cqrsx-framework/src/views.rs) carries
 `expect(dead_code)` in that build.
 
 **Cost.** One connection while the framework is built, so that an unreachable database fails at once; the pool keeps no

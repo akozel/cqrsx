@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU32, time::Duration};
 
 /// The database the framework connects to.
 pub const DEFAULT_DATABASE_URL: &str = "postgresql://cqrsx:cqrsx@localhost:5433/cqrsx";
-/// Connections of the main pool: SQLx's own default, the size of a pool `connect_pool` opens.
+/// Connections of the main pool and of a pool `connect_pool` opens: SQLx's own default.
 pub const DEFAULT_DATABASE_MAIN_POOL_SIZE: NonZeroU32 = NonZeroU32::new(10).unwrap();
 /// Connections of the history pool: whole-history reads are rare.
 pub const DEFAULT_DATABASE_HISTORY_POOL_SIZE: NonZeroU32 = NonZeroU32::new(1).unwrap();

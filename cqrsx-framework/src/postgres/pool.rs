@@ -1,6 +1,7 @@
 //! The pools of a framework over PostgreSQL: how a pool connects, the statement timeout of its sessions and when it
 //! checks that a connection is alive.
 
+use super::DEFAULT_DATABASE_MAIN_POOL_SIZE;
 use sqlx::{
     Connection, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -115,13 +116,14 @@ impl ConnectionPingPolicy {
 }
 
 /// Connect using caller-supplied options, the given ping policy and statement timeout, and SQLx's
-/// pool defaults (10 connections). See `connect_pool_with` for the rest of the contract.
+/// pool defaults with [`DEFAULT_DATABASE_MAIN_POOL_SIZE`] connections. See `connect_pool_with` for the rest of the contract.
 pub async fn connect_pool(
     options: PgConnectOptions,
     ping: ConnectionPingPolicy,
     timeout: StatementTimeout,
 ) -> Result<PgPool, sqlx::Error> {
-    connect_pool_with(options, PgPoolOptions::new(), ping, timeout).await
+    let pool = PgPoolOptions::new().max_connections(DEFAULT_DATABASE_MAIN_POOL_SIZE.get());
+    connect_pool_with(options, pool, ping, timeout).await
 }
 
 /// Connect using caller-supplied connection and pool options with the given ping policy and

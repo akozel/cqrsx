@@ -85,11 +85,6 @@ impl MemoryStores {
         projections.install_view::<V, A, _, _, _>(Arc::new(journal.clone()), journal.clone(), journal.clone(), parts)
     }
 
-    /// The task queue over the journal's outbox.
-    pub(crate) fn task_queue(&self) -> Arc<MemoryTaskQueue> {
-        self.task_queue.clone()
-    }
-
     /// Nothing to close in memory.
     pub(crate) async fn close(&self) {}
 

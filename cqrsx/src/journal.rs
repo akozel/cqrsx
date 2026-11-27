@@ -58,7 +58,7 @@ where
 pub(crate) fn checked_counter_add(current: usize, count: usize) -> Result<usize, crate::journal::PersistenceError> {
     current
         .checked_add(count)
-        .ok_or_else(|| crate::journal::PersistenceError::Unexpected("event sequence or snapshot version overflow".into()))
+        .ok_or_else(|| crate::journal::PersistenceError::Unexpected("event sequence or snapshot revision overflow".into()))
 }
 
 /// Errors of an aggregate store and of the event repository under it.
