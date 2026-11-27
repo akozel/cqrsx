@@ -25,7 +25,7 @@ pub(super) fn tables_to_probe(views: Option<ProjectionStoreKind>, names: &[&'sta
 pub enum PostgresOpenError {
     #[error("{variable}: {source}")]
     Url { variable: String, source: sqlx::Error },
-    /// The pool (`main`, `history` or `projection`) that could not connect.
+    /// The pool (`main`, `projection` or `history`) that could not connect.
     #[error("{}", pool_text(pool, source))]
     Pool { pool: &'static str, source: sqlx::Error },
     /// A table of the framework's schemas or of a view is missing or lacks a column, or the database refused it.
@@ -122,8 +122,8 @@ pub(super) async fn open(settings: &Settings) -> Result<PostgresPools, PostgresO
         })?;
     Ok(PostgresPools {
         main,
-        history,
         projection,
+        history,
     })
 }
 

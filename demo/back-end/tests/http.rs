@@ -86,8 +86,8 @@ struct App {
 async fn app() -> App {
     let pools = PostgresPools {
         main: lazy_pool(),
-        history: lazy_pool(),
         projection: lazy_pool(),
+        history: lazy_pool(),
     };
     let cqrsx = modules()
         .event_store(Postgres)

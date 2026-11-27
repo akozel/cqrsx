@@ -87,10 +87,10 @@ pub struct PostgresPools {
     /// Commands, the task queue, the checkpoints and the views in PostgreSQL, the count of a lag: short statements under
     /// the statement timeout.
     pub main: PgPool,
-    /// Whole-history reads: verify, the size of the journal, the history of one aggregate (feature `operation-utils`).
-    pub history: PgPool,
     /// The processors' reads of the journal, apart from the commands' connections.
     pub projection: PgPool,
+    /// Whole-history reads: verify, the size of the journal, the history of one aggregate (feature `operation-utils`).
+    pub history: PgPool,
 }
 
 impl PostgresPools {

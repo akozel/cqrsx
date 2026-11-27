@@ -1,3 +1,6 @@
+//! How a process failed and how the failure is written: its cause and exit code, and log lines that never render a
+//! panic payload or the text of a source that may hold the data the code handled.
+
 use super::{FailureCause, ReadSideStopped};
 use cqrsx::worker::runtime::TaskRuntimeError;
 use std::{fmt, io, process::ExitCode};
@@ -85,7 +88,7 @@ impl ProcessError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use crate::test_support::{RecordingLogger, RecordingWriter};
 
     #[tokio::test]
     async fn secondary_task_panics_and_cancellations_log_only_safe_join_context() {
@@ -137,26 +140,6 @@ mod tests {
         assert!(!log.contains("mail@example.com"));
     }
 
-    #[derive(Clone, Default)]
-    struct RecordingWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for RecordingWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RecordingWriter {
-        type Writer = Self;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
     #[tokio::test]
     async fn runtime_task_diagnostics_and_debug_redact_panic_payloads() {
         let writer = RecordingWriter::default();
@@ -188,22 +171,8 @@ mod tests {
         assert!(format!("{error:?}").contains("cancelled: true"));
     }
 
-    // The log lines a process writes through the `log` crate when no `tracing` subscriber is installed, as the
-    // process-global logger of a test of its own (the logger is installed once and never removed).
-    struct RecordingLogger(std::sync::Mutex<Vec<String>>);
-    static LOGGER: RecordingLogger = RecordingLogger(std::sync::Mutex::new(Vec::new()));
-
-    impl log::Log for RecordingLogger {
-        fn enabled(&self, _: &log::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn log(&self, record: &log::Record<'_>) {
-            self.0.lock().unwrap().push(record.args().to_string());
-        }
-
-        fn flush(&self) {}
-    }
+    // The process-global logger of a test of its own: installed once and never removed.
+    static LOGGER: RecordingLogger = RecordingLogger::new();
 
     #[test]
     fn process_failures_fall_back_to_log_without_a_tracing_subscriber_and_redact_private_data() {
@@ -226,7 +195,7 @@ mod tests {
                 let cancelled = cancelled.await.unwrap_err();
                 let cancelled_id = cancelled.id().to_string();
                 ProcessError::TaskRuntimeJoin(cancelled).log("process stopped");
-                let log = LOGGER.0.lock().unwrap().join("\n");
+                let log = LOGGER.lines();
                 assert!(log.contains(&panic_id));
                 assert!(log.contains(&cancelled_id));
                 assert!(log.contains("panicked=true cancelled=false"));

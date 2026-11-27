@@ -1,3 +1,6 @@
+//! The run of a process: the server and the task runtime under one token, the projection processors beside them; the
+//! first to stop, or the signal, stops the rest in order, and the first failure is the answer.
+
 use super::{ReadSideStopped, error::ProcessError};
 #[cfg(test)]
 use cqrsx::worker::runtime::worker_pool_config::TaskWorkerPoolConfigError;
@@ -8,10 +11,10 @@ use tokio_util::sync::CancellationToken;
 
 type TaskRuntimeExit = Result<Result<(), TaskRuntimeError>, JoinError>;
 
-/// What the inbound answered, a panic of any of its polls caught: the server is the application's code.
+/// What the server answered, a panic of any of its polls caught: the server is the application's code.
 type InboundExit = Result<io::Result<()>, Panicked>;
 
-/// The inbound panicked. The payload is dropped unread: it may hold the data the server handled.
+/// The server panicked. The payload is dropped unread: it may hold the data the server handled.
 struct Panicked;
 
 /// Polls `future` and turns a panic in any poll into `Err(Panicked)`; a future that panicked is not polled again. The
@@ -35,24 +38,22 @@ enum StopReason {
     TaskRuntime(TaskRuntimeExit),
 }
 
-/// Coordinate signal, shared-token cancellation, or unexpected component exit.
+/// Runs the server and the task runtime until the signal, the cancellation of `shutdown` or the end of either, then
+/// stops both and waits for them.
 ///
-/// Creating this future starts nothing. Its first poll installs a cancellation
-/// guard before spawning `task_runtime` on Tokio. Inbound and signal futures run in
-/// this future and need neither `Send` nor `'static`.
+/// The future starts nothing until it is polled; its first poll spawns `task_runtime` on Tokio and cancels `shutdown`
+/// when the future ends or is dropped. The server and the signal run inside the future, so they need neither `Send` nor
+/// `'static`.
 ///
-/// Observation priority is signal, token cancellation, inbound, then task_runtime.
-/// An unexpected exit remains the primary error; requested shutdown prefers
-/// signal-observation errors, then task_runtime errors, then inbound errors.
-/// Secondary failures are logged separately.
-/// Fatal task_runtime errors cancel the shared token before draining, allowing inbound
-/// to stop admission immediately. Both components finish before resource cleanup;
-/// Inbound and resource cleanup currently have no process-wide shutdown deadline. A panic of the inbound is caught and
-/// is an unexpected exit like its failure.
-/// Dropping or aborting a polled process requests cancellation and detaches the
-/// task_runtime task, allowing its own drain to continue on a live Tokio runtime.
-/// The inbound future is dropped; the process cannot await components or guarantee
-/// resource cleanup in that case. Normal return waits for both components.
+/// What is seen first, when several are ready at once: the signal, the cancellation, the server, the task runtime.
+/// Whatever stopped first, the token is cancelled, so the server stops taking requests at once, and both components
+/// finish before the answer. When a component ended on its own, the answer is its failure (its error, its panic, or its
+/// end before the stop: `InboundStopped`, `TaskRuntimeStopped`); after the signal or the cancellation, the signal's
+/// failure, else the task runtime's, else the server's. The failures after the first are logged. A panic of the server
+/// is caught and is its failure. There is no deadline for the stop.
+///
+/// Dropping the future after its first poll cancels the token and leaves the task runtime to finish its stop on Tokio;
+/// the server is dropped, and nothing waits for either.
 pub async fn run<Inbound, RuntimeFuture, Signal>(
     inbound: Inbound,
     task_runtime: RuntimeFuture,
@@ -107,7 +108,7 @@ where
     }
 }
 
-/// Runs the inbound server and the task runtime under [`run`], with the projection processors beside them on the same
+/// Runs the server and the task runtime under [`run`], with the projection processors beside them on the same
 /// token: the processors start only now, after everything that could fail at start has succeeded, so a failed start
 /// never leaves a checkpoint held. Whatever stops first stops the rest (the projection runtime cancels the token when it
 /// ends). The processors are awaited after the server and the task runtime: they finish what is in flight and give
@@ -182,6 +183,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::test_support::RecordingWriter;
 
     async fn wait_for_shutdown(shutdown: CancellationToken, stopped: Arc<AtomicBool>) {
         shutdown.cancelled().await;
@@ -189,7 +191,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signal_drains_inbound_and_task_runtime_before_returning() {
+    async fn the_signal_stops_the_server_and_the_task_runtime_and_waits_for_both() {
         let shutdown = CancellationToken::new();
         let inbound_shutdown = shutdown.clone();
         let runtime_shutdown = shutdown.clone();
@@ -218,7 +220,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signal_failure_still_drains_components() {
+    async fn a_failed_signal_still_stops_both_components_and_waits_for_them() {
         let shutdown = CancellationToken::new();
         let inbound_shutdown = shutdown.clone();
         let runtime_shutdown = shutdown.clone();
@@ -250,7 +252,7 @@ mod tests {
     /// A server that panics, at once or while it drains after the signal, stops the task runtime in order and is the
     /// failure of the process; the panic's payload is not formatted.
     #[tokio::test]
-    async fn a_panicking_inbound_stops_task_runtime_and_is_the_failure_of_the_process() {
+    async fn a_panicking_server_stops_the_task_runtime_and_is_the_failure_of_the_process() {
         for after_the_signal in [false, true] {
             let shutdown = CancellationToken::new();
             let runtime_stopped = Arc::new(AtomicBool::new(false));
@@ -284,7 +286,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inbound_failure_stops_task_runtime_before_returning_error() {
+    async fn a_failed_server_stops_the_task_runtime_before_the_answer() {
         let shutdown = CancellationToken::new();
         let runtime_shutdown = shutdown.clone();
         let runtime_stopped = Arc::new(AtomicBool::new(false));
@@ -305,7 +307,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unexpected_task_runtime_exit_stops_inbound_before_returning_error() {
+    async fn a_task_runtime_that_ends_early_stops_the_server_before_the_answer() {
         let shutdown = CancellationToken::new();
         let inbound_shutdown = shutdown.clone();
         let inbound_stopped = Arc::new(AtomicBool::new(false));
@@ -326,7 +328,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn task_runtime_panic_stops_inbound_before_returning_join_error() {
+    async fn a_panicking_task_runtime_stops_the_server_and_is_the_failure_of_the_process() {
         let shutdown = CancellationToken::new();
         let inbound_shutdown = shutdown.clone();
         let inbound_stopped = Arc::new(AtomicBool::new(false));
@@ -354,7 +356,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shared_cancellation_stops_inbound_before_task_runtime_drain_finishes() {
+    async fn a_cancelled_token_stops_the_server_before_the_task_runtime_has_stopped() {
         let shutdown = CancellationToken::new();
         let (fail, failure) = tokio::sync::oneshot::channel::<()>();
         let (release, drain) = tokio::sync::oneshot::channel::<()>();
@@ -392,7 +394,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancellation_and_signal_win_over_simultaneous_successful_component_exits() {
+    async fn the_signal_and_the_cancellation_are_seen_before_components_ending_at_once() {
         for signal_ready in [false, true] {
             let shutdown = CancellationToken::new();
             if !signal_ready {
@@ -405,7 +407,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clean_inbound_exit_without_cancellation_is_unexpected() {
+    async fn a_server_that_ends_before_the_stop_is_a_failure() {
         let shutdown = CancellationToken::new();
         let runtime_shutdown = shutdown.clone();
         let task_runtime = async move {
@@ -419,7 +421,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn dropping_the_process_requests_shutdown_and_detaches_task_runtime() {
+    async fn a_dropped_process_cancels_its_token_and_leaves_the_task_runtime_to_stop() {
         use std::{
             future::Future,
             task::{Context, Poll, Waker},
@@ -448,28 +450,8 @@ mod tests {
             .unwrap();
     }
 
-    #[derive(Clone, Default)]
-    struct RecordingWriter(Arc<std::sync::Mutex<Vec<u8>>>);
-
-    impl std::io::Write for RecordingWriter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RecordingWriter {
-        type Writer = Self;
-        fn make_writer(&'a self) -> Self::Writer {
-            self.clone()
-        }
-    }
-
     #[tokio::test]
-    async fn primary_failures_survive_shutdown_and_secondary_failures_are_logged() {
+    async fn the_first_failure_is_the_answer_and_the_later_ones_are_logged() {
         use tracing::instrument::WithSubscriber;
         for initiator in ["signal_failure", "signal", "token", "inbound", "task_runtime"] {
             let writer = RecordingWriter::default();
@@ -534,7 +516,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn creating_and_dropping_an_unpolled_process_starts_nothing() {
+    async fn a_process_never_polled_starts_nothing() {
         let shutdown = CancellationToken::new();
         let started = Arc::new(AtomicBool::new(false));
         let runtime_started = started.clone();
@@ -564,7 +546,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn drop_and_abort_allow_started_task_runtime_work_to_drain() {
+    async fn a_dropped_or_aborted_process_lets_the_task_runtime_finish_its_stop() {
         use std::task::{Context, Poll, Waker};
         use std::time::Duration;
         use tokio::sync::oneshot;
@@ -622,7 +604,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn normal_return_waits_for_both_drains_before_cleanup() {
+    async fn the_answer_comes_after_both_components_have_stopped() {
         use std::time::Duration;
         use tokio::sync::oneshot;
         for inbound_first in [false, true] {
@@ -689,7 +671,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inbound_and_signal_can_borrow_non_send_state() {
+    async fn the_server_and_the_signal_may_borrow_state_that_is_not_send() {
         use std::rc::Rc;
         let local = Rc::new(());
         let shutdown = CancellationToken::new();
@@ -714,7 +696,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn signal_error_wins_over_ready_token_and_components() {
+    async fn a_failed_signal_is_seen_before_the_token_and_the_components() {
         let shutdown = CancellationToken::new();
         shutdown.cancel();
         let result = run(
@@ -728,7 +710,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn inbound_exit_wins_over_simultaneous_task_runtime_exit() {
+    async fn a_server_ending_is_seen_before_a_task_runtime_ending_at_once() {
         use std::task::{Context, Poll, Waker};
         let ready = Arc::new(AtomicBool::new(false));
         let runtime_ready = ready.clone();
@@ -847,7 +829,7 @@ mod tests {
             ProjectionRuntime::new().with_processor(processor)
         }
 
-        /// An inbound server and a task runtime that run until the token is cancelled.
+        /// A server and a task runtime that run until the token is cancelled.
         fn components(
             shutdown: &CancellationToken,
         ) -> (

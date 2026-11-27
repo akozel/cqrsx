@@ -29,7 +29,7 @@ pub(super) enum SnapshotWrite {
     },
 }
 impl SnapshotWrite {
-    fn try_new(update: Option<cqrsx::journal::snapshot::SerializedSnapshot>) -> Result<Self, PersistenceError> {
+    fn try_new(update: Option<SerializedSnapshot>) -> Result<Self, PersistenceError> {
         match update {
             None => Ok(Self::None),
             Some(SerializedSnapshot {
@@ -72,7 +72,7 @@ impl SnapshotWrite {
 impl<'a> WritePlan<'a> {
     pub(super) fn try_new(
         events: &'a [SerializedEvent],
-        snapshot: Option<cqrsx::journal::snapshot::SerializedSnapshot>,
+        snapshot: Option<SerializedSnapshot>,
         tasks: &[NewTask],
     ) -> Result<Self, PersistenceError> {
         match events {

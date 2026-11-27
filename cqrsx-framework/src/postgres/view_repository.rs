@@ -48,12 +48,12 @@ where
     V: View<A>,
     A: Aggregate,
 {
-    /// Creates a new `PostgresViewRepository` that will store serialized views in a Postgres table named after
-    /// the view, [`View::NAME`]. The application creates the table before use, with this shape (`last_sequence` is
-    /// the last applied event of the view's aggregate, see `ViewMeta`):
+    /// The documents of the view `V` over `pool`, in the table named after the view, [`View::NAME`]. The application
+    /// creates the table before use, with this shape (`last_sequence` is the last applied event of the view's aggregate,
+    /// see `ViewMeta`):
     ///
     /// ```sql
-    /// CREATE TABLE my_view_table (
+    /// CREATE TABLE totals (
     ///     view_id       text   PRIMARY KEY,
     ///     revision      bigint NOT NULL,
     ///     last_sequence bigint NOT NULL CHECK (last_sequence >= 0),
@@ -67,101 +67,44 @@ where
     ///
     /// ```
     /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
+    /// # use cqrsx::{domain::{aggregate::Aggregate, command::Decide, event::{Events, EventEnvelope}}, view::View};
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    /// # pub struct Counted;
+    /// # impl Events for Counted {
+    /// #     fn event_type(&self) -> &'static str { "counted" }
+    /// #     fn event_version(&self) -> &'static str { "1" }
     /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
+    /// # #[derive(Debug, thiserror::Error)]
+    /// # #[error("never")]
+    /// # pub struct Never;
+    /// # #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    /// # pub struct Counter;
+    /// # impl Aggregate for Counter {
+    /// #     const TYPE: &'static str = "counter";
     /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
+    /// #     type Command = ();
+    /// #     type Event = Counted;
+    /// #     type Rejection = Never;
+    /// #     type Rules = ();
+    /// #     fn apply(&mut self, _: Counted) {}
     /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
+    /// # impl Decide<Counter> for () {
+    /// #     fn decide(self, _: &Counter, _: &()) -> Result<Counted, Never> { Ok(Counted) }
     /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// #
     /// # #[derive(Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyView;
-    /// #
-    /// # impl View<MyAggregate> for MyView {
-    /// #     const NAME: &'static str = "my_view_table";
-    /// #     fn apply(&mut self, _event: &EventEnvelope<MyAggregate>) {
-    /// #         todo!()
-    /// #     }
+    /// # pub struct Total { pub count: usize }
+    /// # impl View<Counter> for Total {
+    /// #     const NAME: &'static str = "totals";
+    /// #     fn apply(&mut self, _: &EventEnvelope<Counter>) { self.count += 1; }
     /// # }
     /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyView;
-    /// use sqlx::Pool;
-    /// use sqlx::Postgres;
+    /// # use example::{Counter, Total};
     /// use cqrsx_framework::postgres::view_repository::PostgresViewRepository;
+    /// use sqlx::PgPool;
     ///
-    /// fn configure_view_repo(pool: Pool<Postgres>) -> PostgresViewRepository<MyView,MyAggregate> {
-    ///     PostgresViewRepository::new(pool) // the table `my_view_table`
+    /// fn totals(pool: PgPool) -> PostgresViewRepository<Total, Counter> {
+    ///     PostgresViewRepository::new(pool) // the table `totals`
     /// }
     /// ```
     pub fn new(pool: Pool<Postgres>) -> Self {

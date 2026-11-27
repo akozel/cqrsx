@@ -1,5 +1,8 @@
 // Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
+//! The journal in PostgreSQL: the events and snapshots of every aggregate type in two tables, read for a command, a
+//! feed and a count. The writes of the framework go through the outbox ([`super::outbox`]), which adds the tasks.
+
 mod read;
 mod sql_query;
 mod write;
@@ -40,7 +43,8 @@ pub struct JournalTotals {
 /// far behind is shown as "at least this many".
 pub const DEFAULT_COUNT_AFTER_CAP: u64 = 100_000;
 
-/// An event repository relying on a Postgres database for persistence.
+/// The journal of every aggregate type in PostgreSQL: the tables `events` and `snapshots` of [`EVENT_STORE_SCHEMA`](super::EVENT_STORE_SCHEMA),
+/// read through one pool.
 ///
 /// A clone shares the pool and the SQL texts, which are built once when the repository is: a command
 /// executor builds its repository once and gives every command a clone.
@@ -80,7 +84,7 @@ impl EventRepository for PostgresEventRepository {
     async fn persist<A: Aggregate>(
         &self,
         events: &[SerializedEvent],
-        snapshot_update: Option<cqrsx::journal::snapshot::SerializedSnapshot>,
+        snapshot_update: Option<SerializedSnapshot>,
     ) -> Result<(), PersistenceError> {
         self.persist_batch::<A>(events, snapshot_update).await
     }
@@ -99,8 +103,7 @@ impl EventRepository for PostgresEventRepository {
 }
 
 impl PostgresEventRepository {
-    /// Creates a new `PostgresEventRepository` from the provided database connection.
-    /// This uses the default tables 'events' and 'snapshots'.
+    /// The journal over `pool`, in the tables `events` and `snapshots`; their SQL texts are built here, once.
     ///
     /// ```
     /// use sqlx::Pool;

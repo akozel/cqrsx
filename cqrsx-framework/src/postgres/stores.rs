@@ -150,11 +150,11 @@ impl PostgresStores {
         PostgresTaskQueue::new(self.pools.main.clone())
     }
 
-    /// Closes the pools: the main pool, the history pool, the projection pool.
+    /// Closes the pools in the order they were opened: the main pool, the projection pool, the history pool.
     pub(crate) async fn close(&self) {
         self.pools.main.close().await;
-        self.pools.history.close().await;
         self.pools.projection.close().await;
+        self.pools.history.close().await;
     }
 
     /// The committed events of the aggregate `id`, from the journal alone, without a snapshot, through the pool of
@@ -263,8 +263,8 @@ mod tests {
         };
         let pools = PostgresPools {
             main: lazy(),
-            history: lazy(),
             projection: lazy(),
+            history: lazy(),
         };
         let mut cqrsx = Cqrsx::with_settings(Settings::default())
             .event_store(Postgres)
@@ -308,8 +308,8 @@ mod tests {
         .with_conflict_retry(retry);
         let pools = PostgresPools {
             main: lazy(),
-            history: lazy(),
             projection: lazy(),
+            history: lazy(),
         };
         let cqrsx = Cqrsx::with_settings(settings)
             .event_store(Postgres)
@@ -348,8 +348,8 @@ mod tests {
         {
             let pools = PostgresPools {
                 main: lazy(),
-                history: lazy(),
                 projection: lazy(),
+                history: lazy(),
             };
             let durable = Cqrsx::with_settings(Settings::default())
                 .event_store(Postgres)

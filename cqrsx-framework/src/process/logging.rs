@@ -1,4 +1,5 @@
-//! Explicit process logger setup; importing this module installs nothing.
+//! The process's logger: the level of `RUST_LOG`, the subscriber and the bridge of the `log` crate, the hook that logs
+//! panics. Nothing is installed until [`LoggingConfig::try_init`]; a second installation is an error.
 
 use super::FailureCause;
 use std::fmt;

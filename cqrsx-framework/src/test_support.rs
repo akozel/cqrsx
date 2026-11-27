@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    io,
     num::NonZeroU16,
     sync::{
         Arc, Mutex,
@@ -403,28 +404,16 @@ pub(crate) async fn capture<T>(work: impl std::future::Future<Output = T>) -> (T
 /// scenario's name in the environment (see `cqrsx_fixtures::process`).
 pub(crate) use cqrsx_fixtures::process::scenario;
 
-/// The variables of the framework's settings (the core's `OUTBOX_*`): a child process starts without them.
-const VARIABLES: [&str; 9] = [
-    "OUTBOX_STORAGE_TIMEOUT_MS",
-    "OUTBOX_WORKER_CONCURRENCY",
-    "OUTBOX_BUFFER_CAPACITY",
-    "OUTBOX_BUFFER_REFILL_PERCENT",
-    "OUTBOX_POLL_MS",
-    "OUTBOX_HANDLER_TIMEOUT_MS",
-    "OUTBOX_LEASE_MS",
-    "OUTBOX_WORKER_RESTART_LIMIT",
-    "OUTBOX_WORKER_RESTART_WINDOW_MS",
-];
-
 /// Runs the unit test `test` (its `module_path!()` and name) again in a child process with the `scenario`, after
 /// `configure` set its environment; the child must pass exactly that test.
 pub(crate) fn isolated(test: &str, scenario: &str, configure: impl FnOnce(&mut std::process::Command)) {
-    cqrsx_fixtures::process::isolated(&VARIABLES, test, scenario, configure);
+    // The task runtime's own variables, read without a prefix: a child process starts without them.
+    cqrsx_fixtures::process::isolated(&crate::settings::OUTBOX, test, scenario, configure);
 }
 
 /// Writes the aggregate type, the command and the outcome of every command.
 #[derive(Default)]
-pub(crate) struct Log(pub(crate) std::sync::Mutex<Vec<String>>);
+pub(crate) struct Log(pub(crate) Mutex<Vec<String>>);
 
 impl AnyCommandObserver for Log {
     fn observe(&self, report: &AnyCommandReport<'_>) {
@@ -449,3 +438,52 @@ impl AnyCommandObserver for Log {
 pub(crate) struct Silent;
 
 impl ProjectionObserver for Silent {}
+
+/// The bytes a `tracing` subscriber writes, kept for the test that reads them; clones share them.
+#[derive(Clone, Default)]
+pub(crate) struct RecordingWriter(pub(crate) Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for RecordingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RecordingWriter {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// The lines a process writes through the `log` crate when no `tracing` subscriber is installed.
+pub(crate) struct RecordingLogger(Mutex<Vec<String>>);
+
+impl RecordingLogger {
+    pub(crate) const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    /// The lines written so far, one per line.
+    pub(crate) fn lines(&self) -> String {
+        self.0.lock().unwrap().join("\n")
+    }
+}
+
+impl log::Log for RecordingLogger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        self.0.lock().unwrap().push(record.args().to_string());
+    }
+
+    fn flush(&self) {}
+}

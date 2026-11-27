@@ -78,7 +78,7 @@ const PROJECTION_STATUS_TIMEOUT_MS: &str = "PROJECTION_STATUS_TIMEOUT_MS";
 const NODE_NAME: &str = "NODE_NAME";
 const HTTP_ADDR: &str = "HTTP_ADDR";
 /// The task runtime's own variables, read without the prefix and untrimmed (`TaskRuntimeConfig::from_lookup`).
-const OUTBOX: [&str; 9] = [
+pub(crate) const OUTBOX: [&str; 9] = [
     "OUTBOX_WORKER_CONCURRENCY",
     "OUTBOX_BUFFER_CAPACITY",
     "OUTBOX_BUFFER_REFILL_PERCENT",

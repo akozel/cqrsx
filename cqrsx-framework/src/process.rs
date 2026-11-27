@@ -4,10 +4,10 @@
 //! [`Cqrsx::stopping`] is cancelled: `cqrsx_framework::axum::server` (feature `axum`), a server of another protocol the
 //! application brings, or none.
 //!
-//! Requires a running Tokio runtime. The process observes the shutdown signal, shares one cancellation token and drains
-//! its components; the task runtime enforces its own drain budget, and the process imposes no inbound or cleanup
-//! timeout. Dropping a polled process cancels its token and detaches the task runtime task for independent drain,
-//! without guaranteeing inbound or resource cleanup. The parts are private: [`Builder::serve`] and [`Cqrsx::run`] are
+//! It runs on a Tokio runtime. The components share one cancellation token and the process waits for each to stop; the
+//! task runtime keeps its own budget for the stop, the server and the closing of the pools have none. A process dropped
+//! after it started cancels its token and leaves the task runtime to finish its stop on Tokio; nothing waits for the
+//! server or closes the pools then. The parts are private: [`Builder::serve`] and [`Cqrsx::run`] are
 //! the way in, [`ServeError`] and [`ProcessError`] are what comes out, each with its [`FailureCause`] and exit code,
 //! [`shutdown_signal`] is the signal.
 mod error;
@@ -222,7 +222,7 @@ impl Cqrsx {
         Box::pin(prepare(self.journal.task_queue(), dispatcher, config, policies).run(shutdown))
     }
 
-    /// Closes the pools of a framework over PostgreSQL: the main pool, the history pool, the projection pool.
+    /// Closes the pools of a framework over PostgreSQL: the main pool, the projection pool, the history pool.
     async fn close(&self) {
         self.journal.close().await;
     }

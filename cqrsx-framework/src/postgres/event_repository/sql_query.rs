@@ -1,5 +1,7 @@
 // Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
+//! The SQL texts of the event repository, built once for its tables.
+
 #[derive(Debug)]
 pub(crate) struct SqlTexts {
     select_events: String,
@@ -150,7 +152,7 @@ SELECT aggregate_type, aggregate_id, last_sequence, revision, payload
 mod tests {
     use super::*;
     #[test]
-    fn test_queries() {
+    fn the_sql_texts_name_the_tables_of_the_repository() {
         let query_factory = SqlTexts::new("my_events", "my_snapshots");
         assert_eq!(
             query_factory.select_events(),

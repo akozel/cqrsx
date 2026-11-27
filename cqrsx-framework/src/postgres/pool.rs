@@ -1,3 +1,6 @@
+//! The pools of a framework over PostgreSQL: how a pool connects, the statement timeout of its sessions and when it
+//! checks that a connection is alive.
+
 use sqlx::{
     Connection, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},

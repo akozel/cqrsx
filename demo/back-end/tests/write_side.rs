@@ -302,8 +302,8 @@ async fn the_command_endpoint_answers_in_its_shapes_and_the_feed_logs_every_comm
     let settings = Settings::from_lookup("ENCORE", |_| None, &DEMO_DEFAULTS).expect("configuration");
     let pools = PostgresPools {
         main: pool.clone(),
-        history: pool.clone(),
         projection: pool.clone(),
+        history: pool.clone(),
     };
     let cqrsx = Cqrsx::with_settings(settings)
         .event_store(Postgres)
