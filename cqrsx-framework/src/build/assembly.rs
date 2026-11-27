@@ -4,7 +4,7 @@ use crate::{
     Cqrsx,
     module::{AggregateEntry, ProjectionObserverFactory, ViewEntry},
     settings::Settings,
-    stores::{Journal, Stores},
+    stores::{OpenedStores, StoreChoice},
 };
 use cqrsx::{
     command::observer::AnyCommandObserver,
@@ -42,21 +42,21 @@ pub(super) struct Assembly {
     pub(super) aggregates: Vec<AggregateEntry>,
     pub(super) views: Vec<ViewEntry>,
     pub(super) adapters: Vec<BoxedTaskAdapter>,
-    pub(super) stores: Stores,
+    pub(super) store_choice: StoreChoice,
 }
 
 impl Assembly {
     /// The framework: its stores opened (or taken from the application), its components installed over them from the
     /// assembly; or the first refusal.
     pub(super) async fn open(mut self) -> Result<Cqrsx, BuildError> {
-        let event_store = self.stores.ensure_chosen(!self.views.is_empty())?;
+        let event_store = self.store_choice.ensure_chosen(!self.views.is_empty())?;
         let aggregates = std::mem::take(&mut self.aggregates);
         let views = std::mem::take(&mut self.views);
         let adapters = std::mem::take(&mut self.adapters);
-        let stores = std::mem::take(&mut self.stores);
+        let choice = std::mem::take(&mut self.store_choice);
         let names: Vec<&'static str> = views.iter().map(|entry| entry.name).collect();
-        let journal = stores.open(event_store, &self.settings, &names).await?;
-        let mut cqrsx = self.over(journal);
+        let stores = choice.open(event_store, &self.settings, &names).await?;
+        let mut cqrsx = self.over(stores);
         for entry in aggregates {
             (entry.install)(&mut cqrsx)?;
         }
@@ -72,7 +72,7 @@ impl Assembly {
     }
 
     /// The framework before its components: the assembly over the opened stores, the one place that makes a [`Cqrsx`].
-    fn over(self, journal: Journal) -> Cqrsx {
+    fn over(self, stores: OpenedStores) -> Cqrsx {
         let shutdown = CancellationToken::new();
         Cqrsx {
             settings: self.settings,
@@ -81,13 +81,13 @@ impl Assembly {
             dependencies: self.dependencies,
             command_observer: self.command_observer,
             projection_observer: self.projection_observer,
-            command_executors: Default::default(),
+            journal_executors: Default::default(),
             executors: Executors::default(),
             wakeups: Default::default(),
             dispatcher: None,
             views: Default::default(),
             described: self.described,
-            journal,
+            stores,
             processors: Mutex::new(ProjectionRuntime::new()),
             endpoints: self.endpoints,
             #[cfg(feature = "axum")]

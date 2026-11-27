@@ -16,7 +16,7 @@ use crate::{
     process::FailureCause,
     settings::{Defaults, Settings, SettingsError},
     setup::{Lookup, Setup, SetupError},
-    stores::{EventStoreKind, ProjectionStoreKind, Stores},
+    stores::{EventStoreKind, ProjectionStoreKind, StoreChoice},
 };
 use cqrsx::{
     task::policy::{Policies, PolicyError},
@@ -174,7 +174,7 @@ pub struct Builder {
     prefix: String,
     lookup: Lookup,
     defaults: Defaults,
-    stores: Stores,
+    store_choice: StoreChoice,
     modules: Vec<ModuleRoot>,
     dependencies: Dependencies,
 }
@@ -186,7 +186,7 @@ impl fmt::Debug for Builder {
         f.debug_struct("Builder")
             .field("prefix", &self.prefix)
             .field("defaults", &self.defaults)
-            .field("views", &self.stores.views)
+            .field("projections", &self.store_choice.projections)
             .field("modules", &self.modules.len())
             .field("dependencies", &self.dependencies)
             .finish_non_exhaustive()
@@ -200,7 +200,7 @@ impl Builder {
             prefix,
             lookup,
             defaults: Defaults::LIBRARY,
-            stores: Stores::default(),
+            store_choice: StoreChoice::default(),
             modules: Vec::new(),
             dependencies: Dependencies::default(),
         }
@@ -217,7 +217,7 @@ impl Builder {
     /// fails the build). With `InMemory` (a test) they are in memory. A framework has no
     /// default: without this call the build is refused ([`BuildError::NoJournal`]).
     pub fn event_store<S: EventStore>(mut self, _: S) -> Self {
-        self.stores.event_store = Some(S::KIND);
+        self.store_choice.event_store = Some(S::KIND);
         self
     }
 
@@ -225,7 +225,7 @@ impl Builder {
     /// test, `InMemory`; the journal of PostgreSQL and MongoDB views must be in PostgreSQL.
     /// A framework has no default: modules with views and no call are refused ([`BuildError::ViewsWithoutStore`]).
     pub fn projections<S: ProjectionStore>(mut self, _: S) -> Self {
-        self.stores.views = Some(S::KIND);
+        self.store_choice.projections = Some(S::KIND);
         self
     }
 
@@ -233,14 +233,14 @@ impl Builder {
     /// test over a database nobody listens on): the framework opens none.
     #[cfg(feature = "event-store-postgres")]
     pub fn postgres_pools(mut self, pools: PostgresPools) -> Self {
-        self.stores.pools = Some(pools);
+        self.store_choice.pools = Some(pools);
         self
     }
 
     /// The client of the views in MongoDB as the application made it: the framework makes none.
     #[cfg(feature = "projections-mongodb")]
     pub fn mongodb_client(mut self, client: ::mongodb::Client) -> Self {
-        self.stores.client = Some(client);
+        self.store_choice.client = Some(client);
         self
     }
 
@@ -276,8 +276,8 @@ impl Builder {
             Some(settings) => settings,
             None => Settings::from_lookup(&self.prefix, &*self.lookup, &self.defaults)?,
         };
-        if let Some(store) = self.stores.views.and_then(ProjectionStoreKind::durable_name)
-            && !self.stores.event_store.is_some_and(EventStoreKind::is_durable)
+        if let Some(store) = self.store_choice.projections.and_then(ProjectionStoreKind::durable_name)
+            && !self.store_choice.event_store.is_some_and(EventStoreKind::is_durable)
         {
             return Err(BuildError::ViewsWithoutJournal(store));
         }
@@ -352,7 +352,7 @@ impl Builder {
             aggregates,
             views,
             adapters,
-            stores: self.stores,
+            store_choice: self.store_choice,
         })
     }
 }
@@ -616,7 +616,7 @@ mod tests {
         assert_eq!(
             format!("{builder:?}"),
             format!(
-                "Builder {{ prefix: \"SHOP\", defaults: {:?}, views: Some(Memory), modules: 2, dependencies: Dependencies {{ count: 0 }}, .. }}",
+                "Builder {{ prefix: \"SHOP\", defaults: {:?}, projections: Some(Memory), modules: 2, dependencies: Dependencies {{ count: 0 }}, .. }}",
                 Defaults::LIBRARY
             )
         );

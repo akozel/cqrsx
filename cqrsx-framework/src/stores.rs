@@ -1,11 +1,11 @@
 //! Where a framework keeps its data: the one module that asks which store the builder chose. Everything else takes the
-//! answer through the methods of [`Journal`]: the executor of an aggregate type, the installation of a view, the task
+//! answer through the methods of [`OpenedStores`]: the executor of an aggregate type, the installation of a view, the task
 //! queue, the history, closing the pools, and what the stores in memory give a test.
 //!
-//! The choice is a record of the builder ([`Stores`], with the kinds [`EventStoreKind`] and [`ProjectionStoreKind`]) until
-//! the stores are opened ([`Stores::open`]) and a [`Journal`] after.
+//! The choice is a record of the builder ([`StoreChoice`], with the kinds [`EventStoreKind`] and
+//! [`ProjectionStoreKind`]) until the stores are opened ([`StoreChoice::open`]), and [`OpenedStores`] after.
 #[cfg(feature = "test-utils")]
-use crate::memory::{MemoryJournal, MemoryStores, MemoryViewStore};
+use crate::memory::{MemoryProjectionStore, MemoryStores};
 #[cfg(feature = "projections-mongodb")]
 use crate::mongodb::MongoDbSettings;
 #[cfg(feature = "event-store-postgres")]
@@ -142,28 +142,28 @@ impl ProjectionStoreKind {
     }
 }
 
-/// The stores a framework is built over, and what the application opened for them.
+/// The stores the builder chose (`event_store(..)`, `projections(..)`), and what the application opened for them.
 #[derive(Default)]
-pub(crate) struct Stores {
+pub(crate) struct StoreChoice {
     pub(crate) event_store: Option<EventStoreKind>,
-    pub(crate) views: Option<ProjectionStoreKind>,
+    pub(crate) projections: Option<ProjectionStoreKind>,
     #[cfg(feature = "event-store-postgres")]
     pub(crate) pools: Option<PostgresPools>,
     #[cfg(feature = "projections-mongodb")]
     pub(crate) client: Option<::mongodb::Client>,
 }
 
-impl Stores {
+impl StoreChoice {
     /// The framework has its journal, and its views have a store when there are views: the kind of the journal.
     pub(crate) fn ensure_chosen(&self, has_views: bool) -> Result<EventStoreKind, BuildError> {
         let event_store = self.event_store.ok_or(BuildError::NoJournal)?;
-        if has_views && self.views.is_none() {
+        if has_views && self.projections.is_none() {
             return Err(BuildError::ViewsWithoutStore);
         }
         Ok(event_store)
     }
 
-    /// The journal over the chosen stores (`event_store`, the kind [`ensure_chosen`](Self::ensure_chosen) gave), opened
+    /// The chosen stores (`event_store`, the kind [`ensure_chosen`](Self::ensure_chosen) gave), opened
     /// now or taken from the application: in memory (a test), or in PostgreSQL with the views in PostgreSQL, in MongoDB or
     /// in memory ([`PostgresStores::open`]). The views' store, and with it the checkpoints, exists only when the builder
     /// chose one: a framework without views has none. What the framework opens it asks at once for what it will use, so
@@ -177,31 +177,31 @@ impl Stores {
         event_store: EventStoreKind,
         settings: &Settings,
         views: &[&'static str],
-    ) -> Result<Journal, BuildError> {
+    ) -> Result<OpenedStores, BuildError> {
         match event_store {
             #[cfg(feature = "test-utils")]
             EventStoreKind::Memory => {
-                let views = matches!(self.views, Some(ProjectionStoreKind::Memory)).then(MemoryViewStore::new);
-                Ok(Journal::Memory(MemoryStores::new(views)))
+                let projections = matches!(self.projections, Some(ProjectionStoreKind::Memory)).then(MemoryProjectionStore::new);
+                Ok(OpenedStores::Memory(MemoryStores::new(projections)))
             }
             #[cfg(feature = "event-store-postgres")]
-            EventStoreKind::Postgres => Ok(Journal::Postgres(PostgresStores::open(self, settings, views).await?)),
+            EventStoreKind::Postgres => Ok(OpenedStores::Postgres(PostgresStores::open(self, settings, views).await?)),
         }
     }
 }
 
 /// Where the framework keeps the journal, the snapshots, the outbox and the task queue, and its views: each store
 /// answers for itself.
-pub(crate) enum Journal {
+pub(crate) enum OpenedStores {
     #[cfg(feature = "test-utils")]
     Memory(MemoryStores),
     #[cfg(feature = "event-store-postgres")]
     Postgres(PostgresStores),
 }
 
-impl Journal {
+impl OpenedStores {
     /// The executor of `A` over the journal's store with `parts`, a snapshot every `snapshot_every` events.
-    pub(crate) fn executor<A>(&self, snapshot_every: NonZeroUsize, parts: ExecutorParts<A>) -> Executor<A>
+    pub(crate) fn executor<A>(&self, snapshot_every: NonZeroUsize, parts: ExecutorParts<A>) -> JournalExecutor<A>
     where
         A: Reactions + Clone + 'static,
         A::Command: Command + Clone,
@@ -209,9 +209,9 @@ impl Journal {
     {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory(stores) => Executor::Memory(stores.executor(snapshot_every, parts)),
+            Self::Memory(stores) => JournalExecutor::Memory(stores.executor(snapshot_every, parts)),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres(stores) => Executor::Postgres(stores.executor(snapshot_every, parts)),
+            Self::Postgres(stores) => JournalExecutor::Postgres(stores.executor(snapshot_every, parts)),
         }
     }
 
@@ -230,12 +230,12 @@ impl Journal {
     }
 
     /// The task queue over the journal's outbox.
-    pub(crate) fn task_queue(&self) -> Arc<Queue> {
+    pub(crate) fn task_queue(&self) -> Arc<JournalTaskQueue> {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory(stores) => Arc::new(Queue::Memory(stores.task_queue())),
+            Self::Memory(stores) => Arc::new(JournalTaskQueue::Memory(stores.task_queue())),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres(stores) => Arc::new(Queue::Postgres(stores.task_queue())),
+            Self::Postgres(stores) => Arc::new(JournalTaskQueue::Postgres(stores.task_queue())),
         }
     }
 
@@ -260,11 +260,11 @@ impl Journal {
         }
     }
 
-    /// The journal in memory; `None` when the framework keeps its journal in PostgreSQL.
+    /// The stores in memory; `None` when the framework keeps its journal in PostgreSQL.
     #[cfg(feature = "test-utils")]
-    pub(crate) fn memory(&self) -> Option<&MemoryJournal> {
+    pub(crate) fn memory(&self) -> Option<&MemoryStores> {
         match self {
-            Self::Memory(stores) => Some(stores.journal()),
+            Self::Memory(stores) => Some(stores),
             #[cfg(feature = "event-store-postgres")]
             Self::Postgres(_) => None,
         }
@@ -272,25 +272,25 @@ impl Journal {
 
     /// The views in memory; `None` when the framework keeps its views in PostgreSQL or MongoDB, or has none.
     #[cfg(feature = "test-utils")]
-    pub(crate) fn memory_views(&self) -> Option<&MemoryViewStore> {
+    pub(crate) fn memory_projections(&self) -> Option<&MemoryProjectionStore> {
         match self {
-            Self::Memory(stores) => stores.views(),
+            Self::Memory(stores) => stores.projections(),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres(stores) => stores.views(),
+            Self::Postgres(stores) => stores.projections(),
         }
     }
 }
 
 /// The executor of one aggregate type over the framework's journal: the variants are the stores, so a command from an
 /// entry point waits for the store's own future, without an allocation.
-pub(crate) enum Executor<A: Aggregate> {
+pub(crate) enum JournalExecutor<A: Aggregate> {
     #[cfg(feature = "test-utils")]
     Memory(StoreCommandExecutor<A, EventSourcedStore<MemoryEventRepository, A>>),
     #[cfg(feature = "event-store-postgres")]
     Postgres(StoreCommandExecutor<A, EventSourcedStore<PostgresEventRepositoryWithOutbox, A>>),
 }
 
-impl<A> CommandExecutor<A> for Executor<A>
+impl<A> CommandExecutor<A> for JournalExecutor<A>
 where
     A: Aggregate + Clone + 'static,
     A::Command: Clone + 'static,
@@ -313,14 +313,14 @@ where
 
 /// The task queue of the framework's journal: the variants are the stores. The core's [`TaskQueue`] returns
 /// `impl Future`, so it cannot be a trait object.
-pub(crate) enum Queue {
+pub(crate) enum JournalTaskQueue {
     #[cfg(feature = "test-utils")]
     Memory(Arc<MemoryTaskQueue>),
     #[cfg(feature = "event-store-postgres")]
     Postgres(PostgresTaskQueue),
 }
 
-impl TaskQueue for Queue {
+impl TaskQueue for JournalTaskQueue {
     async fn claim(
         &self,
         format: &TaskFormat,

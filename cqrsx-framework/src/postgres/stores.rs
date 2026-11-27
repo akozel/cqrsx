@@ -12,7 +12,7 @@ use super::{
 #[cfg(feature = "projections-postgres")]
 use super::{checkpoint_store::PostgresCheckpointStore, view_repository::PostgresViewRepository};
 #[cfg(feature = "test-utils")]
-use crate::memory::MemoryViewStore;
+use crate::memory::MemoryProjectionStore;
 #[cfg(any(feature = "test-utils", feature = "projections-postgres", feature = "projections-mongodb"))]
 use crate::stores::ProjectionStoreKind;
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
         install::{ExecutorParts, ViewParts},
     },
     settings::Settings,
-    stores::Stores,
+    stores::StoreChoice,
 };
 use cqrsx::{
     command::executor::StoreCommandExecutor,
@@ -43,13 +43,13 @@ use std::sync::Arc;
 /// live (PostgreSQL, MongoDB, memory, or nowhere when the framework has none).
 pub(crate) struct PostgresStores {
     pools: PostgresPools,
-    views: ViewStore,
+    projections: OpenedProjectionStore,
 }
 
 /// Where a framework over PostgreSQL keeps the views and their checkpoints.
-enum ViewStore {
+enum OpenedProjectionStore {
     #[cfg(feature = "test-utils")]
-    Memory(MemoryViewStore),
+    Memory(MemoryProjectionStore),
     #[cfg(feature = "projections-postgres")]
     Postgres,
     #[cfg(feature = "projections-mongodb")]
@@ -63,25 +63,27 @@ impl PostgresStores {
     /// the plan (main, projection, history). What the framework opens it asks at once for what it will use: the tables of
     /// the journal, of the checkpoints and of each view of `views`, the database of MongoDB; what the application hands
     /// over is its own and is not asked.
-    pub(crate) async fn open(stores: Stores, settings: &Settings, views: &[&'static str]) -> Result<Self, BuildError> {
-        let pools = match stores.pools {
+    pub(crate) async fn open(choice: StoreChoice, settings: &Settings, views: &[&'static str]) -> Result<Self, BuildError> {
+        let pools = match choice.pools {
             Some(pools) => pools,
             None => {
                 let pools = open(settings).await?;
-                probe(&pools.main, &tables_to_probe(stores.views, views)).await?;
+                probe(&pools.main, &tables_to_probe(choice.projections, views)).await?;
                 pools
             }
         };
-        let views = match stores.views {
+        let projections = match choice.projections {
             #[cfg(feature = "test-utils")]
-            Some(ProjectionStoreKind::Memory) => ViewStore::Memory(MemoryViewStore::new()),
+            Some(ProjectionStoreKind::Memory) => OpenedProjectionStore::Memory(MemoryProjectionStore::new()),
             #[cfg(feature = "projections-mongodb")]
-            Some(ProjectionStoreKind::MongoDb) => ViewStore::MongoDb(crate::mongodb::database(stores.client, settings).await?),
+            Some(ProjectionStoreKind::MongoDb) => {
+                OpenedProjectionStore::MongoDb(crate::mongodb::database(choice.client, settings).await?)
+            }
             #[cfg(feature = "projections-postgres")]
-            Some(ProjectionStoreKind::Postgres) => ViewStore::Postgres,
-            None => ViewStore::None,
+            Some(ProjectionStoreKind::Postgres) => OpenedProjectionStore::Postgres,
+            None => OpenedProjectionStore::None,
         };
-        Ok(Self { pools, views })
+        Ok(Self { pools, projections })
     }
 
     /// The executor of `A` over the journal's store with `parts`, a snapshot every `snapshot_every` events.
@@ -120,15 +122,15 @@ impl PostgresStores {
         &mut self,
         parts: ViewParts<'_>,
     ) -> Result<(), BuildError> {
-        match &mut self.views {
-            ViewStore::None => Err(BuildError::ViewsWithoutStore),
+        match &mut self.projections {
+            OpenedProjectionStore::None => Err(BuildError::ViewsWithoutStore),
             #[cfg(feature = "test-utils")]
-            ViewStore::Memory(views) => {
+            OpenedProjectionStore::Memory(views) => {
                 let (feed, history, counter) = self.pools.view_readers();
                 views.install_view::<V, A, _, _, _>(feed, history, counter, parts)
             }
             #[cfg(feature = "projections-postgres")]
-            ViewStore::Postgres => {
+            OpenedProjectionStore::Postgres => {
                 let (feed, history, counter) = self.pools.view_readers();
                 let main = self.pools.main.clone();
                 let documents = Arc::new(PostgresViewRepository::<V, A>::new(main.clone()));
@@ -137,7 +139,7 @@ impl PostgresStores {
                 Ok(())
             }
             #[cfg(feature = "projections-mongodb")]
-            ViewStore::MongoDb(database) => {
+            OpenedProjectionStore::MongoDb(database) => {
                 let (feed, history, counter) = self.pools.view_readers();
                 crate::mongodb::install_view::<V, A, _, _, _>(database, feed, history, counter, parts);
                 Ok(())
@@ -168,14 +170,14 @@ impl PostgresStores {
 
     /// The views in memory; `None` when the framework keeps its views in PostgreSQL or MongoDB, or has none.
     #[cfg(feature = "test-utils")]
-    pub(crate) fn views(&self) -> Option<&MemoryViewStore> {
-        match &self.views {
-            ViewStore::Memory(views) => Some(views),
+    pub(crate) fn projections(&self) -> Option<&MemoryProjectionStore> {
+        match &self.projections {
+            OpenedProjectionStore::Memory(views) => Some(views),
             #[cfg(feature = "projections-postgres")]
-            ViewStore::Postgres => None,
+            OpenedProjectionStore::Postgres => None,
             #[cfg(feature = "projections-mongodb")]
-            ViewStore::MongoDb(_) => None,
-            ViewStore::None => None,
+            OpenedProjectionStore::MongoDb(_) => None,
+            OpenedProjectionStore::None => None,
         }
     }
 }
@@ -283,7 +285,7 @@ mod tests {
         use crate::{
             Cqrsx,
             memory::InMemory,
-            stores::{Executor, Journal},
+            stores::{JournalExecutor, OpenedStores},
             test_support::*,
         };
         use cqrsx::{
@@ -319,7 +321,7 @@ mod tests {
             .build()
             .await
             .unwrap();
-        let Some(Executor::Postgres(executor)) = cqrsx.executor_of::<Show>() else {
+        let Some(JournalExecutor::Postgres(executor)) = cqrsx.executor_of::<Show>() else {
             panic!("the executor of a framework over PostgreSQL is PostgreSQL's");
         };
         let printed = format!("{executor:?}");
@@ -328,8 +330,8 @@ mod tests {
             "{printed}"
         );
         assert!(
-            matches!(&cqrsx.journal, Journal::Postgres { .. }),
-            "the journal of a framework over PostgreSQL is PostgreSQL's"
+            matches!(&cqrsx.stores, OpenedStores::Postgres { .. }),
+            "the stores of a framework over PostgreSQL are PostgreSQL's"
         );
         let store = format!("{:?}", executor.store());
         assert!(store.contains("snapshot_policy: Every(3)"), "{store}");

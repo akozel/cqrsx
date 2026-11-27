@@ -39,16 +39,21 @@ pub struct InMemory;
 /// The framework's stores in memory: the journal with its outbox and task queue, and the views when the builder chose
 /// `projections(InMemory)`; without them a framework has no checkpoints either.
 pub(crate) struct MemoryStores {
-    journal: MemoryJournal,
-    views: Option<MemoryViewStore>,
+    pub(crate) journal: MemoryEventRepository,
+    /// The task queue over the journal's outbox.
+    pub(crate) task_queue: Arc<MemoryTaskQueue>,
+    projections: Option<MemoryProjectionStore>,
 }
 
 impl MemoryStores {
-    /// An empty journal with `views`, the views' store the builder chose, if any. Nothing to open or to ask in memory.
-    pub(crate) fn new(views: Option<MemoryViewStore>) -> Self {
+    /// An empty journal with `projections`, the views' store the builder chose, if any. Nothing to open or to ask in
+    /// memory.
+    pub(crate) fn new(projections: Option<MemoryProjectionStore>) -> Self {
+        let journal = MemoryEventRepository::default();
         Self {
-            journal: MemoryJournal::new(),
-            views,
+            task_queue: Arc::new(MemoryTaskQueue::new(journal.clone())),
+            journal,
+            projections,
         }
     }
 
@@ -63,26 +68,26 @@ impl MemoryStores {
         A::Command: Command + Clone,
         A::Rejection: Rejection + Send + 'static,
     {
-        parts.over(EventSourcedStore::new(self.journal.journal.clone()).with_snapshots(snapshot_every))
+        parts.over(EventSourcedStore::new(self.journal.clone()).with_snapshots(snapshot_every))
     }
 
     /// Installs the processor of `V` over the journal and the views' store; `parts` registers them.
     ///
     /// # Errors
     /// [`BuildError::ViewsWithoutStore`] when the builder chose no `projections(..)`, which the build refuses before;
-    /// [`BuildError::ViewTypeTwice`] as [`MemoryViewStore::documents`].
+    /// [`BuildError::ViewTypeTwice`] as [`MemoryProjectionStore::documents`].
     pub(crate) fn install_view<V: View<A> + PartialEq + 'static, A: Aggregate + 'static>(
         &mut self,
         parts: ViewParts<'_>,
     ) -> Result<(), BuildError> {
-        let journal = &self.journal.journal;
-        let views = self.views.as_mut().ok_or(BuildError::ViewsWithoutStore)?;
-        views.install_view::<V, A, _, _, _>(Arc::new(journal.clone()), journal.clone(), journal.clone(), parts)
+        let journal = &self.journal;
+        let projections = self.projections.as_mut().ok_or(BuildError::ViewsWithoutStore)?;
+        projections.install_view::<V, A, _, _, _>(Arc::new(journal.clone()), journal.clone(), journal.clone(), parts)
     }
 
     /// The task queue over the journal's outbox.
     pub(crate) fn task_queue(&self) -> Arc<MemoryTaskQueue> {
-        self.journal.queue.clone()
+        self.task_queue.clone()
     }
 
     /// Nothing to close in memory.
@@ -91,46 +96,23 @@ impl MemoryStores {
     /// The committed events of the aggregate `id`, from the journal alone, without a snapshot.
     #[cfg(feature = "operation-utils")]
     pub(crate) async fn history<A: Aggregate>(&self, id: &str) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
-        EventSourcedStore::<_, A>::new(self.journal.journal.clone())
-            .load_events(id)
-            .await
-    }
-
-    /// The journal in memory with its outbox.
-    pub(crate) fn journal(&self) -> &MemoryJournal {
-        &self.journal
+        EventSourcedStore::<_, A>::new(self.journal.clone()).load_events(id).await
     }
 
     /// The views' store; `None` when the builder chose no `projections(InMemory)`.
-    pub(crate) fn views(&self) -> Option<&MemoryViewStore> {
-        self.views.as_ref()
+    pub(crate) fn projections(&self) -> Option<&MemoryProjectionStore> {
+        self.projections.as_ref()
     }
 }
 
-/// The journal of the framework in memory with its outbox, and the task queue over that outbox.
-pub(crate) struct MemoryJournal {
-    pub(crate) journal: MemoryEventRepository,
-    pub(crate) queue: Arc<MemoryTaskQueue>,
-}
-
-impl MemoryJournal {
-    pub(crate) fn new() -> Self {
-        let journal = MemoryEventRepository::default();
-        Self {
-            queue: Arc::new(MemoryTaskQueue::new(journal.clone())),
-            journal,
-        }
-    }
-}
-
-/// The views of the framework in memory: the checkpoints of the processors and the repository of every view.
-pub(crate) struct MemoryViewStore {
+/// The projections' store in memory: the checkpoints of the processors and the repository of every view.
+pub(crate) struct MemoryProjectionStore {
     pub(crate) checkpoints: Arc<MemoryCheckpointStore>,
     /// The repository of every view in memory, by the view's type: an `Arc<MemoryViewRepository<V, A>>`.
     documents: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
 }
 
-impl MemoryViewStore {
+impl MemoryProjectionStore {
     pub(crate) fn new() -> Self {
         Self {
             checkpoints: Arc::default(),

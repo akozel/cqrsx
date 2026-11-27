@@ -59,8 +59,8 @@ pub struct Cqrsx {
     dependencies: Dependencies,
     command_observer: Option<Arc<dyn AnyCommandObserver>>,
     projection_observer: Option<ProjectionObserverFactory>,
-    /// The executor of every aggregate type, by its type: an `Arc<stores::Executor<A>>`.
-    command_executors: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    /// The executor of every aggregate type, by its type: an `Arc<stores::JournalExecutor<A>>`.
+    journal_executors: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     executors: Executors,
     wakeups: HashMap<TypeId, CommitWakeup>,
     dispatcher: Option<Arc<TaskDispatcher<BoxedTaskAdapter>>>,
@@ -68,7 +68,7 @@ pub struct Cqrsx {
     /// The settings and what the modules read and described when they were set up, by key: one value per key, checked
     /// when the framework was built.
     described: BTreeMap<String, String>,
-    journal: stores::Journal,
+    stores: stores::OpenedStores,
     processors: Mutex<ProjectionRuntime>,
     /// The endpoints of every module in the order the modules were registered.
     endpoints: Vec<Box<dyn Any + Send + Sync>>,
@@ -86,7 +86,7 @@ impl fmt::Debug for Cqrsx {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Cqrsx")
             .field("owner", &self.owner)
-            .field("command_executors", &self.command_executors.len())
+            .field("journal_executors", &self.journal_executors.len())
             .field("views", &self.views().keys())
             .field("policies", &self.policies)
             .field("dependencies", &self.dependencies)
@@ -187,7 +187,7 @@ mod tests {
         let (cqrsx, _) = framework().await;
         let printed = format!("{cqrsx:?}");
         let head = format!(
-            "Cqrsx {{ owner: {:?}, command_executors: 2, views: {:?}, ",
+            "Cqrsx {{ owner: {:?}, journal_executors: 2, views: {:?}, ",
             cqrsx.owner,
             cqrsx.views().keys()
         );

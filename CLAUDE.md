@@ -26,7 +26,8 @@ hold the read side), Tokio runs background tasks. No binary: `cargo run` is unav
 - `cqrsx-framework/src` — the framework, a crate of its own on top of `cqrsx`: `lib.rs` (`Cqrsx`),
   `build.rs` with `build/{assembly,install}.rs` (`Builder` and its refusals; the `Assembly` of the modules and the framework
   made of it over the stores; the components installed over them), `stores.rs` (the store switch: the choice of the
-  stores, and `Journal`, one line per store for the executor, the task queue and the installation of a view), `settings.rs` with
+  stores, `StoreChoice`, and the opened stores, `OpenedStores`, one line per store for the executor, the task queue and
+  the installation of a view), `settings.rs` with
   `settings/{variables,read}.rs` (the settings; the reading of their variables; the bounds of the values read),
   `module.rs`, `setup.rs`, `source.rs`,
   `views.rs`, `memory.rs` (feature `test-utils`: the marker `InMemory` and `MemoryStores`, which opens and installs

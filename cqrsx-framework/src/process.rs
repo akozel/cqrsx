@@ -219,12 +219,12 @@ impl Cqrsx {
             });
         };
         let (config, policies) = (self.settings.task_runtime().clone(), self.policies.clone());
-        Box::pin(prepare(self.journal.task_queue(), dispatcher, config, policies).run(shutdown))
+        Box::pin(prepare(self.stores.task_queue(), dispatcher, config, policies).run(shutdown))
     }
 
     /// Closes the pools of a framework over PostgreSQL: the main pool, the projection pool, the history pool.
     async fn close(&self) {
-        self.journal.close().await;
+        self.stores.close().await;
     }
 }
 

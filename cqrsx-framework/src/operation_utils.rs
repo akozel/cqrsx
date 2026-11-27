@@ -79,7 +79,7 @@ impl Cqrsx {
     /// The committed events of the aggregate `id` of type `A`, from its journal alone, without a snapshot (on
     /// PostgreSQL through the pool of whole-history reads, without a statement timeout).
     pub async fn history<A: Aggregate>(&self, id: &A::Id) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
-        self.journal.history::<A>(&id.to_string()).await
+        self.stores.history::<A>(&id.to_string()).await
     }
 }
 

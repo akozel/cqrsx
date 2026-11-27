@@ -1,6 +1,6 @@
 //! The helpers of the feature `test-utils`: what a test does with a framework in memory. Their criterion is the API rule
 //! of the framework in [`doc/components.md`](../../doc/components.md#naming-and-integration-rules).
-use crate::{Cqrsx, stores::Queue, views::ViewsError};
+use crate::{Cqrsx, stores::JournalTaskQueue, views::ViewsError};
 use cqrsx::{
     domain::aggregate::Aggregate,
     memory::{
@@ -38,26 +38,26 @@ impl Cqrsx {
     /// The journal in memory: the events, the snapshots and the outbox of every aggregate type; `None` when the framework
     /// keeps its journal in PostgreSQL.
     pub fn journal(&self) -> Option<&MemoryEventRepository> {
-        self.journal.memory().map(|memory| &memory.journal)
+        self.stores.memory().map(|memory| &memory.journal)
     }
 
     /// The task queue over the journal's outbox in memory: every task with its delivery; `None` when the framework keeps
     /// its journal, and with it the outbox, in PostgreSQL.
     pub fn outbox(&self) -> Option<&MemoryTaskQueue> {
-        self.journal.memory().map(|memory| memory.queue.as_ref())
+        self.stores.memory().map(|memory| memory.task_queue.as_ref())
     }
 
     /// The checkpoints of the processors in memory, e.g. for a test that plays an owner or a store that does not
     /// answer; `None` when the framework keeps its views, and with them the checkpoints, in PostgreSQL or MongoDB, and
     /// when the builder chose no `projections(..)`.
     pub fn checkpoints(&self) -> Option<&MemoryCheckpointStore> {
-        self.journal.memory_views().map(|views| views.checkpoints.as_ref())
+        self.stores.memory_projections().map(|views| views.checkpoints.as_ref())
     }
 
     /// The documents of the view `V` of the aggregate `A` in memory, e.g. for a test that writes them by hand; `None`
     /// for a view the framework keeps elsewhere or does not have.
     pub fn documents<V: View<A> + 'static, A: Aggregate + 'static>(&self) -> Option<&MemoryViewRepository<V, A>> {
-        self.journal.memory_views()?.find::<V, A>()
+        self.stores.memory_projections()?.find::<V, A>()
     }
 
     /// Runs the tasks until none is due: every task due now, those they publish included, one at a time, by type in the
@@ -71,12 +71,12 @@ impl Cqrsx {
         let Some(dispatcher) = &self.dispatcher else {
             return Ok(0);
         };
-        self.run_due(&self.journal.task_queue(), dispatcher).await
+        self.run_due(&self.stores.task_queue(), dispatcher).await
     }
 
     async fn run_due(
         &self,
-        queue: &Arc<Queue>,
+        queue: &Arc<JournalTaskQueue>,
         dispatcher: &TaskDispatcher<BoxedTaskAdapter>,
     ) -> Result<usize, TaskProcessingError> {
         let settings = &self.settings;

@@ -4,7 +4,7 @@ use crate::{
     Cqrsx,
     module::{ObservedProcessor, ProjectionObserverFactory},
     settings::Settings,
-    stores::Executor,
+    stores::JournalExecutor,
     views::{Counts, History, Registry},
 };
 use cqrsx::{
@@ -47,11 +47,11 @@ impl Cqrsx {
             wakeup: wakeup::<A>(&mut self.wakeups),
             observer: self.command_observer::<A>(),
         };
-        let executor = self.journal.executor::<A>(settings.snapshot_every(), parts);
+        let executor = self.stores.executor::<A>(settings.snapshot_every(), parts);
         let executor = Arc::new(executor);
         let executors = self.executors.clone().register::<A, _>(executor.clone());
         self.executors = executors.map_err(|twice| BuildError::AggregateTwice(twice.0))?;
-        self.command_executors.insert(TypeId::of::<A>(), executor);
+        self.journal_executors.insert(TypeId::of::<A>(), executor);
         Ok(())
     }
 
@@ -76,12 +76,14 @@ impl Cqrsx {
             processors: &mut self.processors,
             views: &mut self.views,
         };
-        self.journal.install_view::<V, A>(parts)
+        self.stores.install_view::<V, A>(parts)
     }
 
     /// The executor of `A`, if a module registered the aggregate type.
-    pub(crate) fn executor_of<A: Aggregate + 'static>(&self) -> Option<&Executor<A>> {
-        self.command_executors.get(&TypeId::of::<A>())?.downcast_ref::<Executor<A>>()
+    pub(crate) fn executor_of<A: Aggregate + 'static>(&self) -> Option<&JournalExecutor<A>> {
+        self.journal_executors
+            .get(&TypeId::of::<A>())?
+            .downcast_ref::<JournalExecutor<A>>()
     }
 }
 
@@ -246,7 +248,7 @@ mod tests {
         let mut cqrsx = memory_builder().module(shows).build().await.unwrap();
         let checkpoints = Arc::new(cqrsx::memory::checkpoint_store::MemoryCheckpointStore::default());
         let documents = Arc::new(MemoryViewRepository::<Hall, Show>::default());
-        let journal = Arc::new(cqrsx.journal.memory().unwrap().journal.clone());
+        let journal = Arc::new(cqrsx.stores.memory().unwrap().journal.clone());
         let processor = view_parts(&mut cqrsx).processor::<Hall, Show, _, _, _>(journal, checkpoints, documents);
         assert_eq!(
             format!("{processor:?}"),
@@ -290,13 +292,13 @@ mod tests {
             .unwrap();
         let mut built = Vec::new();
         for mut cqrsx in [defaults, set] {
-            let Some(Executor::Memory(executor)) = cqrsx.executor_of::<Show>() else {
+            let Some(JournalExecutor::Memory(executor)) = cqrsx.executor_of::<Show>() else {
                 panic!("the executor of a framework in memory is the one in memory");
             };
             let (executor, store) = (format!("{executor:?}"), format!("{:?}", executor.store()));
             let checkpoints = Arc::new(cqrsx::memory::checkpoint_store::MemoryCheckpointStore::default());
             let documents = Arc::new(MemoryViewRepository::<Hall, Show>::default());
-            let journal = Arc::new(cqrsx.journal.memory().unwrap().journal.clone());
+            let journal = Arc::new(cqrsx.stores.memory().unwrap().journal.clone());
             let processor = view_parts(&mut cqrsx).processor::<Hall, Show, _, _, _>(journal, checkpoints, documents);
             built.push((executor, store, format!("{processor:?}"), cqrsx.owner.clone()));
         }
