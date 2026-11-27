@@ -1,8 +1,8 @@
 //! Event history and snapshot reads, including checked row decoding.
 // Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
-use super::{JournalTotals, PostgresEventRepository, decode_count, decode_usize, encode_bigint, row_decode_error};
-use crate::postgres::error::PostgresRepositoryError;
+use super::{PostgresEventRepository, decode_count, decode_usize, encode_bigint, row_decode_error};
+use crate::{postgres::error::PostgresRepositoryError, views::JournalTotals};
 use cqrsx::{
     domain::aggregate::Aggregate,
     journal::{
@@ -22,11 +22,12 @@ use std::num::ParseIntError;
 
 impl PostgresEventRepository {
     /// Counts the saved events of aggregate type `A` and the distinct aggregates holding them, in
-    /// one query. Other aggregate types in the same table are not counted.
+    /// one query. Other aggregate types in the same table are not counted. It reads the whole journal of the type:
+    /// give the repository a pool without a statement timeout.
     ///
     /// ```
     /// use cqrsx::{domain::aggregate::Aggregate, journal::PersistenceError};
-    /// use cqrsx_framework::postgres::event_repository::{JournalTotals, PostgresEventRepository};
+    /// use cqrsx_framework::{postgres::event_repository::PostgresEventRepository, views::JournalTotals};
     ///
     /// async fn history_size<A: Aggregate>(repository: &PostgresEventRepository) -> Result<JournalTotals, PersistenceError> {
     ///     repository.totals::<A>().await
@@ -51,10 +52,10 @@ impl PostgresEventRepository {
     ///
     /// ```
     /// use cqrsx::{domain::aggregate::Aggregate, journal::{PersistenceError, feed::Position}};
-    /// use cqrsx_framework::postgres::event_repository::{DEFAULT_COUNT_AFTER_CAP, PostgresEventRepository};
+    /// use cqrsx_framework::{postgres::event_repository::PostgresEventRepository, settings::DEFAULT_PROJECTION_LAG_CAP};
     ///
     /// async fn lag<A: Aggregate>(repository: &PostgresEventRepository, checkpoint: Position) -> Result<u64, PersistenceError> {
-    ///     repository.count_after::<A>(checkpoint, DEFAULT_COUNT_AFTER_CAP).await
+    ///     repository.count_after::<A>(checkpoint, DEFAULT_PROJECTION_LAG_CAP.get()).await
     /// }
     /// ```
     pub async fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> Result<u64, PersistenceError> {

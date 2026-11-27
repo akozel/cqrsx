@@ -27,9 +27,9 @@ use thiserror::Error;
 pub(crate) type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, PersistenceError>> + Send + 'a>>;
 pub(crate) type CheckpointAnswer<'a, T> = Pin<Box<dyn Future<Output = Result<T, CheckpointError>> + Send + 'a>>;
 
-/// The size of the journal of the views' aggregate types: their events and the aggregates that hold them
-/// ([`Views::totals`]).
-#[cfg(feature = "operation-utils")]
+/// The size of a journal: the events of an aggregate type and the aggregates that hold them. `Views::totals` (feature
+/// `operation-utils`) sums it over the views' aggregate types; over PostgreSQL the event repository counts it in one
+/// query (`PostgresEventRepository::totals`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct JournalTotals {
     pub events: u64,

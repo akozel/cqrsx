@@ -369,18 +369,18 @@ come already checked (`PostgresSettings::try_new`, `NonZeroU64`).
 use cqrsx_framework::{
     Cqrsx,
     postgres::{
-        DEFAULT_HISTORY_POOL_SIZE, DEFAULT_PROJECTION_POOL_SIZE, Postgres, PostgresSettings,
-        pool::{DEFAULT_MAX_CONNECTIONS, StatementTimeout},
+        DEFAULT_DATABASE_HISTORY_POOL_SIZE, DEFAULT_DATABASE_MAIN_POOL_SIZE, DEFAULT_DATABASE_PROJECTION_POOL_SIZE, Postgres,
+        PostgresSettings, pool::StatementTimeout,
     },
     settings::Settings,
 };
 
 let postgres = PostgresSettings::try_new(
     "postgresql://shop:secret@db.internal/shop",
-    DEFAULT_MAX_CONNECTIONS,
+    DEFAULT_DATABASE_MAIN_POOL_SIZE,
     StatementTimeout::Default,
-    DEFAULT_HISTORY_POOL_SIZE,
-    DEFAULT_PROJECTION_POOL_SIZE,
+    DEFAULT_DATABASE_HISTORY_POOL_SIZE,
+    DEFAULT_DATABASE_PROJECTION_POOL_SIZE,
 )?;
 let settings = Settings::default().with_postgres(postgres).with_application_name("shop");
 // Nothing is opened until `build().await`.

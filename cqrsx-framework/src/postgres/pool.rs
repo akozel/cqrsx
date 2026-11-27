@@ -5,17 +5,14 @@ use sqlx::{
     Connection, PgPool,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use std::{fmt, num::NonZeroU32, time::Duration};
-
-/// The pool size `connect_pool` uses: SQLx's own default.
-pub const DEFAULT_MAX_CONNECTIONS: NonZeroU32 = NonZeroU32::new(10).expect("10 is not zero");
+use std::{fmt, time::Duration};
 
 /// A threshold for `ConnectionPingPolicy::Idle` when the process has no better one: with 10
 /// connections the pings stop above ~100 acquisitions per second.
 pub const DEFAULT_IDLE_PING_AFTER: Duration = Duration::from_millis(100);
 
 /// The server-side cap of `StatementTimeout::Default`.
-pub const DEFAULT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(4);
+pub const DEFAULT_DATABASE_STATEMENT_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// How long PostgreSQL lets one statement of the pool run (`statement_timeout`, a startup parameter
 /// of every session, so no statement needs a transaction to scope it). Every pool this crate connects
@@ -31,7 +28,7 @@ pub const DEFAULT_STATEMENT_TIMEOUT: Duration = Duration::from_secs(4);
 /// pool of their own with `Unlimited`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatementTimeout {
-    /// `DEFAULT_STATEMENT_TIMEOUT`, 4 s.
+    /// `DEFAULT_DATABASE_STATEMENT_TIMEOUT`, 4 s.
     Default,
     /// From 1 ms to `i32::MAX` ms; anything else fails the connection with `sqlx::Error::Configuration`.
     Custom(Duration),
@@ -44,7 +41,7 @@ pub enum StatementTimeout {
 impl fmt::Display for StatementTimeout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let timeout = match self {
-            Self::Default => DEFAULT_STATEMENT_TIMEOUT,
+            Self::Default => DEFAULT_DATABASE_STATEMENT_TIMEOUT,
             Self::Custom(timeout) => *timeout,
             Self::Unlimited => return f.write_str("unlimited"),
         };
@@ -62,7 +59,7 @@ impl StatementTimeout {
     /// The `statement_timeout` value in milliseconds; `0` means no cap.
     fn milliseconds(self) -> Result<u128, sqlx::Error> {
         match self {
-            Self::Default => Ok(DEFAULT_STATEMENT_TIMEOUT.as_millis()),
+            Self::Default => Ok(DEFAULT_DATABASE_STATEMENT_TIMEOUT.as_millis()),
             Self::Unlimited => Ok(0),
             Self::Custom(timeout) => match timeout.as_millis() {
                 millis @ 1..=MAX_STATEMENT_TIMEOUT_MS => Ok(millis),
@@ -118,7 +115,7 @@ impl ConnectionPingPolicy {
 }
 
 /// Connect using caller-supplied options, the given ping policy and statement timeout, and SQLx's
-/// pool defaults (`DEFAULT_MAX_CONNECTIONS`). See `connect_pool_with` for the rest of the contract.
+/// pool defaults (10 connections). See `connect_pool_with` for the rest of the contract.
 pub async fn connect_pool(
     options: PgConnectOptions,
     ping: ConnectionPingPolicy,

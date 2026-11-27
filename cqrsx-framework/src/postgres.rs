@@ -49,8 +49,8 @@ pub(crate) use self::settings::VARIABLES;
 pub use self::{
     open::PostgresOpenError,
     settings::{
-        DEFAULT_DATABASE_URL, DEFAULT_HISTORY_POOL_SIZE, DEFAULT_PROJECTION_POOL_SIZE, HISTORY_IDLE_TIMEOUT, PoolPlan, PoolSpec,
-        PostgresSettings,
+        DEFAULT_DATABASE_HISTORY_POOL_SIZE, DEFAULT_DATABASE_MAIN_POOL_SIZE, DEFAULT_DATABASE_PROJECTION_POOL_SIZE,
+        DEFAULT_DATABASE_URL, HISTORY_IDLE_TIMEOUT, PoolPlan, PoolSpec, PostgresSettings,
     },
 };
 use sqlx::PgPool;

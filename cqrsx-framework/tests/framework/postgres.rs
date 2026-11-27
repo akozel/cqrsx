@@ -14,8 +14,8 @@ use cqrsx_framework::{
     module::Module,
     mongodb::MongoDbOpenError,
     postgres::{
-        DEFAULT_HISTORY_POOL_SIZE, DEFAULT_PROJECTION_POOL_SIZE, Postgres, PostgresOpenError, PostgresSettings,
-        pool::{DEFAULT_MAX_CONNECTIONS, StatementTimeout},
+        DEFAULT_DATABASE_HISTORY_POOL_SIZE, DEFAULT_DATABASE_MAIN_POOL_SIZE, DEFAULT_DATABASE_PROJECTION_POOL_SIZE, Postgres,
+        PostgresOpenError, PostgresSettings, pool::StatementTimeout,
     },
     process::{FailureCause, ServeError},
     settings::{Defaults, Settings},
@@ -365,10 +365,10 @@ async fn settings_built_by_hand_name_the_database_and_the_connections() {
     let database = Database::new().await;
     let postgres = PostgresSettings::try_new(
         url(&database),
-        DEFAULT_MAX_CONNECTIONS,
+        DEFAULT_DATABASE_MAIN_POOL_SIZE,
         StatementTimeout::Default,
-        DEFAULT_HISTORY_POOL_SIZE,
-        DEFAULT_PROJECTION_POOL_SIZE,
+        DEFAULT_DATABASE_HISTORY_POOL_SIZE,
+        DEFAULT_DATABASE_PROJECTION_POOL_SIZE,
     )
     .unwrap();
     let settings = Settings::default()

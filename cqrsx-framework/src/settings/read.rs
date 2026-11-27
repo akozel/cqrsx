@@ -1,10 +1,10 @@
 //! The settings read from their variables: the lock limits, the projection processors and the operations over the views,
 //! each with the bounds that name the variable they refuse.
 use super::{
-    COMMAND_LOCK_MAX_WAIT_MS, COMMAND_LOCK_MAX_WAITERS, DEFAULT_LAG_CAP, DEFAULT_STATUS_TIMEOUT, PROJECTION_KEY_BUFFER,
-    PROJECTION_LAG_CAP, PROJECTION_LEASE_MS, PROJECTION_MAX_BATCH, PROJECTION_PAGE, PROJECTION_POLL_MS, PROJECTION_REBUILD_KEYS,
-    PROJECTION_RETRY_BASE_MS, PROJECTION_RETRY_MAX_MS, PROJECTION_STATUS_TIMEOUT_MS, PROJECTION_WAKE_DELAY_MS,
-    PROJECTION_WRITE_CONCURRENCY, SettingsError, VariableReader,
+    COMMAND_LOCK_MAX_WAIT_MS, COMMAND_LOCK_MAX_WAITERS, DEFAULT_PROJECTION_LAG_CAP, DEFAULT_PROJECTION_STATUS_TIMEOUT,
+    PROJECTION_KEY_BUFFER, PROJECTION_LAG_CAP, PROJECTION_LEASE_MS, PROJECTION_MAX_BATCH, PROJECTION_PAGE, PROJECTION_POLL_MS,
+    PROJECTION_REBUILD_KEYS, PROJECTION_RETRY_BASE_MS, PROJECTION_RETRY_MAX_MS, PROJECTION_STATUS_TIMEOUT_MS,
+    PROJECTION_WAKE_DELAY_MS, PROJECTION_WRITE_CONCURRENCY, SettingsError, VariableReader,
 };
 use cqrsx::{
     command::locks::{DEFAULT_LOCK_MAX_WAIT, DEFAULT_LOCK_MAX_WAITERS, LockLimits, LockLimitsError},
@@ -92,8 +92,8 @@ pub(super) fn projection_config(read: &VariableReader) -> Result<ProcessorConfig
 
 /// The operations over the views: a lag is counted up to a cap, a status waits a while for the checkpoints.
 pub(super) fn view_operations(read: &VariableReader) -> Result<(NonZeroU64, Duration), SettingsError> {
-    let lag_cap = read.value(PROJECTION_LAG_CAP, DEFAULT_LAG_CAP.get())?;
-    let status_timeout = read.millis(PROJECTION_STATUS_TIMEOUT_MS, DEFAULT_STATUS_TIMEOUT)?;
+    let lag_cap = read.value(PROJECTION_LAG_CAP, DEFAULT_PROJECTION_LAG_CAP.get())?;
+    let status_timeout = read.millis(PROJECTION_STATUS_TIMEOUT_MS, DEFAULT_PROJECTION_STATUS_TIMEOUT)?;
     let lag_cap = NonZeroU64::new(lag_cap).ok_or_else(|| read.invalid(PROJECTION_LAG_CAP, "must be positive"))?;
     if status_timeout.is_zero() {
         return Err(read.invalid(PROJECTION_STATUS_TIMEOUT_MS, "must be positive"));
@@ -262,7 +262,10 @@ mod tests {
 
     #[test]
     fn the_read_side_defaults_to_the_library_cap_and_names_the_variable_it_rejects() {
-        assert_eq!(settings(&[]).unwrap(), (DEFAULT_LAG_CAP, DEFAULT_STATUS_TIMEOUT));
+        assert_eq!(
+            settings(&[]).unwrap(),
+            (DEFAULT_PROJECTION_LAG_CAP, DEFAULT_PROJECTION_STATUS_TIMEOUT)
+        );
         for (pairs, name) in [
             (vec![(LAG_CAP, "0")], LAG_CAP),
             (vec![(LAG_CAP, "-1")], LAG_CAP),

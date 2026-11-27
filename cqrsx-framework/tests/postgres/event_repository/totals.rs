@@ -1,6 +1,6 @@
 use super::*;
 use cqrsx::journal::feed::Position;
-use cqrsx_framework::postgres::event_repository::JournalTotals;
+use cqrsx_framework::views::JournalTotals;
 
 #[tokio::test]
 async fn totals_count_the_events_and_aggregates_of_one_type_only() {

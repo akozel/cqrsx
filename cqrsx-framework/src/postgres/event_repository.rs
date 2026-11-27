@@ -9,7 +9,7 @@ mod write;
 
 use self::sql_query::SqlTexts;
 #[cfg(feature = "operation-utils")]
-use crate::operation_utils::Totals;
+use crate::{operation_utils::Totals, views::JournalTotals};
 use crate::{
     postgres::{error::PostgresRepositoryError, storage_failure::storage_failure},
     views::Counts,
@@ -30,21 +30,8 @@ use std::{future::Future, sync::Arc};
 const DEFAULT_EVENT_TABLE: &str = "events";
 const DEFAULT_SNAPSHOT_TABLE: &str = "snapshots";
 
-/// Size of the saved history of one aggregate type: the events and the distinct aggregates that
-/// hold them. Counted in one round trip by [`PostgresEventRepository::totals`]; meant for operator
-/// dashboards. It reads the whole journal of the type: give it a pool without a statement timeout.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct JournalTotals {
-    pub events: u64,
-    pub aggregates: u64,
-}
-
-/// The default bound of [`PostgresEventRepository::count_after`]: a status page asks every second, and a reader
-/// far behind is shown as "at least this many".
-pub const DEFAULT_COUNT_AFTER_CAP: u64 = 100_000;
-
-/// The journal of every aggregate type in PostgreSQL: the tables `events` and `snapshots` of [`EVENT_STORE_SCHEMA`](super::EVENT_STORE_SCHEMA),
-/// read through one pool.
+/// The journal of every aggregate type in PostgreSQL: the tables `events` and `snapshots` of
+/// [`EVENT_STORE_SCHEMA`](super::EVENT_STORE_SCHEMA), read through one pool.
 ///
 /// A clone shares the pool and the SQL texts, which are built once when the repository is: a command
 /// executor builds its repository once and gives every command a clone.
@@ -136,12 +123,8 @@ impl Counts for PostgresEventRepository {
 
 #[cfg(feature = "operation-utils")]
 impl Totals for PostgresEventRepository {
-    async fn totals<A: Aggregate>(&self) -> Result<crate::views::JournalTotals, PersistenceError> {
-        let totals = PostgresEventRepository::totals::<A>(self).await?;
-        Ok(crate::views::JournalTotals {
-            events: totals.events,
-            aggregates: totals.aggregates,
-        })
+    fn totals<A: Aggregate>(&self) -> impl Future<Output = Result<JournalTotals, PersistenceError>> + Send {
+        PostgresEventRepository::totals::<A>(self)
     }
 }
 

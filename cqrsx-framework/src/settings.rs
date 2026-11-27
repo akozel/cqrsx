@@ -52,9 +52,9 @@ pub fn redacted(url: &str) -> String {
 /// A snapshot of an aggregate every ten events.
 pub const DEFAULT_SNAPSHOT_EVERY: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 /// Events counted at most for how far a view is behind its journal: the cap of `count_after` on PostgreSQL.
-pub const DEFAULT_LAG_CAP: NonZeroU64 = NonZeroU64::new(100_000).unwrap();
+pub const DEFAULT_PROJECTION_LAG_CAP: NonZeroU64 = NonZeroU64::new(100_000).unwrap();
 /// How long an operator's status waits for the checkpoints before it answers with what it saw last.
-pub const DEFAULT_STATUS_TIMEOUT: Duration = Duration::from_secs(1);
+pub const DEFAULT_PROJECTION_STATUS_TIMEOUT: Duration = Duration::from_secs(1);
 /// The name the framework gives its connections (PostgreSQL's `application_name`, MongoDB's `appName`) and its log lines.
 pub const DEFAULT_APPLICATION_NAME: &str = "cqrsx";
 /// Where [`Builder::serve`](crate::build::Builder::serve) listens.
@@ -206,8 +206,8 @@ impl Default for Settings {
             lock_limits: LockLimits::default(),
             processor: ProcessorConfig::default(),
             node_name: None,
-            lag_cap: DEFAULT_LAG_CAP,
-            status_timeout: DEFAULT_STATUS_TIMEOUT,
+            lag_cap: DEFAULT_PROJECTION_LAG_CAP,
+            status_timeout: DEFAULT_PROJECTION_STATUS_TIMEOUT,
             task_runtime: TaskRuntimeConfig::default(),
             stores: StoreSettings::default(),
             http_addr: DEFAULT_HTTP_ADDR,
@@ -641,7 +641,12 @@ mod tests {
                 settings.lag_cap(),
                 settings.status_timeout()
             ),
-            (3, Some("node-b"), DEFAULT_LAG_CAP, DEFAULT_STATUS_TIMEOUT)
+            (
+                3,
+                Some("node-b"),
+                DEFAULT_PROJECTION_LAG_CAP,
+                DEFAULT_PROJECTION_STATUS_TIMEOUT
+            )
         );
         #[cfg(feature = "event-store-postgres")]
         assert_eq!(settings.postgres(), &PostgresSettings::default());

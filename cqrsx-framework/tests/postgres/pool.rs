@@ -1,5 +1,5 @@
 use super::*;
-use cqrsx_framework::postgres::pool::DEFAULT_MAX_CONNECTIONS;
+use cqrsx_framework::postgres::DEFAULT_DATABASE_MAIN_POOL_SIZE;
 
 #[tokio::test]
 async fn connection_helper_preserves_ten_connection_limit_and_returns_authentication_error() {
@@ -10,7 +10,7 @@ async fn connection_helper_preserves_ten_connection_limit_and_returns_authentica
         .unwrap();
     assert_eq!(pool.options().get_max_connections(), 10);
     assert!(pool.options().get_test_before_acquire());
-    assert_eq!(DEFAULT_MAX_CONNECTIONS.get(), 10);
+    assert_eq!(DEFAULT_DATABASE_MAIN_POOL_SIZE.get(), 10);
     assert_eq!(sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&pool).await.unwrap(), 1);
     pool.close().await;
 

@@ -3,7 +3,7 @@
 
 use super::{
     HISTORY_POOL, MAIN_POOL, PROJECTION_POOL,
-    pool::{ConnectionPingPolicy, DEFAULT_IDLE_PING_AFTER, DEFAULT_MAX_CONNECTIONS, StatementTimeout, connect_pool_with},
+    pool::{ConnectionPingPolicy, DEFAULT_IDLE_PING_AFTER, StatementTimeout, connect_pool_with},
 };
 use crate::settings::{SettingsError, duration_text, redacted, variables::VariableReader};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
@@ -11,10 +11,12 @@ use std::{collections::BTreeMap, fmt, num::NonZeroU32, time::Duration};
 
 /// The database the framework connects to.
 pub const DEFAULT_DATABASE_URL: &str = "postgresql://cqrsx:cqrsx@localhost:5433/cqrsx";
+/// Connections of the main pool: SQLx's own default, the size of a pool `connect_pool` opens.
+pub const DEFAULT_DATABASE_MAIN_POOL_SIZE: NonZeroU32 = NonZeroU32::new(10).unwrap();
 /// Connections of the history pool: whole-history reads are rare.
-pub const DEFAULT_HISTORY_POOL_SIZE: NonZeroU32 = NonZeroU32::new(1).unwrap();
+pub const DEFAULT_DATABASE_HISTORY_POOL_SIZE: NonZeroU32 = NonZeroU32::new(1).unwrap();
 /// Connections of the projection pool: the processors' pages and rebuilds.
-pub const DEFAULT_PROJECTION_POOL_SIZE: NonZeroU32 = NonZeroU32::new(4).unwrap();
+pub const DEFAULT_DATABASE_PROJECTION_POOL_SIZE: NonZeroU32 = NonZeroU32::new(4).unwrap();
 /// How long the history pool keeps an idle connection: it keeps none at least, it is for rare reads.
 pub const HISTORY_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -63,10 +65,10 @@ impl Default for PostgresSettings {
     fn default() -> Self {
         Self {
             url: DEFAULT_DATABASE_URL.to_owned(),
-            main_pool_size: DEFAULT_MAX_CONNECTIONS,
+            main_pool_size: DEFAULT_DATABASE_MAIN_POOL_SIZE,
             statement_timeout: StatementTimeout::Default,
-            history_pool_size: DEFAULT_HISTORY_POOL_SIZE,
-            projection_pool_size: DEFAULT_PROJECTION_POOL_SIZE,
+            history_pool_size: DEFAULT_DATABASE_HISTORY_POOL_SIZE,
+            projection_pool_size: DEFAULT_DATABASE_PROJECTION_POOL_SIZE,
         }
     }
 }
@@ -143,9 +145,9 @@ impl PostgresSettings {
     }
 
     pub(crate) fn read(read: &VariableReader) -> Result<Self, SettingsError> {
-        let main_pool_size = read.value(DATABASE_MAIN_POOL_SIZE, DEFAULT_MAX_CONNECTIONS)?;
-        let history_pool_size = read.value(DATABASE_HISTORY_POOL_SIZE, DEFAULT_HISTORY_POOL_SIZE)?;
-        let projection_pool_size = read.value(DATABASE_PROJECTION_POOL_SIZE, DEFAULT_PROJECTION_POOL_SIZE)?;
+        let main_pool_size = read.value(DATABASE_MAIN_POOL_SIZE, DEFAULT_DATABASE_MAIN_POOL_SIZE)?;
+        let history_pool_size = read.value(DATABASE_HISTORY_POOL_SIZE, DEFAULT_DATABASE_HISTORY_POOL_SIZE)?;
+        let projection_pool_size = read.value(DATABASE_PROJECTION_POOL_SIZE, DEFAULT_DATABASE_PROJECTION_POOL_SIZE)?;
         let statement_timeout = checked_timeout(read, read.text(DATABASE_STATEMENT_TIMEOUT_MS))?;
         Ok(Self {
             url: read.text(DATABASE_URL).unwrap_or_else(|| DEFAULT_DATABASE_URL.to_owned()),
@@ -275,10 +277,10 @@ mod tests {
     fn the_settings_print_and_describe_their_url_without_the_password() {
         let settings = PostgresSettings::try_new(
             "postgresql://cqrsx:s3cret@localhost:5433/cqrsx",
-            DEFAULT_MAX_CONNECTIONS,
+            DEFAULT_DATABASE_MAIN_POOL_SIZE,
             StatementTimeout::Default,
-            DEFAULT_HISTORY_POOL_SIZE,
-            DEFAULT_PROJECTION_POOL_SIZE,
+            DEFAULT_DATABASE_HISTORY_POOL_SIZE,
+            DEFAULT_DATABASE_PROJECTION_POOL_SIZE,
         )
         .unwrap();
         let printed = format!("{settings:?}");
@@ -410,7 +412,7 @@ mod tests {
         );
         assert_eq!(
             PostgresSettings::default().projection_pool_size(),
-            DEFAULT_PROJECTION_POOL_SIZE
+            DEFAULT_DATABASE_PROJECTION_POOL_SIZE
         );
     }
 }
