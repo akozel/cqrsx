@@ -86,8 +86,8 @@ impl<'a> VariableReader<'a> {
     }
 
     pub(super) fn invalid_named(&self, variable: &str, message: &str) -> SettingsError {
-        SettingsError::Invalid {
-            variable: variable.to_owned(),
+        SettingsError::Variable {
+            name: variable.to_owned(),
             message: message.to_owned(),
         }
     }

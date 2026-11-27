@@ -35,8 +35,8 @@ impl fmt::Debug for Setup {
 /// A variable of a module that cannot be read, or a resource the module could not make.
 #[derive(Debug, Error)]
 pub enum SetupError {
-    #[error("{variable}: {message}")]
-    Invalid { variable: String, message: String },
+    #[error("{name}: {message}")]
+    Variable { name: String, message: String },
     #[error("{0}")]
     Failed(Box<dyn Error + Send + Sync>),
 }
@@ -96,8 +96,8 @@ impl Setup {
     /// A value of the variable `name` the module refuses, e.g. `must be positive`.
     #[must_use = "return it as `Err`"]
     pub fn invalid(&self, name: &str, message: impl Into<String>) -> SetupError {
-        SetupError::Invalid {
-            variable: self.variable(name),
+        SetupError::Variable {
+            name: self.variable(name),
             message: message.into(),
         }
     }
@@ -131,9 +131,9 @@ impl Setup {
     {
         let variable = self.variable(name);
         match (self.lookup)(&variable).map(|value| value.trim().to_owned()) {
-            Some(value) if !value.is_empty() => value.parse().map(Some).map_err(|error: T::Err| SetupError::Invalid {
+            Some(value) if !value.is_empty() => value.parse().map(Some).map_err(|error: T::Err| SetupError::Variable {
                 message: format!("cannot parse {value:?}: {error}"),
-                variable,
+                name: variable,
             }),
             _ => Ok(None),
         }
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(encore.variable("TICKET_LIMIT"), "ENCORE_TICKET_LIMIT");
         let refused = encore.invalid("TICKET_LIMIT", "must be positive");
         assert_eq!(refused.to_string(), "ENCORE_TICKET_LIMIT: must be positive");
-        assert!(matches!(refused, SetupError::Invalid { ref variable, .. } if variable == "ENCORE_TICKET_LIMIT"));
+        assert!(matches!(refused, SetupError::Variable { ref name, .. } if name == "ENCORE_TICKET_LIMIT"));
         assert_eq!(
             encore.described(),
             [

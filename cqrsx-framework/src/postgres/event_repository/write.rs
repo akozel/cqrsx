@@ -23,7 +23,7 @@ impl PostgresEventRepository {
             encode_bigint(snapshot.last_sequence)?;
             encode_bigint(snapshot.revision)?;
             if snapshot.revision == 0 {
-                return Err(PostgresRepositoryError::Unexpected("snapshot version must be positive".into()).into());
+                return Err(PostgresRepositoryError::Unexpected("snapshot revision must be positive".into()).into());
             }
         }
         match snapshot_update {

@@ -295,7 +295,7 @@ impl EventRepository for MemoryEventRepository {
         }
         if let Some(snapshot) = &snapshot_update {
             if snapshot.revision == 0 {
-                return Err(PersistenceError::Unexpected("snapshot version must be positive".into()));
+                return Err(PersistenceError::Unexpected("snapshot revision must be positive".into()));
             }
             let stored = journal
                 .snapshots

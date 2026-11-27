@@ -82,7 +82,7 @@ impl BuildError {
     pub fn cause(&self) -> FailureCause {
         match self {
             Self::Settings(_)
-            | Self::Setup(SetupError::Invalid { .. })
+            | Self::Setup(SetupError::Variable { .. })
             | Self::ViewsWithoutJournal(_)
             | Self::NoJournal
             | Self::ViewsWithoutStore => FailureCause::Configuration,
@@ -570,7 +570,7 @@ mod tests {
             refused.to_string(),
             r#"APP_LIMIT: cannot parse "x": invalid digit found in string"#
         );
-        assert!(matches!(refused, BuildError::Setup(SetupError::Invalid { .. })));
+        assert!(matches!(refused, BuildError::Setup(SetupError::Variable { .. })));
     }
 
     #[test]

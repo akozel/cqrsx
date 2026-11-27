@@ -250,8 +250,8 @@ mod tests {
     #[test]
     fn startup_errors_read_as_the_process_wrote_them_with_their_causes() {
         use FailureCause::{Configuration, Defect, Runtime};
-        let invalid = |variable: &str| SettingsError::Invalid {
-            variable: variable.to_owned(),
+        let invalid = |variable: &str| SettingsError::Variable {
+            name: variable.to_owned(),
             message: "must be positive".to_owned(),
         };
         let bind = |kind, text: &str| ServeError::Bind {
@@ -260,8 +260,8 @@ mod tests {
         };
         let errors = [
             ServeError::Build(BuildError::Settings(invalid("ENCORE_SNAPSHOT_EVERY"))),
-            ServeError::Build(BuildError::Setup(SetupError::Invalid {
-                variable: "ENCORE_TICKET_LIMIT".into(),
+            ServeError::Build(BuildError::Setup(SetupError::Variable {
+                name: "ENCORE_TICKET_LIMIT".into(),
                 message: "must be positive".into(),
             })),
             ServeError::Build(BuildError::Setup(SetupError::failed(io::Error::other("no client")))),

@@ -180,7 +180,7 @@ fn every_task_type_has_its_policy_from_the_configuration() {
     let refused = policies(&[("ENCORE_TASK_MAX_ATTEMPTS", "0")]).unwrap_err();
     assert!(matches!(
         refused,
-        BuildError::Setup(SetupError::Invalid { ref variable, .. }) if variable == "ENCORE_TASK_MAX_ATTEMPTS"
+        BuildError::Setup(SetupError::Variable { ref name, .. }) if name == "ENCORE_TASK_MAX_ATTEMPTS"
     ));
 }
 

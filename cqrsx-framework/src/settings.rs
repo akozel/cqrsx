@@ -161,8 +161,8 @@ impl Default for Defaults {
 /// or a task runtime the library refuses.
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum SettingsError {
-    #[error("{variable}: {message}")]
-    Invalid { variable: String, message: String },
+    #[error("{name}: {message}")]
+    Variable { name: String, message: String },
     #[error("task runtime configuration: {0}")]
     TaskRuntime(#[from] TaskRuntimeConfigError),
 }

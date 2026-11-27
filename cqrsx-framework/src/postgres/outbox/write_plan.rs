@@ -41,7 +41,7 @@ impl SnapshotWrite {
                 let revision = checked_bigint(revision)?;
                 let last_sequence = checked_bigint(last_sequence)?;
                 if revision == 0 {
-                    return Err(invalid_write(WriteValidationError::InvalidSnapshotRevision));
+                    return Err(invalid_write(WriteValidationError::ZeroSnapshotRevision));
                 }
                 Ok(if revision == 1 {
                     Self::Insert {
@@ -102,8 +102,8 @@ enum WriteValidationError {
     TasksWithoutEvent,
     #[error("persisted integer does not fit PostgreSQL bigint")]
     BigintOverflow,
-    #[error("snapshot version must be positive")]
-    InvalidSnapshotRevision,
+    #[error("snapshot revision must be positive")]
+    ZeroSnapshotRevision,
     #[error("write batch exceeds PostgreSQL's bind parameter limit")]
     BindLimitExceeded,
 }
@@ -202,7 +202,7 @@ mod tests {
                     revision: 0,
                 }),
                 &[][..],
-                "snapshot version must be positive",
+                "snapshot revision must be positive",
             ),
             (
                 vec![event(1), event(2)],
