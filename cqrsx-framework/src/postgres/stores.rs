@@ -126,22 +126,22 @@ impl PostgresStores {
             OpenedProjectionStore::None => Err(BuildError::ViewsWithoutStore),
             #[cfg(feature = "test-utils")]
             OpenedProjectionStore::Memory(views) => {
-                let (feed, history, counter) = self.pools.view_readers();
-                views.install_view::<V, A, _, _, _>(feed, history, counter, parts)
+                let (feed, history_journal, lag_journal) = self.pools.view_readers();
+                views.install_view::<V, A, _, _, _>(feed, history_journal, lag_journal, parts)
             }
             #[cfg(feature = "projections-postgres")]
             OpenedProjectionStore::Postgres => {
-                let (feed, history, counter) = self.pools.view_readers();
+                let (feed, history_journal, lag_journal) = self.pools.view_readers();
                 let main = self.pools.main.clone();
                 let documents = Arc::new(PostgresViewRepository::<V, A>::new(main.clone()));
                 let checkpoints = Arc::new(PostgresCheckpointStore::new(main));
-                parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history, counter);
+                parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history_journal, lag_journal);
                 Ok(())
             }
             #[cfg(feature = "projections-mongodb")]
             OpenedProjectionStore::MongoDb(database) => {
-                let (feed, history, counter) = self.pools.view_readers();
-                crate::mongodb::install_view::<V, A, _, _, _>(database, feed, history, counter, parts);
+                let (feed, history_journal, lag_journal) = self.pools.view_readers();
+                crate::mongodb::install_view::<V, A, _, _, _>(database, feed, history_journal, lag_journal, parts);
                 Ok(())
             }
         }

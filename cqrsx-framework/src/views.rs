@@ -3,7 +3,7 @@
 //! `operation-utils`.
 use crate::Cqrsx;
 #[cfg(feature = "operation-utils")]
-use crate::operation_utils::{Maintenance, Totals};
+use crate::operation_utils::{JournalSize, ViewMaintenance};
 use cqrsx::{
     domain::aggregate::Aggregate,
     journal::{PersistenceError, feed::Position, repository::EventRepository},
@@ -24,8 +24,8 @@ use std::{
 };
 use thiserror::Error;
 
-pub(crate) type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, PersistenceError>> + Send + 'a>>;
-pub(crate) type CheckpointAnswer<'a, T> = Pin<Box<dyn Future<Output = Result<T, CheckpointError>> + Send + 'a>>;
+pub(crate) type PersistenceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PersistenceError>> + Send + 'a>>;
+pub(crate) type CheckpointFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CheckpointError>> + Send + 'a>>;
 
 /// The size of a journal: the events of an aggregate type and the aggregates that hold them. `Views::totals` (feature
 /// `operation-utils`) sums it over the views' aggregate types; over PostgreSQL the event repository counts it in one
@@ -41,72 +41,60 @@ pub struct JournalTotals {
     not(any(feature = "test-utils", feature = "projections-postgres", feature = "projections-mongodb")),
     expect(dead_code, reason = "only a view store counts a journal for a view")
 )]
-pub(crate) trait Counts: Send + Sync {
+pub(crate) trait JournalLag: Send + Sync {
     fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> impl Future<Output = Result<u64, PersistenceError>> + Send;
 }
 
 /// The journal of whole histories a view is verified against and its size counted on: with the feature
-/// `operation-utils` it also counts its size ([`Totals`]).
+/// `operation-utils` it also counts its size ([`JournalSize`]).
 #[cfg(feature = "operation-utils")]
-pub(crate) trait History: EventRepository + Totals {}
+pub(crate) trait HistoryJournal: EventRepository + JournalSize {}
 #[cfg(feature = "operation-utils")]
-impl<H: EventRepository + Totals> History for H {}
+impl<H: EventRepository + JournalSize> HistoryJournal for H {}
 /// The journal of whole histories a view is verified against: only the maintenance of a view reads it.
 #[cfg(not(feature = "operation-utils"))]
-pub(crate) trait History: EventRepository {}
+pub(crate) trait HistoryJournal: EventRepository {}
 #[cfg(not(feature = "operation-utils"))]
-impl<H: EventRepository> History for H {}
-
-/// What the operations over the views ask of the checkpoints, the store erased.
-pub(crate) trait CheckpointOperations: Send + Sync {
-    fn status<'a>(&'a self, projection: Option<&'a str>) -> CheckpointAnswer<'a, Vec<CheckpointStatus>>;
-}
-
-impl<C: CheckpointStore + 'static> CheckpointOperations for C {
-    fn status<'a>(&'a self, projection: Option<&'a str>) -> CheckpointAnswer<'a, Vec<CheckpointStatus>> {
-        Box::pin(CheckpointStore::status(self, projection))
-    }
-}
+impl<H: EventRepository> HistoryJournal for H {}
 
 /// The queries of a view, its aggregate type erased.
-pub(crate) trait Queries<V>: Send + Sync {
-    fn get<'a>(&'a self, id: &'a str) -> Answer<'a, Option<StoredView<V>>>;
-    fn list(&self) -> Answer<'_, Vec<StoredView<V>>>;
-    fn range<'a>(&'a self, lower: &'a str, upper: &'a str) -> Answer<'a, Vec<StoredView<V>>>;
+pub(crate) trait ViewQueries<V>: Send + Sync {
+    fn get<'a>(&'a self, id: &'a str) -> PersistenceFuture<'a, Option<StoredView<V>>>;
+    fn list(&self) -> PersistenceFuture<'_, Vec<StoredView<V>>>;
+    fn range<'a>(&'a self, lower: &'a str, upper: &'a str) -> PersistenceFuture<'a, Vec<StoredView<V>>>;
 }
 
-/// What the operations need of a view, its types erased. Its name and aggregate type are constants: finding a view by
-/// either allocates nothing; the key of its checkpoint is built only for a request.
-pub(crate) trait Operations: Send + Sync {
-    fn name(&self) -> &'static str;
+/// What the operations need of a view, its types erased. Its aggregate type is a constant: finding a view by it allocates
+/// nothing; the key of its checkpoint is built only for a request.
+pub(crate) trait ViewOperations: Send + Sync {
     #[cfg(feature = "operation-utils")]
     fn aggregate_type(&self) -> &'static str;
     fn key(&self) -> CheckpointKey;
-    /// The checkpoints of the view's processor, the store erased: what the operations read and request.
-    fn checkpoints(&self) -> &dyn CheckpointOperations;
-    fn count_after(&self, after: Position, cap: u64) -> Answer<'_, u64>;
+    /// The checkpoint rows of the view, its name the projection: one, or none before its processor registers it.
+    fn status(&self) -> CheckpointFuture<'_, Vec<CheckpointStatus>>;
+    fn count_after(&self, after: Position, cap: u64) -> PersistenceFuture<'_, u64>;
 }
 
-/// The types a [`Registered`] only names.
+/// The types a [`RegisteredView`] only names.
 type Types<V, A, H> = PhantomData<fn() -> (V, A, H)>;
 
 /// A view, one object for every use of it: its documents, the checkpoints of its processor, the journal its lag is
-/// counted on (`counter`) and, with the feature `operation-utils`, the journal of whole histories its documents are
-/// verified against and its size counted on (`history`). It answers the queries, the operations and the maintenance.
+/// counted on (`lag_journal`) and, with the feature `operation-utils`, the journal of whole histories its documents are
+/// verified against and its size counted on (`history_journal`). It answers the queries, the operations and the maintenance.
 #[cfg_attr(
     not(any(feature = "test-utils", feature = "projections-postgres", feature = "projections-mongodb")),
     expect(dead_code, reason = "only a view store registers a view")
 )]
-pub(crate) struct Registered<V, A, D, C, H, K> {
+pub(crate) struct RegisteredView<V, A, D, C, H, K> {
     pub(crate) documents: Arc<D>,
     pub(crate) checkpoints: Arc<C>,
     #[cfg(feature = "operation-utils")]
-    pub(crate) history: H,
-    counter: K,
+    pub(crate) history_journal: H,
+    lag_journal: K,
     types: Types<V, A, H>,
 }
 
-impl<V, A, D, C, H, K> Queries<V> for Registered<V, A, D, C, H, K>
+impl<V, A, D, C, H, K> ViewQueries<V> for RegisteredView<V, A, D, C, H, K>
 where
     V: View<A> + 'static,
     A: Aggregate + 'static,
@@ -115,32 +103,28 @@ where
     H: Send + Sync,
     K: Send + Sync,
 {
-    fn get<'a>(&'a self, id: &'a str) -> Answer<'a, Option<StoredView<V>>> {
+    fn get<'a>(&'a self, id: &'a str) -> PersistenceFuture<'a, Option<StoredView<V>>> {
         Box::pin(async move { self.documents.load_stored(id).await })
     }
 
-    fn list(&self) -> Answer<'_, Vec<StoredView<V>>> {
+    fn list(&self) -> PersistenceFuture<'_, Vec<StoredView<V>>> {
         Box::pin(self.documents.list())
     }
 
-    fn range<'a>(&'a self, lower: &'a str, upper: &'a str) -> Answer<'a, Vec<StoredView<V>>> {
+    fn range<'a>(&'a self, lower: &'a str, upper: &'a str) -> PersistenceFuture<'a, Vec<StoredView<V>>> {
         Box::pin(self.documents.range(lower, upper))
     }
 }
 
-impl<V, A, D, C, H, K> Operations for Registered<V, A, D, C, H, K>
+impl<V, A, D, C, H, K> ViewOperations for RegisteredView<V, A, D, C, H, K>
 where
     V: View<A> + PartialEq + 'static,
     A: Aggregate + 'static,
     D: ViewRepository<V, A> + 'static,
     C: CheckpointStore + 'static,
     H: Send + Sync + 'static,
-    K: Counts + 'static,
+    K: JournalLag + 'static,
 {
-    fn name(&self) -> &'static str {
-        V::NAME
-    }
-
     #[cfg(feature = "operation-utils")]
     fn aggregate_type(&self) -> &'static str {
         A::TYPE
@@ -150,30 +134,30 @@ where
         CheckpointKey::of::<V, A>()
     }
 
-    fn checkpoints(&self) -> &dyn CheckpointOperations {
-        &*self.checkpoints
+    fn status(&self) -> CheckpointFuture<'_, Vec<CheckpointStatus>> {
+        Box::pin(CheckpointStore::status(&*self.checkpoints, Some(V::NAME)))
     }
 
-    fn count_after(&self, after: Position, cap: u64) -> Answer<'_, u64> {
-        Box::pin(self.counter.count_after::<A>(after, cap))
+    fn count_after(&self, after: Position, cap: u64) -> PersistenceFuture<'_, u64> {
+        Box::pin(self.lag_journal.count_after::<A>(after, cap))
     }
 }
 
 /// The views of a framework, each one object, found by the view's name or type; the order is the order the modules
 /// registered them in. The indexes of the lists agree.
 #[derive(Default)]
-pub(crate) struct Registry {
-    views: Vec<Arc<dyn Operations>>,
+pub(crate) struct ViewRegistry {
+    views: Vec<Arc<dyn ViewOperations>>,
     by_name: HashMap<&'static str, usize>,
     by_type: HashMap<TypeId, usize>,
-    /// The queries of each view, each an `Arc<dyn Queries<V>>`.
+    /// The queries of each view, each an `Arc<dyn ViewQueries<V>>`.
     queries: Vec<Box<dyn Any + Send + Sync>>,
     /// The maintenance of each view.
     #[cfg(feature = "operation-utils")]
-    maintenance: Vec<Arc<dyn Maintenance>>,
+    maintenance: Vec<Arc<dyn ViewMaintenance>>,
 }
 
-impl Registry {
+impl ViewRegistry {
     #[cfg_attr(
         not(any(feature = "test-utils", feature = "projections-postgres", feature = "projections-mongodb")),
         expect(dead_code, reason = "only a view store registers a view")
@@ -186,27 +170,32 @@ impl Registry {
             reason = "only the maintenance of a view reads its history"
         )
     )]
-    pub(crate) fn register<V, A, D, C, H, K>(&mut self, documents: Arc<D>, checkpoints: Arc<C>, history: H, counter: K)
-    where
+    pub(crate) fn register<V, A, D, C, H, K>(
+        &mut self,
+        documents: Arc<D>,
+        checkpoints: Arc<C>,
+        history_journal: H,
+        lag_journal: K,
+    ) where
         V: View<A> + PartialEq + 'static,
         A: Aggregate + 'static,
         D: ViewRepository<V, A> + 'static,
         C: CheckpointStore + 'static,
-        H: History + 'static,
-        K: Counts + 'static,
+        H: HistoryJournal + 'static,
+        K: JournalLag + 'static,
     {
-        let view = Arc::new(Registered::<V, A, D, C, H, K> {
+        let view = Arc::new(RegisteredView::<V, A, D, C, H, K> {
             documents,
             checkpoints,
             #[cfg(feature = "operation-utils")]
-            history,
-            counter,
+            history_journal,
+            lag_journal,
             types: PhantomData,
         });
         let index = self.views.len();
         self.by_name.entry(V::NAME).or_insert(index);
         self.by_type.entry(TypeId::of::<V>()).or_insert(index);
-        let queries: Arc<dyn Queries<V>> = view.clone();
+        let queries: Arc<dyn ViewQueries<V>> = view.clone();
         self.queries.push(Box::new(queries));
         #[cfg(feature = "operation-utils")]
         self.maintenance.push(view.clone());
@@ -214,31 +203,31 @@ impl Registry {
     }
 
     /// The queries of the view `V`, if it is registered.
-    fn queries_of<V: 'static>(&self) -> Option<&dyn Queries<V>> {
+    fn queries_of<V: 'static>(&self) -> Option<&dyn ViewQueries<V>> {
         let queries = self.queries.get(*self.by_type.get(&TypeId::of::<V>())?)?;
-        queries.downcast_ref::<Arc<dyn Queries<V>>>().map(|queries| &**queries)
+        queries.downcast_ref::<Arc<dyn ViewQueries<V>>>().map(|queries| &**queries)
     }
 
     /// The views in the order the modules registered them.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &dyn Operations> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &dyn ViewOperations> {
         self.views.iter().map(|view| &**view)
     }
 
-    pub(crate) fn named(&self, name: &str) -> Result<&dyn Operations, ViewsError> {
+    pub(crate) fn named(&self, name: &str) -> Result<&dyn ViewOperations, ViewsError> {
         let view = self.by_name.get(name).and_then(|index| self.views.get(*index));
         view.map(|view| &**view).ok_or_else(|| ViewsError::Unknown(name.to_owned()))
     }
 
     /// The maintenance of the view `name`.
     #[cfg(feature = "operation-utils")]
-    pub(crate) fn maintained(&self, name: &str) -> Result<&dyn Maintenance, ViewsError> {
+    pub(crate) fn maintained(&self, name: &str) -> Result<&dyn ViewMaintenance, ViewsError> {
         let view = self.by_name.get(name).and_then(|index| self.maintenance.get(*index));
         view.map(|view| &**view).ok_or_else(|| ViewsError::Unknown(name.to_owned()))
     }
 
     /// The maintenance of the view `V`.
     #[cfg(feature = "operation-utils")]
-    pub(crate) fn maintained_of<V: 'static>(&self) -> Result<&dyn Maintenance, ViewsError> {
+    pub(crate) fn maintained_of<V: 'static>(&self) -> Result<&dyn ViewMaintenance, ViewsError> {
         let view = self
             .by_type
             .get(&TypeId::of::<V>())
@@ -249,7 +238,7 @@ impl Registry {
 
     /// The maintenance of every view, in the order the modules registered them.
     #[cfg(feature = "operation-utils")]
-    pub(crate) fn maintenance(&self) -> impl Iterator<Item = &dyn Maintenance> {
+    pub(crate) fn maintenance(&self) -> impl Iterator<Item = &dyn ViewMaintenance> {
         self.maintenance.iter().map(|view| &**view)
     }
 }
@@ -258,7 +247,7 @@ impl Registry {
 /// bytes of the ids; with the feature `operation-utils` also the rebuild of one document. A view the framework does not
 /// have answers with an error.
 pub struct ViewQuery<'a, V> {
-    pub(crate) registry: &'a Registry,
+    pub(crate) registry: &'a ViewRegistry,
     types: PhantomData<fn() -> V>,
 }
 
@@ -286,7 +275,7 @@ impl<V: 'static> ViewQuery<'_, V> {
         Ok(self.queries()?.range(lower, upper).await?)
     }
 
-    fn queries(&self) -> Result<&dyn Queries<V>, ViewsError> {
+    fn queries(&self) -> Result<&dyn ViewQueries<V>, ViewsError> {
         self.registry
             .queries_of::<V>()
             .ok_or_else(|| ViewsError::Unknown(type_name::<V>().to_owned()))
@@ -347,7 +336,7 @@ impl Views<'_> {
     pub async fn status(&self) -> Result<Vec<CheckpointStatus>, CheckpointError> {
         let mut rows = Vec::new();
         for view in self.cqrsx.views.iter() {
-            rows.extend(view.checkpoints().status(Some(view.name())).await?);
+            rows.extend(view.status().await?);
         }
         Ok(rows)
     }
@@ -356,7 +345,7 @@ impl Views<'_> {
     /// settings.
     pub async fn lag(&self, name: &str) -> Result<u64, ViewsError> {
         let view = self.cqrsx.views.named(name)?;
-        let rows = view.checkpoints().status(Some(name)).await?;
+        let rows = view.status().await?;
         let after = rows.first().map_or(Position::START, |row| row.position);
         Ok(view.count_after(after, self.cqrsx.settings.lag_cap().get()).await?)
     }

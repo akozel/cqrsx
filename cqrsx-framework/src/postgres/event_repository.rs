@@ -9,10 +9,10 @@ mod write;
 
 use self::sql_query::SqlTexts;
 #[cfg(feature = "operation-utils")]
-use crate::{operation_utils::Totals, views::JournalTotals};
+use crate::{operation_utils::JournalSize, views::JournalTotals};
 use crate::{
     postgres::{error::PostgresRepositoryError, storage_failure::storage_failure},
-    views::Counts,
+    views::JournalLag,
 };
 use cqrsx::{
     domain::aggregate::Aggregate,
@@ -115,14 +115,14 @@ impl PostgresEventRepository {
     }
 }
 
-impl Counts for PostgresEventRepository {
+impl JournalLag for PostgresEventRepository {
     fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> impl Future<Output = Result<u64, PersistenceError>> + Send {
         PostgresEventRepository::count_after::<A>(self, after, cap)
     }
 }
 
 #[cfg(feature = "operation-utils")]
-impl Totals for PostgresEventRepository {
+impl JournalSize for PostgresEventRepository {
     fn totals<A: Aggregate>(&self) -> impl Future<Output = Result<JournalTotals, PersistenceError>> + Send {
         PostgresEventRepository::totals::<A>(self)
     }

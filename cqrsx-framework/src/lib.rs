@@ -28,7 +28,7 @@ mod test_support;
 pub mod test_utils;
 pub mod views;
 
-use crate::{module::ProjectionObserverFactory, settings::Settings, views::Registry};
+use crate::{module::ProjectionObserverFactory, settings::Settings, views::ViewRegistry};
 use cqrsx::{
     command::observer::AnyCommandObserver,
     journal::wakeup::CommitWakeup,
@@ -64,7 +64,7 @@ pub struct Cqrsx {
     executors: Executors,
     wakeups: HashMap<TypeId, CommitWakeup>,
     dispatcher: Option<Arc<TaskDispatcher<BoxedTaskAdapter>>>,
-    views: Registry,
+    views: ViewRegistry,
     /// The settings and what the modules read and described when they were set up, by key: one value per key, checked
     /// when the framework was built.
     described: BTreeMap<String, String>,

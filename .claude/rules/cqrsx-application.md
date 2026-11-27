@@ -52,7 +52,7 @@ code style is `.claude/rules/rust-style.md`.
     | Kind | What it does | Framework entry |
     |---|---|---|
     | `commands` | changes the state | `cqrsx.source(..).execute::<A>(..)`, `execute_with_id` |
-    | `queries` | reads a projection | `cqrsx.view::<V>()` with `get`, `list`, `range` |
+    | `queries` | reads a view | `cqrsx.view::<V>()` with `get`, `list`, `range` |
     | `history` | replays the journal | `cqrsx.history::<A>(..)` (`operation-utils`) |
     | `maintenance` | serves the read side | `cqrsx.views()`, `cqrsx.view::<V>().rebuild(..)` |
 

@@ -5,10 +5,10 @@ use crate::{
         BuildError,
         install::{ExecutorParts, ViewParts},
     },
-    views::{Counts, History},
+    views::{HistoryJournal, JournalLag},
 };
 #[cfg(feature = "operation-utils")]
-use crate::{operation_utils::Totals, views::JournalTotals};
+use crate::{operation_utils::JournalSize, views::JournalTotals};
 use cqrsx::{
     command::executor::StoreCommandExecutor,
     domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
@@ -121,23 +121,23 @@ impl MemoryProjectionStore {
     }
 
     /// Installs the processor of `V` over `feed` and the checkpoints here, and the repository of its documents, which the
-    /// queries read; `history` and `counter` are the journal's readers of the view. `parts` registers them.
+    /// queries read; `history_journal` and `lag_journal` are the journal's readers of the view. `parts` registers them.
     pub(crate) fn install_view<V, A, R, H, K>(
         &mut self,
         feed: Arc<R>,
-        history: H,
-        counter: K,
+        history_journal: H,
+        lag_journal: K,
         parts: ViewParts<'_>,
     ) -> Result<(), BuildError>
     where
         V: View<A> + PartialEq + 'static,
         A: Aggregate + 'static,
         R: EventRepository + 'static,
-        H: History + 'static,
-        K: Counts + 'static,
+        H: HistoryJournal + 'static,
+        K: JournalLag + 'static,
     {
         let documents = self.documents::<V, A>()?;
-        parts.register::<V, A, _, _, _, _, _>(feed, self.checkpoints.clone(), documents, history, counter);
+        parts.register::<V, A, _, _, _, _, _>(feed, self.checkpoints.clone(), documents, history_journal, lag_journal);
         Ok(())
     }
 
@@ -172,14 +172,14 @@ impl MemoryProjectionStore {
     }
 }
 
-impl Counts for MemoryEventRepository {
+impl JournalLag for MemoryEventRepository {
     fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> impl Future<Output = Result<u64, PersistenceError>> + Send {
         MemoryEventRepository::count_after::<A>(self, after, cap)
     }
 }
 
 #[cfg(feature = "operation-utils")]
-impl Totals for MemoryEventRepository {
+impl JournalSize for MemoryEventRepository {
     async fn totals<A: Aggregate>(&self) -> Result<JournalTotals, PersistenceError> {
         let events = MemoryEventRepository::count_after::<A>(self, Position::START, u64::MAX).await?;
         let (mut aggregates, mut after) = (0, String::new());

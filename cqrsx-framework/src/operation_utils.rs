@@ -3,7 +3,7 @@
 //! framework in [`doc/components.md`](../../doc/components.md#naming-and-integration-rules).
 use crate::{
     Cqrsx,
-    views::{Answer, CheckpointAnswer, JournalTotals, Registered, ViewQuery, Views, ViewsError},
+    views::{CheckpointFuture, JournalTotals, PersistenceFuture, RegisteredView, ViewQuery, Views, ViewsError},
 };
 use cqrsx::{
     domain::{aggregate::Aggregate, event::EventEnvelope},
@@ -18,54 +18,54 @@ use cqrsx::{
 };
 use std::{fmt::Display, future::Future, time::Duration};
 
-/// What a journal counts of one aggregate type beyond [`Counts`](crate::views::Counts): its size.
-pub(crate) trait Totals: Send + Sync {
+/// What a journal counts of one aggregate type beyond [`JournalLag`](crate::views::JournalLag): its size.
+pub(crate) trait JournalSize: Send + Sync {
     fn totals<A: Aggregate>(&self) -> impl Future<Output = Result<JournalTotals, PersistenceError>> + Send;
 }
 
 /// The maintenance of one view, its types erased: the operations that change its read side or read its journal
 /// without a bound.
-pub(crate) trait Maintenance: Send + Sync {
+pub(crate) trait ViewMaintenance: Send + Sync {
     fn aggregate_type(&self) -> &'static str;
-    fn request_rebuild<'a>(&'a self, pace: Duration) -> CheckpointAnswer<'a, RebuildReply>;
-    fn request_rebuild_key<'a>(&'a self, id: &'a str) -> CheckpointAnswer<'a, ()>;
-    fn verify(&self) -> Answer<'_, Verification>;
-    fn totals(&self) -> Answer<'_, JournalTotals>;
+    fn request_rebuild<'a>(&'a self, pace: Duration) -> CheckpointFuture<'a, RebuildReply>;
+    fn request_rebuild_key<'a>(&'a self, id: &'a str) -> CheckpointFuture<'a, ()>;
+    fn verify(&self) -> PersistenceFuture<'_, Verification>;
+    fn totals(&self) -> PersistenceFuture<'_, JournalTotals>;
 }
 
-impl<V, A, D, C, H, K> Maintenance for Registered<V, A, D, C, H, K>
+impl<V, A, D, C, H, K> ViewMaintenance for RegisteredView<V, A, D, C, H, K>
 where
     V: View<A> + PartialEq + 'static,
     A: Aggregate + 'static,
     D: ViewRepository<V, A> + 'static,
     C: CheckpointStore + 'static,
-    H: EventRepository + Totals + 'static,
+    H: EventRepository + JournalSize + 'static,
     K: Send + Sync,
 {
     fn aggregate_type(&self) -> &'static str {
         A::TYPE
     }
 
-    fn request_rebuild<'a>(&'a self, pace: Duration) -> CheckpointAnswer<'a, RebuildReply> {
+    fn request_rebuild<'a>(&'a self, pace: Duration) -> CheckpointFuture<'a, RebuildReply> {
         Box::pin(async move {
             let key = CheckpointKey::of::<V, A>();
             CheckpointStore::request_rebuild(&*self.checkpoints, &key, pace).await
         })
     }
 
-    fn request_rebuild_key<'a>(&'a self, id: &'a str) -> CheckpointAnswer<'a, ()> {
+    fn request_rebuild_key<'a>(&'a self, id: &'a str) -> CheckpointFuture<'a, ()> {
         Box::pin(async move {
             let key = CheckpointKey::of::<V, A>();
             CheckpointStore::request_rebuild_key(&*self.checkpoints, &key, id).await
         })
     }
 
-    fn verify(&self) -> Answer<'_, Verification> {
-        Box::pin(verify::<V, A>(&self.history, &*self.documents))
+    fn verify(&self) -> PersistenceFuture<'_, Verification> {
+        Box::pin(verify::<V, A>(&self.history_journal, &*self.documents))
     }
 
-    fn totals(&self) -> Answer<'_, JournalTotals> {
-        Box::pin(self.history.totals::<A>())
+    fn totals(&self) -> PersistenceFuture<'_, JournalTotals> {
+        Box::pin(self.history_journal.totals::<A>())
     }
 }
 

@@ -22,7 +22,7 @@ use crate::{
     build::install::ViewParts,
     process::FailureCause,
     settings::{Settings, SettingsError, duration_text, redacted, variables::VariableReader},
-    views::{Counts, History},
+    views::{HistoryJournal, JournalLag},
 };
 use ::mongodb::{
     Client, Database,
@@ -238,19 +238,24 @@ pub(crate) async fn database(client: Option<Client>, settings: &Settings) -> Res
 }
 
 /// Installs the processor of `V` over the feed of the journal and the checkpoints in `database`, and the repository of its
-/// documents, which the queries read; `history` and `counter` are the journal's readers of the view. `parts` registers
-/// them.
-pub(crate) fn install_view<V, A, R, H, K>(database: &Database, feed: Arc<R>, history: H, counter: K, parts: ViewParts<'_>)
-where
+/// documents, which the queries read; `history_journal` and `lag_journal` are the journal's readers of the view. `parts`
+/// registers them.
+pub(crate) fn install_view<V, A, R, H, K>(
+    database: &Database,
+    feed: Arc<R>,
+    history_journal: H,
+    lag_journal: K,
+    parts: ViewParts<'_>,
+) where
     V: View<A> + PartialEq + 'static,
     A: Aggregate + 'static,
     R: EventRepository + 'static,
-    H: History + 'static,
-    K: Counts + 'static,
+    H: HistoryJournal + 'static,
+    K: JournalLag + 'static,
 {
     let documents = Arc::new(MongoDbViewRepository::<V, A>::new(database));
     let checkpoints = Arc::new(MongoDbCheckpointStore::new(database));
-    parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history, counter);
+    parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history_journal, lag_journal);
 }
 
 /// MongoDB's codes of a refusal no new start mends: unauthorized (13), authentication failed (18).

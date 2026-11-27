@@ -5,7 +5,7 @@ use crate::{
     module::{ObservedProcessor, ProjectionObserverFactory},
     settings::Settings,
     stores::JournalExecutor,
-    views::{Counts, History, Registry},
+    views::{HistoryJournal, JournalLag, ViewRegistry},
 };
 use cqrsx::{
     command::{
@@ -148,7 +148,7 @@ pub(crate) struct ViewParts<'a> {
     pub(crate) projection_observer: &'a Option<ProjectionObserverFactory>,
     pub(crate) wakeups: &'a mut HashMap<TypeId, CommitWakeup>,
     pub(crate) processors: &'a mut Mutex<ProjectionRuntime>,
-    pub(crate) views: &'a mut Registry,
+    pub(crate) views: &'a mut ViewRegistry,
 }
 
 #[cfg_attr(
@@ -157,29 +157,29 @@ pub(crate) struct ViewParts<'a> {
 )]
 impl ViewParts<'_> {
     /// The processor of `V` over `feed` and `checkpoints` into `documents`, and the view's queries and operations: its
-    /// checkpoint rows are read and requested through `checkpoints`, its documents verified against `history`, its lag
-    /// counted on `counter`.
+    /// checkpoint rows are read and requested through `checkpoints`, its documents verified against `history_journal`, its lag
+    /// counted on `lag_journal`.
     pub(crate) fn register<V, A, R, C, D, H, K>(
         mut self,
         feed: Arc<R>,
         checkpoints: Arc<C>,
         documents: Arc<D>,
-        history: H,
-        counter: K,
+        history_journal: H,
+        lag_journal: K,
     ) where
         V: View<A> + PartialEq + 'static,
         A: Aggregate + 'static,
         R: EventRepository + 'static,
         C: CheckpointStore + 'static,
         D: ViewRepository<V, A> + 'static,
-        H: History + 'static,
-        K: Counts + 'static,
+        H: HistoryJournal + 'static,
+        K: JournalLag + 'static,
     {
         let processor = self.processor::<V, A, _, _, _>(feed, checkpoints.clone(), documents.clone());
         let processors = get_mut(self.processors, "framework processors");
         *processors = std::mem::take(processors).with_processor(processor);
         self.views
-            .register::<V, A, _, _, _, _>(documents, checkpoints, history, counter);
+            .register::<V, A, _, _, _, _>(documents, checkpoints, history_journal, lag_journal);
     }
 
     /// The processor of `V` as every store builds it: the settings' configuration, this node as the owner, the wake-up of
