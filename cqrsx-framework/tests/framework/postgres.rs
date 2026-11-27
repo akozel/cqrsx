@@ -12,8 +12,9 @@ use cqrsx_framework::{
     build::BuildError,
     memory::InMemory,
     module::Module,
+    mongodb::MongoDbOpenError,
     postgres::{
-        DEFAULT_HISTORY_POOL_SIZE, DEFAULT_PROJECTION_POOL_SIZE, Postgres, PostgresSettings,
+        DEFAULT_HISTORY_POOL_SIZE, DEFAULT_PROJECTION_POOL_SIZE, Postgres, PostgresOpenError, PostgresSettings,
         pool::{DEFAULT_MAX_CONNECTIONS, StatementTimeout},
     },
     process::{FailureCause, ServeError},
@@ -319,7 +320,10 @@ async fn the_framework_opens_its_pools_as_the_plan_says() {
     .await
     .err()
     .unwrap();
-    assert!(matches!(unreachable, BuildError::MongoDbClient(_)), "{unreachable:?}");
+    assert!(
+        matches!(unreachable, BuildError::MongoDb(MongoDbOpenError::Client(_))),
+        "{unreachable:?}"
+    );
     assert_eq!(
         unreachable.cause(),
         FailureCause::Runtime,
@@ -348,7 +352,7 @@ async fn the_framework_opens_its_pools_as_the_plan_says() {
         assert!(error.to_string().starts_with(refused), "{error}");
         assert!(matches!(
             error,
-            BuildError::DatabaseUrl { .. } | BuildError::MongoDbUri { .. }
+            BuildError::Postgres(PostgresOpenError::Url { .. }) | BuildError::MongoDb(MongoDbOpenError::Uri { .. })
         ));
         assert_eq!(error.cause(), FailureCause::Configuration);
     }
@@ -397,7 +401,13 @@ async fn a_schema_not_applied_fails_the_build_as_the_configuration() {
             .build()
     };
     let no_halls = build().await.err().unwrap();
-    assert!(matches!(no_halls, BuildError::Schema { table: "halls", .. }), "{no_halls:?}");
+    assert!(
+        matches!(
+            no_halls,
+            BuildError::Postgres(PostgresOpenError::Schema { table: "halls", .. })
+        ),
+        "{no_halls:?}"
+    );
     sqlx::raw_sql(HALLS_TABLE).execute(&database.pool).await.unwrap();
     sqlx::raw_sql("DROP TABLE projection_rebuild_keys, projection_checkpoints")
         .execute(&database.pool)
@@ -438,10 +448,20 @@ async fn a_database_that_refuses_the_connection_is_the_configuration() {
     ))
     .await;
     for error in [&wrong_password, &missing_database] {
-        assert!(matches!(error, BuildError::MainPool(_)), "{error:?}");
+        assert!(
+            matches!(error, BuildError::Postgres(PostgresOpenError::Pool { pool: "main", .. })),
+            "{error:?}"
+        );
         assert_eq!(error.cause(), FailureCause::Configuration, "{error}");
     }
-    assert_eq!(BuildError::MainPool(sqlx::Error::PoolTimedOut).cause(), FailureCause::Runtime);
+    assert_eq!(
+        PostgresOpenError::Pool {
+            pool: "main",
+            source: sqlx::Error::PoolTimedOut
+        }
+        .cause(),
+        FailureCause::Runtime
+    );
     let mongo = Mongo::start().await;
     let address = mongo.address.clone();
     let wrong_user = Cqrsx::from_lookup("SHOP", {
@@ -459,7 +479,10 @@ async fn a_database_that_refuses_the_connection_is_the_configuration() {
     .await
     .err()
     .unwrap();
-    assert!(matches!(wrong_user, BuildError::MongoDbClient(_)), "{wrong_user:?}");
+    assert!(
+        matches!(wrong_user, BuildError::MongoDb(MongoDbOpenError::Client(_))),
+        "{wrong_user:?}"
+    );
     assert_eq!(
         wrong_user.cause(),
         FailureCause::Configuration,

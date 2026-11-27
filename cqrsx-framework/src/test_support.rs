@@ -9,13 +9,17 @@ use crate::{
     setup::{Setup, SetupError},
 };
 use cqrsx::{
-    command::CommandError,
+    command::{
+        CommandError,
+        observer::{AnyCommandObserver, AnyCommandReport, AnyOutcome},
+    },
     domain::{
         aggregate::Aggregate,
         command::{Command, Decide, Label},
         event::{EventEnvelope, Events},
         rejection::Rejection,
     },
+    projection::processor::observer::ProjectionObserver,
     reactions::{Decided, Reactions, Then},
     task::{
         Task,
@@ -417,3 +421,31 @@ const VARIABLES: [&str; 9] = [
 pub(crate) fn isolated(test: &str, scenario: &str, configure: impl FnOnce(&mut std::process::Command)) {
     cqrsx_fixtures::process::isolated(&VARIABLES, test, scenario, configure);
 }
+
+/// Writes the aggregate type, the command and the outcome of every command.
+#[derive(Default)]
+pub(crate) struct Log(pub(crate) std::sync::Mutex<Vec<String>>);
+
+impl AnyCommandObserver for Log {
+    fn observe(&self, report: &AnyCommandReport<'_>) {
+        let outcome = match &report.outcome {
+            AnyOutcome::Rejected(rejection) => format!("{} {}", rejection.code(), rejection.parameters()),
+            outcome => (if matches!(outcome, AnyOutcome::Accepted { .. }) {
+                "accepted"
+            } else {
+                "other"
+            })
+            .to_owned(),
+        };
+        let (name, labels) = (report.command.name(), report.command.labels());
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{} {name} {labels:?} {outcome}", report.aggregate_type));
+    }
+}
+
+/// An observer of a processor that hears nothing.
+pub(crate) struct Silent;
+
+impl ProjectionObserver for Silent {}

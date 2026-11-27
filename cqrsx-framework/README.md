@@ -283,6 +283,7 @@ async fn main() {
     assert_eq!(cqrsx.run_tasks().await.unwrap(), 2); // record the ticket, then mail it
     assert_eq!(*outbox.0.lock().unwrap(), ["fox:A1"]);
     cqrsx.catch_up().await.unwrap();
+    // `get`, `list` and `range` answer `Result<_, ViewsError>`: `Unknown` for a view the framework does not have
     let hall = cqrsx.view::<Hall>().get(&"show-1").await.unwrap().unwrap();
     assert_eq!(hall.view.seats.get("A1").map(String::as_str), Some("fox"));
 }
@@ -530,8 +531,10 @@ own process only; the others find it at their next poll (`PROJECTION_POLL_MS`).
 `build` fails with a `BuildError`: a setting (`Settings`, the variable named), a module's refusal (`Setup`), an
 aggregate type, a view or a view type, an observer or a task type registered twice, one key of the description with two values, the
 task handlers refused, no journal (`event_store(..)` not called), views with no store (`projections(..)` not called),
-views in a database over a journal in memory, a URL or URI that does not parse, a database not reachable (each pool
-named), a table missing or lacking a column (`Schema`, the table named), a MongoDB that does not answer or refuses.
+views in a database over a journal in memory, and a store that did not open: `BuildError::Postgres` holds a
+`postgres::PostgresOpenError` (`Url`: a URL that does not parse; `Pool`: a database not reachable, the pool named; `Schema`:
+a table missing or lacking a column, the table named), `BuildError::MongoDb` a `mongodb::MongoDbOpenError` (`Uri`: a URI that
+does not parse; `Client`: a MongoDB that does not answer or refuses). Each store's error names its cause with `cause()`.
 `Cqrsx::run` answers `Ok` after the signal and a `ProcessError` when a component stopped the process: the server
 failed, panicked or ended before the signal, the task runtime failed or ended, the read side stopped (a processor
 panicked), the signal could not be observed. `Builder::serve` adds `ServeError`: the logger (`RUST_LOG` that does not

@@ -1,17 +1,32 @@
 //! The stores of the framework in memory, over `cqrsx::memory` (the core's feature `test-utils`, which this feature
 //! enables); `InMemory` lets a builder choose them.
-use crate::build::BuildError;
+use crate::{
+    build::{
+        BuildError,
+        install::{ExecutorParts, ViewParts},
+    },
+    views::{Counts, History},
+};
+#[cfg(feature = "operation-utils")]
+use crate::{operation_utils::Totals, views::JournalTotals};
 use cqrsx::{
-    domain::aggregate::Aggregate,
+    command::executor::StoreCommandExecutor,
+    domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
+    journal::{PersistenceError, feed::Position, repository::EventRepository, store::EventSourcedStore},
     memory::{
         checkpoint_store::MemoryCheckpointStore, event_repository::MemoryEventRepository, task_queue::MemoryTaskQueue,
         view_repository::MemoryViewRepository,
     },
+    reactions::Reactions,
     view::View,
 };
+#[cfg(feature = "operation-utils")]
+use cqrsx::{domain::event::EventEnvelope, journal::AggregateStore};
 use std::{
     any::{Any, TypeId},
     collections::HashMap,
+    future::Future,
+    num::NonZeroUsize,
     sync::Arc,
 };
 
@@ -20,6 +35,77 @@ use std::{
 /// that keeps its data in memory loses it with the process.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct InMemory;
+
+/// The framework's stores in memory: the journal with its outbox and task queue, and the views when the builder chose
+/// `projections(InMemory)`; without them a framework has no checkpoints either.
+pub(crate) struct MemoryStores {
+    journal: MemoryJournal,
+    views: Option<MemoryViewStore>,
+}
+
+impl MemoryStores {
+    /// An empty journal with `views`, the views' store the builder chose, if any. Nothing to open or to ask in memory.
+    pub(crate) fn new(views: Option<MemoryViewStore>) -> Self {
+        Self {
+            journal: MemoryJournal::new(),
+            views,
+        }
+    }
+
+    /// The executor of `A` over the journal's store with `parts`, a snapshot every `snapshot_every` events.
+    pub(crate) fn executor<A>(
+        &self,
+        snapshot_every: NonZeroUsize,
+        parts: ExecutorParts<A>,
+    ) -> StoreCommandExecutor<A, EventSourcedStore<MemoryEventRepository, A>>
+    where
+        A: Reactions + Clone + 'static,
+        A::Command: Command + Clone,
+        A::Rejection: Rejection + Send + 'static,
+    {
+        parts.over(EventSourcedStore::new(self.journal.journal.clone()).with_snapshots(snapshot_every))
+    }
+
+    /// Installs the processor of `V` over the journal and the views' store; `parts` registers them.
+    ///
+    /// # Errors
+    /// [`BuildError::ViewsWithoutStore`] when the builder chose no `projections(..)`, which the build refuses before;
+    /// [`BuildError::ViewTypeTwice`] as [`MemoryViewStore::documents`].
+    pub(crate) fn install_view<V: View<A> + PartialEq + 'static, A: Aggregate + 'static>(
+        &mut self,
+        parts: ViewParts<'_>,
+    ) -> Result<(), BuildError> {
+        let journal = &self.journal.journal;
+        let views = self.views.as_mut().ok_or(BuildError::ViewsWithoutStore)?;
+        views.install_view::<V, A, _, _, _>(Arc::new(journal.clone()), journal.clone(), journal.clone(), parts)
+    }
+
+    /// The task queue over the journal's outbox.
+    pub(crate) fn task_queue(&self) -> Arc<MemoryTaskQueue> {
+        self.journal.queue.clone()
+    }
+
+    /// Nothing to close in memory.
+    pub(crate) async fn close(&self) {}
+
+    /// The committed events of the aggregate `id`, from the journal alone, without a snapshot.
+    #[cfg(feature = "operation-utils")]
+    pub(crate) async fn history<A: Aggregate>(&self, id: &str) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
+        EventSourcedStore::<_, A>::new(self.journal.journal.clone())
+            .load_events(id)
+            .await
+    }
+
+    /// The journal in memory with its outbox.
+    pub(crate) fn journal(&self) -> &MemoryJournal {
+        &self.journal
+    }
+
+    /// The views' store; `None` when the builder chose no `projections(InMemory)`.
+    pub(crate) fn views(&self) -> Option<&MemoryViewStore> {
+        self.views.as_ref()
+    }
+}
 
 /// The journal of the framework in memory with its outbox, and the task queue over that outbox.
 pub(crate) struct MemoryJournal {
@@ -52,6 +138,27 @@ impl MemoryViewStore {
         }
     }
 
+    /// Installs the processor of `V` over `feed` and the checkpoints here, and the repository of its documents, which the
+    /// queries read; `history` and `counter` are the journal's readers of the view. `parts` registers them.
+    pub(crate) fn install_view<V, A, R, H, K>(
+        &mut self,
+        feed: Arc<R>,
+        history: H,
+        counter: K,
+        parts: ViewParts<'_>,
+    ) -> Result<(), BuildError>
+    where
+        V: View<A> + PartialEq + 'static,
+        A: Aggregate + 'static,
+        R: EventRepository + 'static,
+        H: History + 'static,
+        K: Counts + 'static,
+    {
+        let documents = self.documents::<V, A>()?;
+        parts.register::<V, A, _, _, _, _, _>(feed, self.checkpoints.clone(), documents, history, counter);
+        Ok(())
+    }
+
     /// The repository of the view `V` in memory, made on the first call.
     ///
     /// # Errors
@@ -80,5 +187,27 @@ impl MemoryViewStore {
     pub(crate) fn find<V: View<A> + 'static, A: Aggregate + 'static>(&self) -> Option<&MemoryViewRepository<V, A>> {
         let documents = self.documents.get(&TypeId::of::<V>())?;
         documents.downcast_ref::<MemoryViewRepository<V, A>>()
+    }
+}
+
+impl Counts for MemoryEventRepository {
+    fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> impl Future<Output = Result<u64, PersistenceError>> + Send {
+        MemoryEventRepository::count_after::<A>(self, after, cap)
+    }
+}
+
+#[cfg(feature = "operation-utils")]
+impl Totals for MemoryEventRepository {
+    async fn totals<A: Aggregate>(&self) -> Result<JournalTotals, PersistenceError> {
+        let events = MemoryEventRepository::count_after::<A>(self, Position::START, u64::MAX).await?;
+        let (mut aggregates, mut after) = (0, String::new());
+        loop {
+            let page = self.aggregate_ids_after::<A>(&after, 100).await?;
+            let Some(last) = page.last() else {
+                return Ok(JournalTotals { events, aggregates });
+            };
+            after = last.clone();
+            aggregates += page.len() as u64;
+        }
     }
 }

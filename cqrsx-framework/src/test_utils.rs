@@ -48,7 +48,8 @@ impl Cqrsx {
     }
 
     /// The checkpoints of the processors in memory, e.g. for a test that plays an owner or a store that does not
-    /// answer; `None` when the framework keeps its views, and with them the checkpoints, in PostgreSQL or MongoDB.
+    /// answer; `None` when the framework keeps its views, and with them the checkpoints, in PostgreSQL or MongoDB, and
+    /// when the builder chose no `projections(..)`.
     pub fn checkpoints(&self) -> Option<&MemoryCheckpointStore> {
         self.journal.memory_views().map(|views| views.checkpoints.as_ref())
     }
@@ -297,16 +298,18 @@ mod tests {
         assert!(wallets_only.documents::<Hall, Show>().is_none(), "no such view");
     }
 
-    /// The store in memory always keeps the views' store, with or without a view.
+    /// The views' store in memory exists only with `projections(InMemory)`: without it there are no checkpoints, as over
+    /// PostgreSQL.
     #[tokio::test]
-    async fn a_framework_without_views_in_memory_still_has_its_checkpoint_store() {
-        let cqrsx = memory_builder()
+    async fn a_framework_without_views_in_memory_has_no_checkpoint_store() {
+        let cqrsx = crate::Cqrsx::with_settings(crate::settings::Settings::default())
+            .event_store(crate::memory::InMemory)
             .module(shows_and_wallets_without_views)
             .build()
             .await
             .unwrap();
-        let rows = cqrsx.checkpoints().unwrap().status(None).await.unwrap();
-        assert!(rows.is_empty(), "no view, no row");
+        assert!(cqrsx.checkpoints().is_none(), "no projections(..), no checkpoints");
+        assert!(cqrsx.journal().is_some(), "the journal is in memory all the same");
     }
 
     /// A store that does not answer fails `catch_up` at once, not after the timeout.

@@ -5,25 +5,21 @@
 //! The choice is a record of the builder ([`Stores`], with the kinds [`EventStoreKind`] and [`ProjectionStoreKind`]) until
 //! the stores are opened ([`Stores::open`]) and a [`Journal`] after.
 #[cfg(feature = "test-utils")]
-use crate::memory::{MemoryJournal, MemoryViewStore};
+use crate::memory::{MemoryJournal, MemoryStores, MemoryViewStore};
 #[cfg(feature = "projections-mongodb")]
-use crate::mongodb::{MongoDbSettings, checkpoint_store::MongoDbCheckpointStore, view_repository::MongoDbViewRepository};
+use crate::mongodb::MongoDbSettings;
 #[cfg(feature = "event-store-postgres")]
 use crate::postgres::{
-    PostgresPools, PostgresSettings, event_repository::PostgresEventRepository, outbox::PostgresEventRepositoryWithOutbox,
+    PostgresPools, PostgresSettings, outbox::PostgresEventRepositoryWithOutbox, stores::PostgresStores,
     task_queue::PostgresTaskQueue,
 };
-#[cfg(feature = "projections-postgres")]
-use crate::postgres::{checkpoint_store::PostgresCheckpointStore, view_repository::PostgresViewRepository};
 use crate::{
-    build::{BuildError, ExecutorParts, ViewParts},
+    build::{
+        BuildError,
+        install::{ExecutorParts, ViewParts},
+    },
     settings::{Settings, SettingsError, variables::VariableReader},
-    views::Counts,
 };
-#[cfg(feature = "operation-utils")]
-use crate::{operation_utils::Totals, views::JournalTotals};
-#[cfg(all(feature = "operation-utils", feature = "test-utils"))]
-use cqrsx::journal::repository::EventRepository;
 #[cfg(feature = "test-utils")]
 use cqrsx::memory::event_repository::MemoryEventRepository;
 #[cfg(feature = "test-utils")]
@@ -31,7 +27,7 @@ use cqrsx::memory::task_queue::MemoryTaskQueue;
 use cqrsx::{
     command::{CommandError, CommandExecutor, CommitReport, executor::StoreCommandExecutor},
     domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
-    journal::{PersistenceError, feed::Position, store::EventSourcedStore},
+    journal::store::EventSourcedStore,
     reactions::Reactions,
     task::format::TaskFormat,
     view::View,
@@ -42,8 +38,8 @@ use cqrsx::{
     },
 };
 #[cfg(feature = "operation-utils")]
-use cqrsx::{domain::event::EventEnvelope, journal::AggregateStore};
-use std::{collections::HashMap, future::Future, num::NonZeroUsize, sync::Arc, time::Duration};
+use cqrsx::{domain::event::EventEnvelope, journal::PersistenceError};
+use std::{collections::HashMap, num::NonZeroUsize, sync::Arc, time::Duration};
 
 /// The settings of the stores the framework opens: each with the feature of its store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -168,11 +164,14 @@ impl Stores {
     }
 
     /// The journal over the chosen stores (`event_store`, the kind [`ensure_chosen`](Self::ensure_chosen) gave), opened
-    /// now or taken from the application: in memory (a test), or the pools of PostgreSQL in the order of the plan (main,
-    /// projection, history) with the views in PostgreSQL (the main pool), in MongoDB or in memory. The checkpoints live
-    /// with the views: a framework without views has none. What the framework opens it asks at once for what it will use
-    /// (the tables of the journal, of the checkpoints and of each view of `views`; the database of MongoDB), so that a
-    /// schema not applied fails here; stores the application hands over are its own and are not asked.
+    /// now or taken from the application: in memory (a test), or in PostgreSQL with the views in PostgreSQL, in MongoDB or
+    /// in memory ([`PostgresStores::open`]). The views' store, and with it the checkpoints, exists only when the builder
+    /// chose one: a framework without views has none. What the framework opens it asks at once for what it will use, so
+    /// that a schema not applied fails here; stores the application hands over are its own and are not asked.
+    #[cfg_attr(
+        not(feature = "event-store-postgres"),
+        expect(unused_variables, reason = "nothing to open or to ask in memory")
+    )]
     pub(crate) async fn open(
         self,
         event_store: EventStoreKind,
@@ -182,86 +181,22 @@ impl Stores {
         match event_store {
             #[cfg(feature = "test-utils")]
             EventStoreKind::Memory => {
-                // Nothing to open or to ask in memory.
-                let _ = (settings, views);
-                Ok(Journal::Memory {
-                    journal: MemoryJournal::new(),
-                    views: MemoryViewStore::new(),
-                })
+                let views = matches!(self.views, Some(ProjectionStoreKind::Memory)).then(MemoryViewStore::new);
+                Ok(Journal::Memory(MemoryStores::new(views)))
             }
             #[cfg(feature = "event-store-postgres")]
-            EventStoreKind::Postgres => {
-                let pools = match self.pools {
-                    Some(pools) => pools,
-                    None => {
-                        let pools = crate::postgres::open(settings).await?;
-                        crate::postgres::probe(&pools.main, &tables_to_probe(self.views, views)).await?;
-                        pools
-                    }
-                };
-                let views = match self.views {
-                    #[cfg(feature = "test-utils")]
-                    Some(ProjectionStoreKind::Memory) => ViewStore::Memory(MemoryViewStore::new()),
-                    #[cfg(feature = "projections-mongodb")]
-                    Some(ProjectionStoreKind::MongoDb) => {
-                        let client = match self.client {
-                            Some(client) => client,
-                            None => {
-                                let client = crate::mongodb::client(settings).await?;
-                                crate::mongodb::probe(&client.database(settings.mongodb().database())).await?;
-                                client
-                            }
-                        };
-                        ViewStore::MongoDb(client.database(settings.mongodb().database()))
-                    }
-                    #[cfg(feature = "projections-postgres")]
-                    Some(ProjectionStoreKind::Postgres) => ViewStore::Postgres,
-                    // Without views nothing reads a store of the views.
-                    None => ViewStore::None,
-                };
-                Ok(Journal::Postgres { pools, views })
-            }
+            EventStoreKind::Postgres => Ok(Journal::Postgres(PostgresStores::open(self, settings, views).await?)),
         }
     }
 }
 
-/// The tables a framework over PostgreSQL asks for at start, with their columns: those of the journal and the outbox,
-/// and with views in PostgreSQL those of the checkpoints and the table of each view of `names`.
-#[cfg(feature = "event-store-postgres")]
-fn tables_to_probe(views: Option<ProjectionStoreKind>, names: &[&'static str]) -> Vec<(&'static str, &'static str)> {
-    let journal = crate::postgres::JOURNAL_TABLES.into_iter();
-    #[cfg(feature = "projections-postgres")]
-    if matches!(views, Some(ProjectionStoreKind::Postgres)) {
-        let tables_of_views = names.iter().map(|&name| (name, crate::postgres::VIEW_COLUMNS));
-        return journal
-            .chain(crate::postgres::CHECKPOINT_TABLES)
-            .chain(tables_of_views)
-            .collect();
-    }
-    // Without views in PostgreSQL the database holds the journal alone.
-    let _ = (views, names);
-    journal.collect()
-}
-
-/// Where the framework keeps the journal, the snapshots, the outbox and the task queue, and its views.
+/// Where the framework keeps the journal, the snapshots, the outbox and the task queue, and its views: each store
+/// answers for itself.
 pub(crate) enum Journal {
     #[cfg(feature = "test-utils")]
-    Memory { journal: MemoryJournal, views: MemoryViewStore },
+    Memory(MemoryStores),
     #[cfg(feature = "event-store-postgres")]
-    Postgres { pools: PostgresPools, views: ViewStore },
-}
-
-/// Where a framework over PostgreSQL keeps the views and their checkpoints.
-#[cfg(feature = "event-store-postgres")]
-pub(crate) enum ViewStore {
-    #[cfg(feature = "test-utils")]
-    Memory(MemoryViewStore),
-    #[cfg(feature = "projections-postgres")]
-    Postgres,
-    #[cfg(feature = "projections-mongodb")]
-    MongoDb(::mongodb::Database),
-    /// The framework has no views: nothing reads a store of the views.
-    None,
+    Postgres(PostgresStores),
 }
 
 impl Journal {
@@ -274,77 +209,23 @@ impl Journal {
     {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory { journal, .. } => {
-                let store = EventSourcedStore::new(journal.journal.clone()).with_snapshots(snapshot_every);
-                Executor::Memory(parts.over(store))
-            }
+            Self::Memory(stores) => Executor::Memory(stores.executor(snapshot_every, parts)),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres { pools, .. } => {
-                let store = EventSourcedStore::new(PostgresEventRepositoryWithOutbox::new(pools.main.clone()))
-                    .with_snapshots(snapshot_every);
-                Executor::Postgres(parts.over(store))
-            }
+            Self::Postgres(stores) => Executor::Postgres(stores.executor(snapshot_every, parts)),
         }
     }
 
     /// Installs the processor of `V` over the journal and the checkpoints of the views' store, and the repository of its
     /// documents, which the queries read; `parts` registers them.
-    #[cfg_attr(
-        not(any(feature = "test-utils", feature = "projections-postgres", feature = "projections-mongodb")),
-        expect(
-            unused_variables,
-            clippy::extra_unused_type_parameters,
-            clippy::needless_pass_by_value,
-            reason = "without a store of the views no view is installed"
-        )
-    )]
     pub(crate) fn install_view<V: View<A> + PartialEq + 'static, A: Aggregate + 'static>(
         &mut self,
         parts: ViewParts<'_>,
     ) -> Result<(), BuildError> {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory { journal, views } => {
-                let documents = views.documents::<V, A>()?;
-                let checkpoints = views.checkpoints.clone();
-                let journal = journal.journal.clone();
-                parts.register::<V, A, _, _, _, _, _>(
-                    Arc::new(journal.clone()),
-                    checkpoints,
-                    documents,
-                    journal.clone(),
-                    journal,
-                );
-                Ok(())
-            }
+            Self::Memory(stores) => stores.install_view::<V, A>(parts),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres { pools, views } => match views {
-                ViewStore::None => Err(BuildError::ViewsWithoutStore),
-                #[cfg(feature = "test-utils")]
-                ViewStore::Memory(views) => {
-                    let (feed, history, counter) = pools.view_readers();
-                    let (documents, checkpoints) = (views.documents::<V, A>()?, views.checkpoints.clone());
-                    parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history, counter);
-                    Ok(())
-                }
-                #[cfg(feature = "projections-postgres")]
-                ViewStore::Postgres => {
-                    let (feed, history, counter) = pools.view_readers();
-                    let main = pools.main.clone();
-                    let documents = Arc::new(PostgresViewRepository::<V, A>::new(main.clone()));
-                    let checkpoints = Arc::new(PostgresCheckpointStore::new(main));
-                    parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history, counter);
-                    Ok(())
-                }
-                #[cfg(feature = "projections-mongodb")]
-                ViewStore::MongoDb(database) => {
-                    let (feed, history, counter) = pools.view_readers();
-                    let documents = Arc::new(MongoDbViewRepository::<V, A>::new(database));
-                    let checkpoints = Arc::new(MongoDbCheckpointStore::new(database));
-                    parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history, counter);
-                    Ok(())
-                }
-            },
+            Self::Postgres(stores) => stores.install_view::<V, A>(parts),
         }
     }
 
@@ -352,39 +233,30 @@ impl Journal {
     pub(crate) fn task_queue(&self) -> Arc<Queue> {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory { journal, .. } => Arc::new(Queue::Memory(journal.queue.clone())),
+            Self::Memory(stores) => Arc::new(Queue::Memory(stores.task_queue())),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres { pools, .. } => Arc::new(Queue::Postgres(PostgresTaskQueue::new(pools.main.clone()))),
+            Self::Postgres(stores) => Arc::new(Queue::Postgres(stores.task_queue())),
         }
     }
 
-    /// Closes the pools of a framework over PostgreSQL: the main pool, the history pool, the projection pool.
+    /// Closes what the stores hold open: the pools of a framework over PostgreSQL.
     pub(crate) async fn close(&self) {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory { .. } => {}
+            Self::Memory(stores) => stores.close().await,
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres { pools, .. } => {
-                pools.main.close().await;
-                pools.history.close().await;
-                pools.projection.close().await;
-            }
+            Self::Postgres(stores) => stores.close().await,
         }
     }
 
-    /// The committed events of the aggregate `id`, from the journal alone, without a snapshot (on PostgreSQL through the
-    /// pool of whole-history reads, without a statement timeout).
+    /// The committed events of the aggregate `id`, from the journal alone, without a snapshot.
     #[cfg(feature = "operation-utils")]
     pub(crate) async fn history<A: Aggregate>(&self, id: &str) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory { journal, .. } => EventSourcedStore::<_, A>::new(journal.journal.clone()).load_events(id).await,
+            Self::Memory(stores) => stores.history(id).await,
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres { pools, .. } => {
-                EventSourcedStore::<_, A>::new(PostgresEventRepository::new(pools.history.clone()))
-                    .load_events(id)
-                    .await
-            }
+            Self::Postgres(stores) => stores.history(id).await,
         }
     }
 
@@ -392,9 +264,9 @@ impl Journal {
     #[cfg(feature = "test-utils")]
     pub(crate) fn memory(&self) -> Option<&MemoryJournal> {
         match self {
-            Self::Memory { journal, .. } => Some(journal),
+            Self::Memory(stores) => Some(stores.journal()),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres { .. } => None,
+            Self::Postgres(_) => None,
         }
     }
 
@@ -402,16 +274,9 @@ impl Journal {
     #[cfg(feature = "test-utils")]
     pub(crate) fn memory_views(&self) -> Option<&MemoryViewStore> {
         match self {
-            Self::Memory { views, .. } => Some(views),
+            Self::Memory(stores) => stores.views(),
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres { views, .. } => match views {
-                ViewStore::Memory(views) => Some(views),
-                #[cfg(feature = "projections-postgres")]
-                ViewStore::Postgres => None,
-                #[cfg(feature = "projections-mongodb")]
-                ViewStore::MongoDb(_) => None,
-                ViewStore::None => None,
-            },
+            Self::Postgres(stores) => stores.views(),
         }
     }
 }
@@ -487,46 +352,5 @@ impl TaskQueue for Queue {
             #[cfg(feature = "event-store-postgres")]
             Self::Postgres(queue) => queue.recover_expired(limit).await,
         }
-    }
-}
-
-#[cfg(feature = "test-utils")]
-impl Counts for MemoryEventRepository {
-    fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> impl Future<Output = Result<u64, PersistenceError>> + Send {
-        MemoryEventRepository::count_after::<A>(self, after, cap)
-    }
-}
-
-#[cfg(feature = "event-store-postgres")]
-impl Counts for PostgresEventRepository {
-    fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> impl Future<Output = Result<u64, PersistenceError>> + Send {
-        PostgresEventRepository::count_after::<A>(self, after, cap)
-    }
-}
-
-#[cfg(all(feature = "test-utils", feature = "operation-utils"))]
-impl Totals for MemoryEventRepository {
-    async fn totals<A: Aggregate>(&self) -> Result<JournalTotals, PersistenceError> {
-        let events = MemoryEventRepository::count_after::<A>(self, Position::START, u64::MAX).await?;
-        let (mut aggregates, mut after) = (0, String::new());
-        loop {
-            let page = self.aggregate_ids_after::<A>(&after, 100).await?;
-            let Some(last) = page.last() else {
-                return Ok(JournalTotals { events, aggregates });
-            };
-            after = last.clone();
-            aggregates += page.len() as u64;
-        }
-    }
-}
-
-#[cfg(all(feature = "event-store-postgres", feature = "operation-utils"))]
-impl Totals for PostgresEventRepository {
-    async fn totals<A: Aggregate>(&self) -> Result<JournalTotals, PersistenceError> {
-        let totals = PostgresEventRepository::totals::<A>(self).await?;
-        Ok(JournalTotals {
-            events: totals.events,
-            aggregates: totals.aggregates,
-        })
     }
 }

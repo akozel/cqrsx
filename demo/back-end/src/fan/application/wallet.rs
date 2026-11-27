@@ -6,8 +6,8 @@ use crate::{
     fan::application::views::fan_wallet::FanWalletView,
     shared::domain::{FanId, FanLedgerId},
 };
-use cqrsx::{journal::PersistenceError, view::repository::StoredView};
-use cqrsx_framework::views::ViewQuery;
+use cqrsx::view::repository::StoredView;
+use cqrsx_framework::views::{ViewQuery, ViewsError};
 
 /// One ledger behind the wallet: the concert, the document revision and the last event applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +28,7 @@ pub struct FanWallet {
 
 /// The wallet of `fan_id` from its ledgers in `wallets`; `None` when the fan has no ledger yet (or the read models
 /// were wiped).
-pub async fn wallet_of(wallets: &ViewQuery<'_, FanWalletView>, fan_id: &FanId) -> Result<Option<FanWallet>, PersistenceError> {
+pub async fn wallet_of(wallets: &ViewQuery<'_, FanWalletView>, fan_id: &FanId) -> Result<Option<FanWallet>, ViewsError> {
     let (lower, upper) = FanLedgerId::id_range(fan_id);
     let ledgers = wallets.range(&lower, &upper).await?;
     Ok(assemble(fan_id, ledgers))

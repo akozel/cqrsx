@@ -3,7 +3,7 @@
 //! framework in [`doc/components.md`](../../doc/components.md#naming-and-integration-rules).
 use crate::{
     Cqrsx,
-    views::{Answer, CheckpointAnswer, JournalTotals, Registry, ViewQuery, Views, ViewsError},
+    views::{Answer, CheckpointAnswer, JournalTotals, Registered, ViewQuery, Views, ViewsError},
 };
 use cqrsx::{
     domain::{aggregate::Aggregate, event::EventEnvelope},
@@ -16,14 +16,7 @@ use cqrsx::{
     },
     worker::{adapter::boxed::BoxedTaskAdapter, dispatcher::TaskDispatcher},
 };
-use std::{
-    any::{TypeId, type_name},
-    fmt::Display,
-    future::Future,
-    marker::PhantomData,
-    sync::Arc,
-    time::Duration,
-};
+use std::{fmt::Display, future::Future, time::Duration};
 
 /// What a journal counts of one aggregate type beyond [`Counts`](crate::views::Counts): its size.
 pub(crate) trait Totals: Send + Sync {
@@ -33,7 +26,6 @@ pub(crate) trait Totals: Send + Sync {
 /// The maintenance of one view, its types erased: the operations that change its read side or read its journal
 /// without a bound.
 pub(crate) trait Maintenance: Send + Sync {
-    fn name(&self) -> &'static str;
     fn aggregate_type(&self) -> &'static str;
     fn request_rebuild<'a>(&'a self, pace: Duration) -> CheckpointAnswer<'a, RebuildReply>;
     fn request_rebuild_key<'a>(&'a self, id: &'a str) -> CheckpointAnswer<'a, ()>;
@@ -41,38 +33,15 @@ pub(crate) trait Maintenance: Send + Sync {
     fn totals(&self) -> Answer<'_, JournalTotals>;
 }
 
-/// A view's maintenance: its documents, the checkpoints of its processor and the journal of whole histories its
-/// documents are verified against and its size counted on (`history`).
-pub(crate) struct Maintained<V, A, D, C, H> {
-    documents: Arc<D>,
-    checkpoints: Arc<C>,
-    history: H,
-    types: PhantomData<fn() -> (V, A)>,
-}
-
-impl<V, A, D, C, H> Maintained<V, A, D, C, H> {
-    pub(crate) fn new(documents: Arc<D>, checkpoints: Arc<C>, history: H) -> Self {
-        Self {
-            documents,
-            checkpoints,
-            history,
-            types: PhantomData,
-        }
-    }
-}
-
-impl<V, A, D, C, H> Maintenance for Maintained<V, A, D, C, H>
+impl<V, A, D, C, H, K> Maintenance for Registered<V, A, D, C, H, K>
 where
     V: View<A> + PartialEq + 'static,
     A: Aggregate + 'static,
     D: ViewRepository<V, A> + 'static,
     C: CheckpointStore + 'static,
     H: EventRepository + Totals + 'static,
+    K: Send + Sync,
 {
-    fn name(&self) -> &'static str {
-        V::NAME
-    }
-
     fn aggregate_type(&self) -> &'static str {
         A::TYPE
     }
@@ -97,25 +66,6 @@ where
 
     fn totals(&self) -> Answer<'_, JournalTotals> {
         Box::pin(self.history.totals::<A>())
-    }
-}
-
-impl Registry {
-    /// The maintenance of the view `name`.
-    fn maintained(&self, name: &str) -> Result<&dyn Maintenance, ViewsError> {
-        let view = self
-            .maintenance
-            .iter()
-            .map(|(_, view)| &**view)
-            .find(|view| view.name() == name);
-        view.ok_or_else(|| ViewsError::Unknown(name.to_owned()))
-    }
-
-    /// The maintenance of the view `V`.
-    fn maintained_of<V: 'static>(&self) -> Result<&dyn Maintenance, ViewsError> {
-        let view = self.maintenance.iter().find(|(id, _)| *id == TypeId::of::<V>());
-        view.map(|(_, view)| &**view)
-            .ok_or_else(|| ViewsError::Unknown(type_name::<V>().to_owned()))
     }
 }
 
@@ -163,8 +113,7 @@ impl Views<'_> {
     /// The events of `aggregate_type` above `after`, counted up to `cap`: how far a view of the type whose checkpoint
     /// stands at `after` is behind.
     pub async fn count_after(&self, aggregate_type: &str, after: Position, cap: u64) -> Result<u64, ViewsError> {
-        let views = &self.cqrsx.views.operations;
-        let view = views.iter().find(|view| view.aggregate_type() == aggregate_type);
+        let view = self.cqrsx.views.iter().find(|view| view.aggregate_type() == aggregate_type);
         let view = view.ok_or_else(|| ViewsError::UnknownAggregateType(aggregate_type.to_owned()))?;
         Ok(view.count_after(after, cap).await?)
     }
@@ -173,7 +122,7 @@ impl Views<'_> {
     pub async fn totals(&self) -> Result<JournalTotals, ViewsError> {
         let mut counted = Vec::new();
         let mut totals = JournalTotals::default();
-        for (_, view) in &self.cqrsx.views.maintenance {
+        for view in self.cqrsx.views.maintenance() {
             let aggregate_type = view.aggregate_type();
             if counted.contains(&aggregate_type) {
                 continue;

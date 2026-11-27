@@ -5,7 +5,12 @@ mod sql_query;
 mod write;
 
 use self::sql_query::SqlTexts;
-use crate::postgres::{error::PostgresRepositoryError, storage_failure::storage_failure};
+#[cfg(feature = "operation-utils")]
+use crate::operation_utils::Totals;
+use crate::{
+    postgres::{error::PostgresRepositoryError, storage_failure::storage_failure},
+    views::Counts,
+};
 use cqrsx::{
     domain::aggregate::Aggregate,
     journal::{
@@ -17,7 +22,7 @@ use cqrsx::{
     },
 };
 use sqlx::{Pool, Postgres};
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 const DEFAULT_EVENT_TABLE: &str = "events";
 const DEFAULT_SNAPSHOT_TABLE: &str = "snapshots";
@@ -117,6 +122,23 @@ impl PostgresEventRepository {
     #[cfg(test)]
     pub(crate) fn shares_queries_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.query_factory, &other.query_factory)
+    }
+}
+
+impl Counts for PostgresEventRepository {
+    fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> impl Future<Output = Result<u64, PersistenceError>> + Send {
+        PostgresEventRepository::count_after::<A>(self, after, cap)
+    }
+}
+
+#[cfg(feature = "operation-utils")]
+impl Totals for PostgresEventRepository {
+    async fn totals<A: Aggregate>(&self) -> Result<crate::views::JournalTotals, PersistenceError> {
+        let totals = PostgresEventRepository::totals::<A>(self).await?;
+        Ok(crate::views::JournalTotals {
+            events: totals.events,
+            aggregates: totals.aggregates,
+        })
     }
 }
 

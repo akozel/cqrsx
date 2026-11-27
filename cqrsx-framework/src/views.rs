@@ -3,7 +3,7 @@
 //! `operation-utils`.
 use crate::Cqrsx;
 #[cfg(feature = "operation-utils")]
-use crate::operation_utils::{Maintained, Maintenance, Totals};
+use crate::operation_utils::{Maintenance, Totals};
 use cqrsx::{
     domain::aggregate::Aggregate,
     journal::{PersistenceError, feed::Position, repository::EventRepository},
@@ -18,6 +18,7 @@ use std::{
     collections::HashMap,
     fmt::{self, Display},
     future::Future,
+    marker::PhantomData,
     pin::Pin,
     sync::Arc,
 };
@@ -86,23 +87,32 @@ pub(crate) trait Operations: Send + Sync {
     fn count_after(&self, after: Position, cap: u64) -> Answer<'_, u64>;
 }
 
-/// A view: its documents, the checkpoints of its processor and the journal its lag is counted on (`counter`).
+/// The types a [`Registered`] only names.
+type Types<V, A, H> = PhantomData<fn() -> (V, A, H)>;
+
+/// A view, one object for every use of it: its documents, the checkpoints of its processor, the journal its lag is
+/// counted on (`counter`) and, with the feature `operation-utils`, the journal of whole histories its documents are
+/// verified against and its size counted on (`history`). It answers the queries, the operations and the maintenance.
 #[cfg_attr(
     not(any(feature = "test-utils", feature = "projections-postgres", feature = "projections-mongodb")),
     expect(dead_code, reason = "only a view store registers a view")
 )]
-struct Registered<V, A, D, K> {
-    documents: Arc<D>,
-    checkpoints: Arc<dyn CheckpointOperations>,
+pub(crate) struct Registered<V, A, D, C, H, K> {
+    pub(crate) documents: Arc<D>,
+    pub(crate) checkpoints: Arc<C>,
+    #[cfg(feature = "operation-utils")]
+    pub(crate) history: H,
     counter: K,
-    types: std::marker::PhantomData<fn() -> (V, A)>,
+    types: Types<V, A, H>,
 }
 
-impl<V, A, D, K> Queries<V> for Registered<V, A, D, K>
+impl<V, A, D, C, H, K> Queries<V> for Registered<V, A, D, C, H, K>
 where
     V: View<A> + 'static,
     A: Aggregate + 'static,
     D: ViewRepository<V, A> + 'static,
+    C: Send + Sync,
+    H: Send + Sync,
     K: Send + Sync,
 {
     fn get<'a>(&'a self, id: &'a str) -> Answer<'a, Option<StoredView<V>>> {
@@ -118,11 +128,13 @@ where
     }
 }
 
-impl<V, A, D, K> Operations for Registered<V, A, D, K>
+impl<V, A, D, C, H, K> Operations for Registered<V, A, D, C, H, K>
 where
     V: View<A> + PartialEq + 'static,
     A: Aggregate + 'static,
     D: ViewRepository<V, A> + 'static,
+    C: CheckpointStore + 'static,
+    H: Send + Sync + 'static,
     K: Counts + 'static,
 {
     fn name(&self) -> &'static str {
@@ -147,14 +159,18 @@ where
     }
 }
 
-/// The views of a framework: the queries by the view's type, the operations by its name.
+/// The views of a framework, each one object, found by the view's name or type; the order is the order the modules
+/// registered them in. The indexes of the lists agree.
 #[derive(Default)]
 pub(crate) struct Registry {
-    queries: HashMap<TypeId, Box<dyn Any + Send + Sync>>,
-    pub(crate) operations: Vec<Arc<dyn Operations>>,
-    /// The maintenance of each view, by the view's type.
+    views: Vec<Arc<dyn Operations>>,
+    by_name: HashMap<&'static str, usize>,
+    by_type: HashMap<TypeId, usize>,
+    /// The queries of each view, each an `Arc<dyn Queries<V>>`.
+    queries: Vec<Box<dyn Any + Send + Sync>>,
+    /// The maintenance of each view.
     #[cfg(feature = "operation-utils")]
-    pub(crate) maintenance: Vec<(TypeId, Arc<dyn Maintenance>)>,
+    maintenance: Vec<Arc<dyn Maintenance>>,
 }
 
 impl Registry {
@@ -179,35 +195,62 @@ impl Registry {
         H: History + 'static,
         K: Counts + 'static,
     {
-        #[cfg(feature = "operation-utils")]
-        self.maintenance.push((
-            TypeId::of::<V>(),
-            Arc::new(Maintained::<V, A, D, C, H>::new(
-                documents.clone(),
-                checkpoints.clone(),
-                history,
-            )),
-        ));
-        let view = Arc::new(Registered::<V, A, D, K> {
+        let view = Arc::new(Registered::<V, A, D, C, H, K> {
             documents,
             checkpoints,
+            #[cfg(feature = "operation-utils")]
+            history,
             counter,
-            types: std::marker::PhantomData,
+            types: PhantomData,
         });
+        let index = self.views.len();
+        self.by_name.entry(V::NAME).or_insert(index);
+        self.by_type.entry(TypeId::of::<V>()).or_insert(index);
         let queries: Arc<dyn Queries<V>> = view.clone();
-        self.queries.insert(TypeId::of::<V>(), Box::new(queries));
-        self.operations.push(view);
+        self.queries.push(Box::new(queries));
+        #[cfg(feature = "operation-utils")]
+        self.maintenance.push(view.clone());
+        self.views.push(view);
     }
 
     /// The queries of the view `V`, if it is registered.
     fn queries_of<V: 'static>(&self) -> Option<&dyn Queries<V>> {
-        let queries = self.queries.get(&TypeId::of::<V>())?;
+        let queries = self.queries.get(*self.by_type.get(&TypeId::of::<V>())?)?;
         queries.downcast_ref::<Arc<dyn Queries<V>>>().map(|queries| &**queries)
     }
 
+    /// The views in the order the modules registered them.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = &dyn Operations> {
+        self.views.iter().map(|view| &**view)
+    }
+
     pub(crate) fn named(&self, name: &str) -> Result<&dyn Operations, ViewsError> {
-        let view = self.operations.iter().find(|view| view.name() == name);
+        let view = self.by_name.get(name).and_then(|index| self.views.get(*index));
         view.map(|view| &**view).ok_or_else(|| ViewsError::Unknown(name.to_owned()))
+    }
+
+    /// The maintenance of the view `name`.
+    #[cfg(feature = "operation-utils")]
+    pub(crate) fn maintained(&self, name: &str) -> Result<&dyn Maintenance, ViewsError> {
+        let view = self.by_name.get(name).and_then(|index| self.maintenance.get(*index));
+        view.map(|view| &**view).ok_or_else(|| ViewsError::Unknown(name.to_owned()))
+    }
+
+    /// The maintenance of the view `V`.
+    #[cfg(feature = "operation-utils")]
+    pub(crate) fn maintained_of<V: 'static>(&self) -> Result<&dyn Maintenance, ViewsError> {
+        let view = self
+            .by_type
+            .get(&TypeId::of::<V>())
+            .and_then(|index| self.maintenance.get(*index));
+        view.map(|view| &**view)
+            .ok_or_else(|| ViewsError::Unknown(type_name::<V>().to_owned()))
+    }
+
+    /// The maintenance of every view, in the order the modules registered them.
+    #[cfg(feature = "operation-utils")]
+    pub(crate) fn maintenance(&self) -> impl Iterator<Item = &dyn Maintenance> {
+        self.maintenance.iter().map(|view| &**view)
     }
 }
 
@@ -216,7 +259,7 @@ impl Registry {
 /// have answers with an error.
 pub struct ViewQuery<'a, V> {
     pub(crate) registry: &'a Registry,
-    types: std::marker::PhantomData<fn() -> V>,
+    types: PhantomData<fn() -> V>,
 }
 
 // By hand: the queries are a trait object; what matters is whether the framework has the view.
@@ -230,24 +273,23 @@ impl<V: 'static> fmt::Debug for ViewQuery<'_, V> {
 
 impl<V: 'static> ViewQuery<'_, V> {
     /// The document of the aggregate `id` (its `Display`).
-    pub async fn get(&self, id: &impl Display) -> Result<Option<StoredView<V>>, PersistenceError> {
-        self.queries()?.get(&id.to_string()).await
+    pub async fn get(&self, id: &impl Display) -> Result<Option<StoredView<V>>, ViewsError> {
+        Ok(self.queries()?.get(&id.to_string()).await?)
     }
 
-    pub async fn list(&self) -> Result<Vec<StoredView<V>>, PersistenceError> {
-        self.queries()?.list().await
+    pub async fn list(&self) -> Result<Vec<StoredView<V>>, ViewsError> {
+        Ok(self.queries()?.list().await?)
     }
 
     /// The documents whose id lies in `[lower, upper)`.
-    pub async fn range(&self, lower: &str, upper: &str) -> Result<Vec<StoredView<V>>, PersistenceError> {
-        self.queries()?.range(lower, upper).await
+    pub async fn range(&self, lower: &str, upper: &str) -> Result<Vec<StoredView<V>>, ViewsError> {
+        Ok(self.queries()?.range(lower, upper).await?)
     }
 
-    fn queries(&self) -> Result<&dyn Queries<V>, PersistenceError> {
-        let unknown = || format!("the view `{}` is not registered", type_name::<V>()).into();
+    fn queries(&self) -> Result<&dyn Queries<V>, ViewsError> {
         self.registry
             .queries_of::<V>()
-            .ok_or_else(|| PersistenceError::Unexpected(unknown()))
+            .ok_or_else(|| ViewsError::Unknown(type_name::<V>().to_owned()))
     }
 }
 
@@ -297,14 +339,14 @@ impl Views<'_> {
     /// The rows of the views' checkpoints, in the order the modules registered the views: the projection (the view's
     /// name) and the aggregate type of each.
     pub fn keys(&self) -> Vec<CheckpointKey> {
-        self.cqrsx.views.operations.iter().map(|view| view.key()).collect()
+        self.cqrsx.views.iter().map(|view| view.key()).collect()
     }
 
     /// The checkpoint rows of the framework's views, in the order the modules registered them: positions, owners, leases,
     /// failures and rebuilds.
     pub async fn status(&self) -> Result<Vec<CheckpointStatus>, CheckpointError> {
         let mut rows = Vec::new();
-        for view in &self.cqrsx.views.operations {
+        for view in self.cqrsx.views.iter() {
             rows.extend(view.checkpoints().status(Some(view.name())).await?);
         }
         Ok(rows)
@@ -325,7 +367,7 @@ impl Cqrsx {
     pub fn view<V: 'static>(&self) -> ViewQuery<'_, V> {
         ViewQuery {
             registry: &self.views,
-            types: std::marker::PhantomData,
+            types: PhantomData,
         }
     }
 
@@ -362,14 +404,13 @@ mod tests {
         assert_eq!(ids(halls.range("s-1", "s-3").await.unwrap()), ["s-1", "s-2"]);
         let unknown = cqrsx.view::<String>();
         let errors = [
-            unknown.get(&"s-1").await.unwrap_err().to_string(),
-            unknown.list().await.unwrap_err().to_string(),
-            unknown.range("a", "b").await.unwrap_err().to_string(),
+            unknown.get(&"s-1").await.unwrap_err(),
+            unknown.list().await.unwrap_err(),
+            unknown.range("a", "b").await.unwrap_err(),
         ];
         assert!(
-            errors
-                .iter()
-                .all(|error| error == "the view `alloc::string::String` is not registered"),
+            errors.iter().all(|error| matches!(error, ViewsError::Unknown(_))
+                && error.to_string() == "the view `alloc::string::String` is not registered"),
             "{errors:?}"
         );
     }

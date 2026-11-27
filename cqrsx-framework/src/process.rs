@@ -231,6 +231,10 @@ impl Cqrsx {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "projections-mongodb")]
+    use crate::mongodb::MongoDbOpenError;
+    #[cfg(feature = "event-store-postgres")]
+    use crate::postgres::PostgresOpenError;
     use crate::{
         memory::InMemory,
         settings::{Settings, SettingsError},
@@ -421,25 +425,29 @@ mod tests {
     fn an_unparsable_store_address_is_an_invalid_configuration() {
         #[cfg(feature = "event-store-postgres")]
         assert_eq!(
-            ServeError::from(BuildError::DatabaseUrl {
+            ServeError::from(BuildError::from(PostgresOpenError::Url {
                 variable: "SHOP_DATABASE_URL".into(),
                 source: sqlx::Error::Configuration("invalid port number".into()),
-            })
+            }))
             .to_string(),
             "invalid configuration: SHOP_DATABASE_URL: error with configuration: invalid port number"
         );
         #[cfg(feature = "projections-mongodb")]
         assert!(
-            ServeError::from(BuildError::MongoDbUri {
+            ServeError::from(BuildError::from(MongoDbOpenError::Uri {
                 variable: "SHOP_MONGODB_URI".into(),
                 source: ::mongodb::error::Error::custom("no scheme"),
-            })
+            }))
             .to_string()
             .starts_with("invalid configuration: SHOP_MONGODB_URI: ")
         );
         #[cfg(feature = "event-store-postgres")]
         assert_eq!(
-            ServeError::from(BuildError::MainPool(sqlx::Error::PoolTimedOut)).to_string(),
+            ServeError::from(BuildError::from(PostgresOpenError::Pool {
+                pool: "main",
+                source: sqlx::Error::PoolTimedOut,
+            }))
+            .to_string(),
             "cannot connect to PostgreSQL: pool timed out while waiting for an open connection"
         );
     }
