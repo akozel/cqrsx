@@ -270,7 +270,7 @@ impl PoolPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{Defaults, Settings};
+    use crate::settings::{ApplicationDefaults, Settings};
     use std::collections::HashMap;
 
     #[test]
@@ -297,12 +297,12 @@ mod tests {
     /// value here, as the configuration's parser saw it).
     fn statement_timeout(value: Option<String>) -> Result<StatementTimeout, SettingsError> {
         let lookup = |_: &str| None;
-        checked_timeout(&VariableReader::over("ENCORE", &lookup, &Defaults::LIBRARY), value)
+        checked_timeout(&VariableReader::over("ENCORE", &lookup, &ApplicationDefaults::LIBRARY), value)
     }
 
     fn settings(pairs: &[(&str, &str)]) -> Result<Settings, SettingsError> {
         let pairs: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Settings::from_lookup("ENCORE", |name| pairs.get(name).cloned(), &Defaults::LIBRARY)
+        Settings::from_lookup("ENCORE", |name| pairs.get(name).cloned(), &ApplicationDefaults::LIBRARY)
     }
 
     #[test]

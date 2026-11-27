@@ -18,14 +18,14 @@ use cqrsx_framework::{
         PostgresOpenError, PostgresSettings, pool::StatementTimeout,
     },
     process::{FailureCause, ServeError},
-    settings::{Defaults, Settings},
+    settings::{ApplicationDefaults, Settings},
     setup::{Setup, SetupError},
 };
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
 
 /// The connections' name of these frameworks.
-pub(crate) const SHOP: Defaults = Defaults::new("shop-test", &[]);
+pub(crate) const SHOP: ApplicationDefaults = ApplicationDefaults::new("shop-test", &[]);
 
 /// The table of the halls in PostgreSQL, in the shape `PostgresViewRepository` reads.
 pub(crate) const HALLS_TABLE: &str = "CREATE TABLE halls (view_id TEXT COLLATE \"C\" PRIMARY KEY, \

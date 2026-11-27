@@ -4,7 +4,7 @@
 // Test code: a panic is the failed check (rule 8 of .claude/rules/rust-style.md).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use cqrsx_framework::settings::{Defaults, Settings};
+use cqrsx_framework::settings::{ApplicationDefaults, Settings};
 use std::collections::BTreeMap;
 
 const README: &str = include_str!("../README.md");
@@ -29,7 +29,7 @@ fn readme_rows() -> Vec<(String, String)> {
 /// What the framework reads with no variable set: every variable (an upper-case key; the derived values have lower-case
 /// dotted keys) with the library's default.
 fn code_rows() -> BTreeMap<String, String> {
-    let settings = Settings::from_lookup("", |_| None, &Defaults::LIBRARY).unwrap();
+    let settings = Settings::from_lookup("", |_| None, &ApplicationDefaults::LIBRARY).unwrap();
     settings
         .description()
         .into_iter()

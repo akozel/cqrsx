@@ -1,6 +1,6 @@
 //! The reading of the variables of the settings: the name of a variable under the prefix, the reader that parses a value
 //! and names the variable it refuses, and the text of a duration in a description.
-use super::{Defaults, SettingsError};
+use super::{ApplicationDefaults, SettingsError};
 use std::{fmt::Display, str::FromStr, time::Duration};
 
 /// `{prefix}_{name}`, or the name alone without a prefix.
@@ -27,11 +27,11 @@ pub fn duration_text(duration: Duration) -> String {
 pub(crate) struct VariableReader<'a> {
     prefix: &'a str,
     lookup: &'a dyn Fn(&str) -> Option<String>,
-    defaults: &'a Defaults,
+    defaults: &'a ApplicationDefaults,
 }
 
 impl<'a> VariableReader<'a> {
-    pub(crate) fn over(prefix: &'a str, lookup: &'a dyn Fn(&str) -> Option<String>, defaults: &'a Defaults) -> Self {
+    pub(crate) fn over(prefix: &'a str, lookup: &'a dyn Fn(&str) -> Option<String>, defaults: &'a ApplicationDefaults) -> Self {
         Self {
             prefix,
             lookup,
@@ -44,7 +44,7 @@ impl<'a> VariableReader<'a> {
         VariableReader {
             prefix: "",
             lookup: &|_| None,
-            defaults: &Defaults::LIBRARY,
+            defaults: &ApplicationDefaults::LIBRARY,
         }
     }
 
@@ -110,7 +110,7 @@ mod tests {
 
     #[test]
     fn defaults_apply_only_where_a_variable_is_absent_and_name_variables_of_the_framework() {
-        const NODE: Defaults = Defaults::new(
+        const NODE: ApplicationDefaults = ApplicationDefaults::new(
             "shop",
             &[
                 ("NODE_NAME", "node-a"),
@@ -135,24 +135,24 @@ mod tests {
             (5, Some("node-a"), Duration::from_secs(90), "shop", "SHOP"),
             "a variable wins, a blank one is absent, the default fills in"
         );
-        const UNKNOWN: Defaults = Defaults::new("shop", &[("TICKET_LIMIT", "4")]);
+        const UNKNOWN: ApplicationDefaults = ApplicationDefaults::new("shop", &[("TICKET_LIMIT", "4")]);
         assert_eq!(
             Settings::from_lookup("SHOP", |_| None, &UNKNOWN).unwrap_err().to_string(),
             "defaults: TICKET_LIMIT is no variable of the framework"
         );
-        const BROKEN: Defaults = Defaults::new("shop", &[("SNAPSHOT_EVERY", "0")]);
+        const BROKEN: ApplicationDefaults = ApplicationDefaults::new("shop", &[("SNAPSHOT_EVERY", "0")]);
         assert_eq!(
             Settings::from_lookup("SHOP", |_| None, &BROKEN).unwrap_err().to_string(),
             "SHOP_SNAPSHOT_EVERY: must be positive"
         );
-        assert_eq!(Defaults::default(), Defaults::LIBRARY);
+        assert_eq!(ApplicationDefaults::default(), ApplicationDefaults::LIBRARY);
         assert_eq!(
-            Defaults::new("cqrsx", &[]),
-            Defaults::LIBRARY,
+            ApplicationDefaults::new("cqrsx", &[]),
+            ApplicationDefaults::LIBRARY,
             "built at run time as in a constant"
         );
         assert_eq!(
-            Settings::from_lookup("", |_| None, &Defaults::LIBRARY)
+            Settings::from_lookup("", |_| None, &ApplicationDefaults::LIBRARY)
                 .unwrap()
                 .application_name(),
             "cqrsx"
@@ -171,7 +171,7 @@ mod tests {
                 read.lock().unwrap().push(name.to_owned());
                 None
             },
-            &Defaults::LIBRARY,
+            &ApplicationDefaults::LIBRARY,
         )
         .unwrap();
         assert_eq!(settings.prefix(), "SHOP");

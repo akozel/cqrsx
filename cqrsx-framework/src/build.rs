@@ -14,7 +14,7 @@ use crate::{
     Cqrsx,
     module::Module,
     process::FailureCause,
-    settings::{Defaults, Settings, SettingsError},
+    settings::{ApplicationDefaults, Settings, SettingsError},
     setup::{Lookup, Setup, SetupError},
     stores::{EventStoreKind, ProjectionStoreKind, StoreChoice},
 };
@@ -173,7 +173,7 @@ pub struct Builder {
     settings: Option<Settings>,
     prefix: String,
     lookup: Lookup,
-    defaults: Defaults,
+    defaults: ApplicationDefaults,
     store_choice: StoreChoice,
     modules: Vec<ModuleRoot>,
     dependencies: Dependencies,
@@ -199,7 +199,7 @@ impl Builder {
             settings,
             prefix,
             lookup,
-            defaults: Defaults::LIBRARY,
+            defaults: ApplicationDefaults::LIBRARY,
             store_choice: StoreChoice::default(),
             modules: Vec::new(),
             dependencies: Dependencies::default(),
@@ -207,7 +207,7 @@ impl Builder {
     }
 
     /// The application's values where a variable is absent, and its name (`Cqrsx::from_env`, `Cqrsx::from_lookup`).
-    pub fn defaults(mut self, defaults: Defaults) -> Self {
+    pub fn defaults(mut self, defaults: ApplicationDefaults) -> Self {
         self.defaults = defaults;
         self
     }
@@ -617,7 +617,7 @@ mod tests {
             format!("{builder:?}"),
             format!(
                 "Builder {{ prefix: \"SHOP\", defaults: {:?}, projections: Some(Memory), modules: 2, dependencies: Dependencies {{ count: 0 }}, .. }}",
-                Defaults::LIBRARY
+                ApplicationDefaults::LIBRARY
             )
         );
         let setup = Setup::new("SHOP", secret, Settings::default());

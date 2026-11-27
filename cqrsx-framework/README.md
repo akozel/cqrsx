@@ -354,7 +354,7 @@ A `Builder` starts from settings of one's own (`Cqrsx::with_settings`, e.g. `Set
 variables (`Cqrsx::from_env`, `Cqrsx::from_lookup`). Every tunable is a checked value
 with a default. The framework reads its settings from variables under the
 application's prefix (`Cqrsx::from_env("SHOP")`: `SHOP_SNAPSHOT_EVERY`, …) and the task runtime's `OUTBOX_*` as they
-are, with the application's `Defaults` where a variable is absent. A variable of the prefix is trimmed and counts as
+are, with the `ApplicationDefaults` where a variable is absent. A variable of the prefix is trimmed and counts as
 absent when blank; a value that does not parse or is out of its bounds fails the build and names its variable. A
 module reads its own variables through its `Setup`, under the same prefix.
 

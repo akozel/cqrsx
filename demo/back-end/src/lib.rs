@@ -25,7 +25,7 @@ pub mod shared;
 #[cfg(test)]
 pub mod testing;
 
-use cqrsx_framework::settings::Defaults;
+use cqrsx_framework::settings::ApplicationDefaults;
 
 /// The demo's values of the framework's settings where they differ from the library's, used only when the variable is
 /// absent (`demo/.env.example` shows each), and the name of its connections (PostgreSQL's `application_name`, MongoDB's
@@ -41,7 +41,7 @@ use cqrsx_framework::settings::Defaults;
 ///   MongoDB 11–17 % more CPU per command.
 /// - The task runtime (`OUTBOX_*`): two workers and a buffer of two (Q = C), a 300 ms poll, a handler timeout of 5 s, a
 ///   lease of 30 s, a storage budget of 3 s; the lease exceeds 2·S + H + 5 s + ⌈Q/C⌉·(H + S) = 24 s.
-pub const DEMO_DEFAULTS: Defaults = Defaults::new(
+pub const DEMO_DEFAULTS: ApplicationDefaults = ApplicationDefaults::new(
     "encore-backend",
     &[
         ("DATABASE_URL", "postgresql://cqrsx:cqrsx@localhost:5434/encore"),

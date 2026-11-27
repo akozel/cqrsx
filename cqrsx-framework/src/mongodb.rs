@@ -391,7 +391,7 @@ impl ClientPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{Defaults, Settings};
+    use crate::settings::{ApplicationDefaults, Settings};
 
     #[test]
     fn the_settings_print_and_describe_their_uri_without_the_password() {
@@ -416,7 +416,7 @@ mod tests {
                 .then(|| value.map(str::to_owned))
                 .flatten()
         };
-        Settings::from_lookup("ENCORE", lookup, &Defaults::LIBRARY).map(|settings| settings.mongodb().pool_size())
+        Settings::from_lookup("ENCORE", lookup, &ApplicationDefaults::LIBRARY).map(|settings| settings.mongodb().pool_size())
     }
 
     #[test]

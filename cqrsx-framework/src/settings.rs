@@ -1,7 +1,7 @@
 //! The settings of a framework: what it builds its components with. The library's defaults are the `DEFAULT_*` constants
 //! (and the defaults of the components' own settings); [`Settings::from_lookup`] reads every setting from a variable
 //! under the application's prefix (`ENCORE_SNAPSHOT_EVERY` for the prefix `ENCORE`), the task runtime's from its own
-//! `OUTBOX_*` variables, and takes the application's [`Defaults`] where a variable is absent.
+//! `OUTBOX_*` variables, and takes the [`ApplicationDefaults`] where a variable is absent.
 #[cfg(feature = "projections-mongodb")]
 use crate::mongodb::MongoDbSettings;
 #[cfg(feature = "event-store-postgres")]
@@ -122,14 +122,14 @@ pub(crate) fn variables() -> Vec<&'static str> {
 /// `("OUTBOX_LEASE_MS", "30000")`), under the variable's name after the prefix (`OUTBOX_*` as they are), and read like
 /// it; a name the framework reads no variable of is refused when the settings are read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Defaults {
+pub struct ApplicationDefaults {
     application_name: &'static str,
     variables: &'static [(&'static str, &'static str)],
 }
 
-impl Defaults {
+impl ApplicationDefaults {
     /// The library's own: no value of the application, the name `cqrsx`.
-    pub const LIBRARY: Defaults = Defaults::new(DEFAULT_APPLICATION_NAME, &[]);
+    pub const LIBRARY: ApplicationDefaults = ApplicationDefaults::new(DEFAULT_APPLICATION_NAME, &[]);
 
     pub const fn new(application_name: &'static str, variables: &'static [(&'static str, &'static str)]) -> Self {
         Self {
@@ -151,7 +151,7 @@ impl Defaults {
     }
 }
 
-impl Default for Defaults {
+impl Default for ApplicationDefaults {
     fn default() -> Self {
         Self::LIBRARY
     }
@@ -246,7 +246,7 @@ impl Settings {
     pub fn from_lookup(
         prefix: &str,
         lookup: impl Fn(&str) -> Option<String>,
-        defaults: &Defaults,
+        defaults: &ApplicationDefaults,
     ) -> Result<Self, SettingsError> {
         let read = VariableReader::over(prefix, &lookup, defaults);
         let known = variables();
@@ -514,7 +514,7 @@ mod tests {
 
     /// What the demo of the repository sets where its variables are absent: the task runtime and the wake delay the moved
     /// tests of its configuration were written with.
-    pub(super) const DEMO: Defaults = Defaults::new(
+    pub(super) const DEMO: ApplicationDefaults = ApplicationDefaults::new(
         "encore-backend",
         &[
             ("OUTBOX_WORKER_CONCURRENCY", "2"),
