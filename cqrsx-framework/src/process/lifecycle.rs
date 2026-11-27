@@ -12,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 type TaskRuntimeExit = Result<Result<(), TaskRuntimeError>, JoinError>;
 
 /// What the server answered, a panic of any of its polls caught: the server is the application's code.
-type InboundExit = Result<io::Result<()>, Panicked>;
+type ServerExit = Result<io::Result<()>, Panicked>;
 
 /// The server panicked. The payload is dropped unread: it may hold the data the server handled.
 struct Panicked;
@@ -34,7 +34,7 @@ async fn catch_unwind<F: Future>(future: F) -> Result<F::Output, Panicked> {
 enum StopReason {
     Signal(io::Result<()>),
     Requested,
-    Inbound(InboundExit),
+    Server(ServerExit),
     TaskRuntime(TaskRuntimeExit),
 }
 
@@ -48,27 +48,27 @@ enum StopReason {
 /// What is seen first, when several are ready at once: the signal, the cancellation, the server, the task runtime.
 /// Whatever stopped first, the token is cancelled, so the server stops taking requests at once, and both components
 /// finish before the answer. When a component ended on its own, the answer is its failure (its error, its panic, or its
-/// end before the stop: `InboundStopped`, `TaskRuntimeStopped`); after the signal or the cancellation, the signal's
+/// end before the stop: `ServerStopped`, `TaskRuntimeStopped`); after the signal or the cancellation, the signal's
 /// failure, else the task runtime's, else the server's. The failures after the first are logged. A panic of the server
 /// is caught and is its failure. There is no deadline for the stop.
 ///
 /// Dropping the future after its first poll cancels the token and leaves the task runtime to finish its stop on Tokio;
 /// the server is dropped, and nothing waits for either.
-pub async fn run<Inbound, RuntimeFuture, Signal>(
-    inbound: Inbound,
+pub async fn run<Server, RuntimeFuture, Signal>(
+    server: Server,
     task_runtime: RuntimeFuture,
     shutdown: CancellationToken,
     signal: Signal,
 ) -> Result<(), ProcessError>
 where
-    Inbound: Future<Output = io::Result<()>>,
+    Server: Future<Output = io::Result<()>>,
     RuntimeFuture: Future<Output = Result<(), TaskRuntimeError>> + Send + 'static,
     Signal: Future<Output = io::Result<()>>,
 {
     let _cancel_on_exit = shutdown.clone().drop_guard();
     let runtime_task = tokio::spawn(task_runtime);
-    let inbound = catch_unwind(inbound);
-    tokio::pin!(inbound);
+    let server = catch_unwind(server);
+    tokio::pin!(server);
     tokio::pin!(signal);
     tokio::pin!(runtime_task);
 
@@ -76,34 +76,34 @@ where
         biased;
         result = &mut signal => StopReason::Signal(result),
         _ = shutdown.cancelled() => StopReason::Requested,
-        result = &mut inbound => StopReason::Inbound(result),
+        result = &mut server => StopReason::Server(result),
         result = &mut runtime_task => StopReason::TaskRuntime(result),
     };
     shutdown.cancel();
 
     match reason {
         StopReason::Signal(signal_result) => {
-            let (inbound_result, runtime_result) = tokio::join!(&mut inbound, &mut runtime_task);
+            let (server_result, runtime_result) = tokio::join!(&mut server, &mut runtime_task);
             preserve_primary_failure(
                 signal_result.map_err(ProcessError::ShutdownSignal),
-                preserve_primary_failure(expected_runtime_exit(runtime_result), expected_inbound_exit(inbound_result)),
+                preserve_primary_failure(expected_runtime_exit(runtime_result), expected_server_exit(server_result)),
             )
         }
         StopReason::Requested => {
-            let (inbound_result, runtime_result) = tokio::join!(&mut inbound, &mut runtime_task);
-            preserve_primary_failure(expected_runtime_exit(runtime_result), expected_inbound_exit(inbound_result))
+            let (server_result, runtime_result) = tokio::join!(&mut server, &mut runtime_task);
+            preserve_primary_failure(expected_runtime_exit(runtime_result), expected_server_exit(server_result))
         }
-        StopReason::Inbound(inbound_result) => {
-            let primary = match inbound_result {
-                Ok(Ok(())) => ProcessError::InboundStopped,
-                Ok(Err(error)) => ProcessError::Inbound(error),
-                Err(Panicked) => ProcessError::InboundPanicked,
+        StopReason::Server(server_result) => {
+            let primary = match server_result {
+                Ok(Ok(())) => ProcessError::ServerStopped,
+                Ok(Err(error)) => ProcessError::Server(error),
+                Err(Panicked) => ProcessError::ServerPanicked,
             };
             preserve_primary_failure(Err(primary), expected_runtime_exit((&mut runtime_task).await))
         }
         StopReason::TaskRuntime(runtime_result) => preserve_primary_failure(
             unexpected_runtime_exit(runtime_result),
-            expected_inbound_exit((&mut inbound).await),
+            expected_server_exit((&mut server).await),
         ),
     }
 }
@@ -115,7 +115,7 @@ where
 /// their checkpoints back. The answer is the first failure: the process's as [`run`] reports it, else the read side's
 /// (a panicking processor); a failure of the read side after the process's is logged.
 pub async fn run_with_processors<I, T, S>(
-    inbound: I,
+    server: I,
     task_runtime: T,
     processors: ProjectionRuntime,
     shutdown: CancellationToken,
@@ -127,7 +127,7 @@ where
     S: Future<Output = io::Result<()>>,
 {
     let read_side = tokio::spawn(processors.run(shutdown.clone()));
-    let process = run(inbound, task_runtime, shutdown, signal).await;
+    let process = run(server, task_runtime, shutdown, signal).await;
     let read_side = match read_side.await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) => Err(ReadSideStopped(error.to_string())),
@@ -150,10 +150,10 @@ fn preserve_primary_failure(primary: Result<(), ProcessError>, secondary: Result
     }
 }
 
-fn expected_inbound_exit(result: InboundExit) -> Result<(), ProcessError> {
+fn expected_server_exit(result: ServerExit) -> Result<(), ProcessError> {
     match result {
-        Ok(answer) => answer.map_err(ProcessError::Inbound),
-        Err(Panicked) => Err(ProcessError::InboundPanicked),
+        Ok(answer) => answer.map_err(ProcessError::Server),
+        Err(Panicked) => Err(ProcessError::ServerPanicked),
     }
 }
 
@@ -193,14 +193,14 @@ mod tests {
     #[tokio::test]
     async fn the_signal_stops_the_server_and_the_task_runtime_and_waits_for_both() {
         let shutdown = CancellationToken::new();
-        let inbound_shutdown = shutdown.clone();
+        let server_shutdown = shutdown.clone();
         let runtime_shutdown = shutdown.clone();
-        let inbound_stopped = Arc::new(AtomicBool::new(false));
+        let server_stopped = Arc::new(AtomicBool::new(false));
         let runtime_stopped = Arc::new(AtomicBool::new(false));
-        let inbound = {
-            let stopped = inbound_stopped.clone();
+        let server = {
+            let stopped = server_stopped.clone();
             async move {
-                wait_for_shutdown(inbound_shutdown, stopped).await;
+                wait_for_shutdown(server_shutdown, stopped).await;
                 Ok(())
             }
         };
@@ -212,24 +212,24 @@ mod tests {
             }
         };
 
-        let result = run(inbound, task_runtime, shutdown, async { Ok(()) }).await;
+        let result = run(server, task_runtime, shutdown, async { Ok(()) }).await;
 
         assert!(result.is_ok());
-        assert!(inbound_stopped.load(Ordering::SeqCst));
+        assert!(server_stopped.load(Ordering::SeqCst));
         assert!(runtime_stopped.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn a_failed_signal_still_stops_both_components_and_waits_for_them() {
         let shutdown = CancellationToken::new();
-        let inbound_shutdown = shutdown.clone();
+        let server_shutdown = shutdown.clone();
         let runtime_shutdown = shutdown.clone();
-        let inbound_stopped = Arc::new(AtomicBool::new(false));
+        let server_stopped = Arc::new(AtomicBool::new(false));
         let runtime_stopped = Arc::new(AtomicBool::new(false));
-        let inbound = {
-            let stopped = inbound_stopped.clone();
+        let server = {
+            let stopped = server_stopped.clone();
             async move {
-                wait_for_shutdown(inbound_shutdown, stopped).await;
+                wait_for_shutdown(server_shutdown, stopped).await;
                 Ok(())
             }
         };
@@ -242,10 +242,10 @@ mod tests {
         };
         let signal = async { Err(io::Error::other("signal handler failed")) };
 
-        let result = run(inbound, task_runtime, shutdown, signal).await;
+        let result = run(server, task_runtime, shutdown, signal).await;
 
         assert!(matches!(result, Err(ProcessError::ShutdownSignal(_))));
-        assert!(inbound_stopped.load(Ordering::SeqCst));
+        assert!(server_stopped.load(Ordering::SeqCst));
         assert!(runtime_stopped.load(Ordering::SeqCst));
     }
 
@@ -263,7 +263,7 @@ mod tests {
                     Ok(())
                 }
             };
-            let inbound = {
+            let server = {
                 let shutdown = shutdown.clone();
                 async move {
                     if after_the_signal {
@@ -278,8 +278,8 @@ mod tests {
                 }
                 Ok(())
             };
-            let result = run(inbound, task_runtime, shutdown, signal).await;
-            assert!(matches!(result, Err(ProcessError::InboundPanicked)), "{result:?}");
+            let result = run(server, task_runtime, shutdown, signal).await;
+            assert!(matches!(result, Err(ProcessError::ServerPanicked)), "{result:?}");
             assert!(!format!("{result:?}").contains("private_"));
             assert!(runtime_stopped.load(Ordering::SeqCst), "the task runtime drained");
         }
@@ -297,45 +297,45 @@ mod tests {
                 Ok(())
             }
         };
-        let inbound = async { Err(io::Error::other("Inbound failed")) };
+        let server = async { Err(io::Error::other("Server failed")) };
         let signal = std::future::pending();
 
-        let result = run(inbound, task_runtime, shutdown, signal).await;
+        let result = run(server, task_runtime, shutdown, signal).await;
 
-        assert!(matches!(result, Err(ProcessError::Inbound(_))));
+        assert!(matches!(result, Err(ProcessError::Server(_))));
         assert!(runtime_stopped.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn a_task_runtime_that_ends_early_stops_the_server_before_the_answer() {
         let shutdown = CancellationToken::new();
-        let inbound_shutdown = shutdown.clone();
-        let inbound_stopped = Arc::new(AtomicBool::new(false));
-        let inbound = {
-            let stopped = inbound_stopped.clone();
+        let server_shutdown = shutdown.clone();
+        let server_stopped = Arc::new(AtomicBool::new(false));
+        let server = {
+            let stopped = server_stopped.clone();
             async move {
-                wait_for_shutdown(inbound_shutdown, stopped).await;
+                wait_for_shutdown(server_shutdown, stopped).await;
                 Ok(())
             }
         };
         let task_runtime = async { Ok(()) };
         let signal = std::future::pending();
 
-        let result = run(inbound, task_runtime, shutdown, signal).await;
+        let result = run(server, task_runtime, shutdown, signal).await;
 
         assert!(matches!(result, Err(ProcessError::TaskRuntimeStopped)));
-        assert!(inbound_stopped.load(Ordering::SeqCst));
+        assert!(server_stopped.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
     async fn a_panicking_task_runtime_stops_the_server_and_is_the_failure_of_the_process() {
         let shutdown = CancellationToken::new();
-        let inbound_shutdown = shutdown.clone();
-        let inbound_stopped = Arc::new(AtomicBool::new(false));
-        let inbound = {
-            let stopped = inbound_stopped.clone();
+        let server_shutdown = shutdown.clone();
+        let server_stopped = Arc::new(AtomicBool::new(false));
+        let server = {
+            let stopped = server_stopped.clone();
             async move {
-                wait_for_shutdown(inbound_shutdown, stopped).await;
+                wait_for_shutdown(server_shutdown, stopped).await;
                 Ok(())
             }
         };
@@ -346,10 +346,10 @@ mod tests {
         };
         let signal = std::future::pending();
 
-        let result = run(inbound, task_runtime, shutdown, signal).await;
+        let result = run(server, task_runtime, shutdown, signal).await;
 
         assert!(matches!(result, Err(ProcessError::TaskRuntimeJoin(_))));
-        assert!(inbound_stopped.load(Ordering::SeqCst));
+        assert!(server_stopped.load(Ordering::SeqCst));
     }
     fn task_runtime_error() -> TaskRuntimeError {
         TaskRuntimeError::Configuration(TaskWorkerPoolConfigError::LeaseTooShort)
@@ -360,7 +360,7 @@ mod tests {
         let shutdown = CancellationToken::new();
         let (fail, failure) = tokio::sync::oneshot::channel::<()>();
         let (release, drain) = tokio::sync::oneshot::channel::<()>();
-        let (inbound_started, inbound_shutdown_started) = tokio::sync::oneshot::channel();
+        let (server_started, server_shutdown_started) = tokio::sync::oneshot::channel();
         let runtime_shutdown = shutdown.clone();
         let task_runtime = async move {
             failure.await.unwrap();
@@ -368,21 +368,21 @@ mod tests {
             drain.await.unwrap();
             Err(task_runtime_error())
         };
-        let inbound_shutdown = shutdown.clone();
-        let inbound = async move {
-            inbound_shutdown.cancelled().await;
-            inbound_started.send(()).unwrap();
+        let server_shutdown = shutdown.clone();
+        let server = async move {
+            server_shutdown.cancelled().await;
+            server_started.send(()).unwrap();
             Ok(())
         };
-        let runtime = tokio::spawn(run(inbound, task_runtime, shutdown, std::future::pending()));
+        let runtime = tokio::spawn(run(server, task_runtime, shutdown, std::future::pending()));
         fail.send(()).unwrap();
-        tokio::time::timeout(std::time::Duration::from_secs(1), inbound_shutdown_started)
+        tokio::time::timeout(std::time::Duration::from_secs(1), server_shutdown_started)
             .await
             .unwrap()
             .unwrap();
         assert!(
             !runtime.is_finished(),
-            "Inbound must observe cancellation while task_runtime still drains"
+            "Server must observe cancellation while task_runtime still drains"
         );
         release.send(()).unwrap();
         assert!(matches!(
@@ -416,7 +416,7 @@ mod tests {
         };
         assert!(matches!(
             run(async { Ok(()) }, task_runtime, shutdown, std::future::pending()).await,
-            Err(ProcessError::InboundStopped)
+            Err(ProcessError::ServerStopped)
         ));
     }
 
@@ -453,7 +453,7 @@ mod tests {
     #[tokio::test]
     async fn the_first_failure_is_the_answer_and_the_later_ones_are_logged() {
         use tracing::instrument::WithSubscriber;
-        for initiator in ["signal_failure", "signal", "token", "inbound", "task_runtime"] {
+        for initiator in ["signal_failure", "signal", "token", "server", "task_runtime"] {
             let writer = RecordingWriter::default();
             let subscriber = tracing_subscriber::fmt()
                 .with_writer(writer.clone())
@@ -465,7 +465,7 @@ mod tests {
             // a subscriber. Prime it and rebuild its interest under this capture
             // before exercising the error matrix concurrently with those tests.
             tracing::dispatcher::with_default(&dispatch, || {
-                ProcessError::InboundStopped.log("initialize log capture");
+                ProcessError::ServerStopped.log("initialize log capture");
                 tracing::callsite::rebuild_interest_cache();
             });
             writer.0.lock().unwrap().clear();
@@ -473,16 +473,16 @@ mod tests {
             if initiator == "token" {
                 shutdown.cancel();
             }
-            let inbound_shutdown = shutdown.clone();
-            let inbound = async move {
-                if initiator != "inbound" {
-                    inbound_shutdown.cancelled().await;
+            let server_shutdown = shutdown.clone();
+            let server = async move {
+                if initiator != "server" {
+                    server_shutdown.cancelled().await;
                 }
-                Err(io::Error::other("private_inbound_source"))
+                Err(io::Error::other("private_server_source"))
             };
             let runtime_shutdown = shutdown.clone();
             let task_runtime = async move {
-                if initiator == "inbound" {
+                if initiator == "server" {
                     runtime_shutdown.cancelled().await;
                 }
                 Err(task_runtime_error())
@@ -494,10 +494,10 @@ mod tests {
                     _ => std::future::pending().await,
                 }
             };
-            let result = run(inbound, task_runtime, shutdown, signal).with_subscriber(dispatch).await;
+            let result = run(server, task_runtime, shutdown, signal).with_subscriber(dispatch).await;
             match initiator {
                 "signal_failure" => assert!(matches!(result, Err(ProcessError::ShutdownSignal(_)))),
-                "inbound" => assert!(matches!(result, Err(ProcessError::Inbound(_)))),
+                "server" => assert!(matches!(result, Err(ProcessError::Server(_)))),
                 _ => assert!(matches!(result, Err(ProcessError::TaskRuntime(_)))),
             }
             let log = String::from_utf8(writer.0.lock().unwrap().clone()).unwrap();
@@ -506,11 +506,11 @@ mod tests {
                 log.matches("additional failure during process shutdown").count(),
                 if initiator == "signal_failure" { 2 } else { 1 }
             );
-            if initiator == "inbound" || initiator == "signal_failure" {
+            if initiator == "server" || initiator == "signal_failure" {
                 assert!(log.contains("TaskRuntime"));
             }
-            if initiator != "inbound" {
-                assert!(log.contains("Inbound"));
+            if initiator != "server" {
+                assert!(log.contains("Server"));
             }
         }
     }
@@ -520,11 +520,11 @@ mod tests {
         let shutdown = CancellationToken::new();
         let started = Arc::new(AtomicBool::new(false));
         let runtime_started = started.clone();
-        let inbound_started = started.clone();
+        let server_started = started.clone();
         let signal_started = started.clone();
         let process = run(
             async move {
-                inbound_started.store(true, Ordering::SeqCst);
+                server_started.store(true, Ordering::SeqCst);
                 Ok(())
             },
             async move {
@@ -607,12 +607,12 @@ mod tests {
     async fn the_answer_comes_after_both_components_have_stopped() {
         use std::time::Duration;
         use tokio::sync::oneshot;
-        for inbound_first in [false, true] {
+        for server_first in [false, true] {
             let shutdown = CancellationToken::new();
             let token = shutdown.clone();
             let process_token = shutdown.clone();
-            let (inbound_release, inbound_drain) = oneshot::channel();
-            let (inbound_stopped, inbound_finished) = oneshot::channel();
+            let (server_release, server_drain) = oneshot::channel();
+            let (server_stopped, server_finished) = oneshot::channel();
             let (task_runtime_release, task_runtime_drain) = oneshot::channel();
             let (task_runtime_stopped, task_runtime_finished) = oneshot::channel();
             let cleanup = Arc::new(AtomicBool::new(false));
@@ -621,8 +621,8 @@ mod tests {
                 let result = run(
                     async move {
                         shutdown.cancelled().await;
-                        inbound_drain.await.unwrap();
-                        inbound_stopped.send(()).unwrap();
+                        server_drain.await.unwrap();
+                        server_stopped.send(()).unwrap();
                         Ok(())
                     },
                     async move {
@@ -638,9 +638,9 @@ mod tests {
                 cleanup_started.store(true, Ordering::SeqCst);
                 result
             });
-            if inbound_first {
-                inbound_release.send(()).unwrap();
-                tokio::time::timeout(Duration::from_secs(1), inbound_finished)
+            if server_first {
+                server_release.send(()).unwrap();
+                tokio::time::timeout(Duration::from_secs(1), server_finished)
                     .await
                     .unwrap()
                     .unwrap();
@@ -656,8 +656,8 @@ mod tests {
                     .unwrap();
                 assert!(!process.is_finished());
                 assert!(!cleanup.load(Ordering::SeqCst));
-                inbound_release.send(()).unwrap();
-                inbound_finished.await.unwrap();
+                server_release.send(()).unwrap();
+                server_finished.await.unwrap();
             }
             assert!(
                 tokio::time::timeout(Duration::from_secs(1), process)
@@ -700,7 +700,7 @@ mod tests {
         let shutdown = CancellationToken::new();
         shutdown.cancel();
         let result = run(
-            async { Err(io::Error::other("inbound failure")) },
+            async { Err(io::Error::other("server failure")) },
             async { Err(task_runtime_error()) },
             shutdown,
             async { Err(io::Error::other("signal failure")) },
@@ -714,9 +714,9 @@ mod tests {
         use std::task::{Context, Poll, Waker};
         let ready = Arc::new(AtomicBool::new(false));
         let runtime_ready = ready.clone();
-        let inbound_ready = ready.clone();
-        let inbound = std::future::poll_fn(move |_| {
-            if inbound_ready.load(Ordering::SeqCst) {
+        let server_ready = ready.clone();
+        let server = std::future::poll_fn(move |_| {
+            if server_ready.load(Ordering::SeqCst) {
                 Poll::Ready(Ok(()))
             } else {
                 Poll::Pending
@@ -726,7 +726,7 @@ mod tests {
             runtime_ready.store(true, Ordering::SeqCst);
             Ok(())
         };
-        let mut process = Box::pin(run(inbound, task_runtime, CancellationToken::new(), std::future::pending()));
+        let mut process = Box::pin(run(server, task_runtime, CancellationToken::new(), std::future::pending()));
         assert!(matches!(
             process.as_mut().poll(&mut Context::from_waker(Waker::noop())),
             Poll::Pending
@@ -734,7 +734,7 @@ mod tests {
         // The task_runtime task completes before the process gets its next poll.
         tokio::task::yield_now().await;
         assert!(ready.load(Ordering::SeqCst));
-        assert!(matches!(process.await, Err(ProcessError::InboundStopped)));
+        assert!(matches!(process.await, Err(ProcessError::ServerStopped)));
     }
 
     mod processors {
@@ -836,10 +836,10 @@ mod tests {
             impl Future<Output = io::Result<()>>,
             impl Future<Output = Result<(), TaskRuntimeError>> + Send + 'static,
         ) {
-            let (inbound, runtime) = (shutdown.clone(), shutdown.clone());
+            let (server, runtime) = (shutdown.clone(), shutdown.clone());
             (
                 async move {
-                    inbound.cancelled().await;
+                    server.cancelled().await;
                     Ok(())
                 },
                 async move {
@@ -852,9 +852,9 @@ mod tests {
         #[tokio::test]
         async fn a_panicking_processor_stops_the_server_and_fails_the_process() {
             let shutdown = CancellationToken::new();
-            let (inbound, task_runtime) = components(&shutdown);
+            let (server, task_runtime) = components(&shutdown);
             let result = run_with_processors(
-                inbound,
+                server,
                 task_runtime,
                 runtime(Some(Arc::new(Panicking))),
                 shutdown.clone(),
@@ -869,14 +869,13 @@ mod tests {
         #[tokio::test]
         async fn a_requested_stop_ends_every_component_and_the_processors_last() {
             let shutdown = CancellationToken::new();
-            let (inbound, task_runtime) = components(&shutdown);
+            let (server, task_runtime) = components(&shutdown);
             let stop = shutdown.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 stop.cancel();
             });
-            let result =
-                run_with_processors(inbound, task_runtime, runtime(None), shutdown.clone(), std::future::pending()).await;
+            let result = run_with_processors(server, task_runtime, runtime(None), shutdown.clone(), std::future::pending()).await;
             assert!(result.is_ok(), "{result:?}");
         }
     }

@@ -26,7 +26,7 @@ impl Cqrsx {
 }
 
 /// Serves [`Cqrsx::router`] on `listener` until the framework stops ([`Cqrsx::stopping`]): the server of
-/// [`Builder::serve`](crate::build::Builder::serve) and the `inbound` of [`Cqrsx::run`].
+/// [`Builder::serve`](crate::build::Builder::serve) and the `server` of [`Cqrsx::run`].
 pub async fn server(listener: TcpListener, cqrsx: Arc<Cqrsx>) -> io::Result<()> {
     // axum 0.8: `with_graceful_shutdown` returns an `IntoFuture`, not a `Future`: awaiting it converts.
     ::axum::serve(listener, cqrsx.router())

@@ -5,7 +5,7 @@
 use super::event_repository::PostgresEventRepository;
 use super::{
     PostgresPools,
-    open::{open, probe, tables_to_probe},
+    open::{open_pools, probe, tables_to_probe},
     outbox::PostgresEventRepositoryWithOutbox,
     task_queue::PostgresTaskQueue,
 };
@@ -67,7 +67,7 @@ impl PostgresStores {
         let pools = match choice.pools {
             Some(pools) => pools,
             None => {
-                let pools = open(settings).await?;
+                let pools = open_pools(settings).await?;
                 probe(&pools.main, &tables_to_probe(choice.projections, views)).await?;
                 pools
             }

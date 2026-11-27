@@ -88,7 +88,7 @@ fn connection_failure_cause(error: &sqlx::Error) -> FailureCause {
 
 /// Opens the pools the settings plan, over the database of the settings, in the order main, projection, history: each
 /// opens one connection, so an unreachable database fails here.
-pub(super) async fn open(settings: &Settings) -> Result<PostgresPools, PostgresOpenError> {
+pub(super) async fn open_pools(settings: &Settings) -> Result<PostgresPools, PostgresOpenError> {
     let postgres = settings.postgres();
     let plan = postgres.pool_plan(settings.application_name());
     let connection = postgres

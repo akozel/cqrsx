@@ -34,7 +34,7 @@ impl PostgresEventRepository {
     /// }
     /// ```
     pub async fn totals<A: Aggregate>(&self) -> Result<JournalTotals, PersistenceError> {
-        let row = sqlx::query(self.query_factory.count_events())
+        let row = sqlx::query(self.sql.count_events())
             .bind(A::TYPE)
             .fetch_one(&self.pool)
             .await
@@ -63,7 +63,7 @@ impl PostgresEventRepository {
             return Err(PostgresRepositoryError::Unexpected("count cap must be positive".into()).into());
         }
         let cap = i64::try_from(cap).map_err(|error| PostgresRepositoryError::Unexpected(Box::new(error)))?;
-        let row = sqlx::query(self.query_factory.count_after())
+        let row = sqlx::query(self.sql.count_after())
             .bind(A::TYPE)
             .bind(after.to_string())
             .bind(cap)
@@ -77,7 +77,7 @@ impl PostgresEventRepository {
         &self,
         aggregate_id: &str,
     ) -> Result<Option<SerializedSnapshot>, PersistenceError> {
-        let Some(row) = sqlx::query(self.query_factory.select_snapshot())
+        let Some(row) = sqlx::query(self.sql.select_snapshot())
             .bind(A::TYPE)
             .bind(aggregate_id)
             .fetch_optional(&self.pool)
@@ -112,7 +112,7 @@ impl PostgresEventRepository {
         let page_limit = page_limit(limit)?;
         let mut page = self
             .fetch_feed(
-                sqlx::query(self.query_factory.feed_page())
+                sqlx::query(self.sql.feed_page())
                     .bind(A::TYPE)
                     .bind(after.to_string())
                     .bind(page_limit),
@@ -121,7 +121,7 @@ impl PostgresEventRepository {
         if page.len() == limit
             && let Some(last) = page.last()
         {
-            let tail = sqlx::query(self.query_factory.feed_tail())
+            let tail = sqlx::query(self.sql.feed_tail())
                 .bind(A::TYPE)
                 .bind(last.position.to_string())
                 .bind(last.event.aggregate_id.clone())
@@ -133,7 +133,7 @@ impl PostgresEventRepository {
 
     /// The greatest position written for `A`; `Position::START` without events.
     pub(super) async fn journal_head<A: Aggregate>(&self) -> Result<Position, PersistenceError> {
-        let row = sqlx::query(self.query_factory.head())
+        let row = sqlx::query(self.sql.head())
             .bind(A::TYPE)
             .fetch_optional(&self.pool)
             .await
@@ -153,7 +153,7 @@ impl PostgresEventRepository {
         limit: usize,
     ) -> Result<Vec<String>, PersistenceError> {
         let page_limit = page_limit(limit)?;
-        let mut rows = sqlx::query(self.query_factory.aggregate_ids_after())
+        let mut rows = sqlx::query(self.sql.aggregate_ids_after())
             .bind(A::TYPE)
             .bind(after)
             .bind(page_limit)

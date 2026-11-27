@@ -137,8 +137,7 @@ impl Builder {
             .await
             .map_err(|source| ServeError::Bind { addr, source })?;
         tracing::info!("{} listening on {addr}", cqrsx.settings().application_name());
-        let inbound = server(listener, cqrsx.clone());
-        Ok(cqrsx.run(inbound, shutdown_signal()).await?)
+        Ok(cqrsx.run(server(listener, cqrsx.clone()), shutdown_signal()).await?)
     }
 }
 
@@ -172,9 +171,9 @@ async fn wait_for_signal(
 
 impl Cqrsx {
     /// Runs the framework next to the task runtime (over the framework's queue, the policies of the task types) and the
-    /// projection processors until `signal` or the framework is asked to stop. `inbound` is a server over the framework
+    /// projection processors until `signal` or the framework is asked to stop. `server` is a server over the framework
     /// that ends when [`stopping`](Cqrsx::stopping) is cancelled (`cqrsx_framework::axum::server` with the feature `axum`,
-    /// or a server the application brings), or [`no_server`](Cqrsx::no_server) for a process without one: an `inbound`
+    /// or a server the application brings), or [`no_server`](Cqrsx::no_server) for a process without one: a `server`
     /// that ends before the stop is a failure of the process, and the stop waits for it. `signal` ends the process
     /// ([`shutdown_signal`], or a test's future). Then the server stops taking requests, the task runtime drains, the
     /// processors finish what is in flight and give their checkpoints back, and the pools close. The answer is `Ok` for
@@ -183,14 +182,14 @@ impl Cqrsx {
     /// the answer. The processors run once, and a stopped framework does not start again: a later call ends at once.
     pub async fn run(
         &self,
-        inbound: impl Future<Output = io::Result<()>>,
+        server: impl Future<Output = io::Result<()>>,
         signal: impl Future<Output = io::Result<()>>,
     ) -> Result<(), ProcessError> {
         let name = self.settings.application_name().to_owned();
         let shutdown = self.shutdown.clone();
         let processors = std::mem::take(&mut *lock(&self.processors, "framework processors"));
         let task_runtime = self.task_runtime(shutdown.clone());
-        let stopped = run_with_processors(inbound, task_runtime, processors, shutdown, signal).await;
+        let stopped = run_with_processors(server, task_runtime, processors, shutdown, signal).await;
         if let Err(error) = &stopped {
             error.log(&format!("{name} stopped with an error"));
         }
@@ -199,7 +198,7 @@ impl Cqrsx {
         stopped
     }
 
-    /// The `inbound` of [`run`](Cqrsx::run) for a process without a server: it waits for the framework to stop and answers
+    /// The `server` of [`run`](Cqrsx::run) for a process without a server: it waits for the framework to stop and answers
     /// `Ok`, so that the stop does not wait for a server that is not there.
     pub fn no_server(&self) -> impl Future<Output = io::Result<()>> + Send + 'static {
         let stopping = self.stopping();
@@ -281,9 +280,9 @@ mod tests {
             ServeError::from(ProcessError::ReadSide(ReadSideStopped(
                 "projection processor halls panicked".into(),
             ))),
-            ServeError::from(ProcessError::Inbound(io::Error::other("accept"))),
-            ServeError::from(ProcessError::InboundStopped),
-            ServeError::from(ProcessError::InboundPanicked),
+            ServeError::from(ProcessError::Server(io::Error::other("accept"))),
+            ServeError::from(ProcessError::ServerStopped),
+            ServeError::from(ProcessError::ServerPanicked),
             ServeError::from(ProcessError::ShutdownSignal(io::Error::other("no handler"))),
             ServeError::from(ProcessError::TaskRuntimeStopped),
         ];
@@ -320,9 +319,9 @@ mod tests {
             ("cannot bind 127.0.0.1:8080: not here", Configuration),
             ("cannot bind 127.0.0.1:8080: a privileged port", Configuration),
             ("the read side stopped: projection processor halls panicked", Runtime),
-            ("inbound adapter failed", Runtime),
-            ("inbound adapter terminated before shutdown", Runtime),
-            ("inbound adapter panicked", Runtime),
+            ("server failed", Runtime),
+            ("server terminated before shutdown", Runtime),
+            ("server panicked", Runtime),
             ("failed to observe a shutdown signal", Runtime),
             ("task runtime terminated before shutdown", Runtime),
         ];
@@ -348,19 +347,19 @@ mod tests {
         );
         let error = ServeError::Build(BuildError::NoJournal);
         assert_eq!(error.exit_code(), Configuration.exit_code());
-        assert_eq!(ProcessError::InboundStopped.exit_code(), Runtime.exit_code());
+        assert_eq!(ProcessError::ServerStopped.exit_code(), Runtime.exit_code());
     }
 
-    /// A framework in memory with both modules, run with the server `inbound` makes and with `signal`, until it stops by
+    /// A framework in memory with both modules, run with the server `server` makes and with `signal`, until it stops by
     /// itself: its answer, after the processors gave their checkpoints back.
-    async fn stopped_with<I, S>(inbound: impl FnOnce(CancellationToken) -> I, signal: S) -> Result<(), ProcessError>
+    async fn stopped_with<I, S>(server: impl FnOnce(CancellationToken) -> I, signal: S) -> Result<(), ProcessError>
     where
         I: Future<Output = io::Result<()>>,
         S: Future<Output = io::Result<()>>,
     {
         let (cqrsx, _) = framework().await;
         let checkpoints = cqrsx.checkpoints().unwrap().clone();
-        let answer = tokio::time::timeout(Duration::from_secs(10), cqrsx.run(inbound(cqrsx.stopping()), signal))
+        let answer = tokio::time::timeout(Duration::from_secs(10), cqrsx.run(server(cqrsx.stopping()), signal))
             .await
             .expect("a failed component stops the process");
         let rows = checkpoints.status(None).await.unwrap();
@@ -373,9 +372,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_component_stops_the_process_and_is_the_answer_of_run() {
         let failed = stopped_with(|_| ready(Err(io::Error::other("accept"))), pending()).await;
-        assert!(matches!(failed, Err(ProcessError::Inbound(_))), "{failed:?}");
+        assert!(matches!(failed, Err(ProcessError::Server(_))), "{failed:?}");
         let ended = stopped_with(|_| ready(Ok(())), pending()).await;
-        assert!(matches!(ended, Err(ProcessError::InboundStopped)), "{ended:?}");
+        assert!(matches!(ended, Err(ProcessError::ServerStopped)), "{ended:?}");
         let until_stopped = |stopping: CancellationToken| async move {
             stopping.cancelled().await;
             Ok(())

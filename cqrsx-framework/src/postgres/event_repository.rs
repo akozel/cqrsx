@@ -4,10 +4,10 @@
 //! feed and a count. The writes of the framework go through the outbox ([`super::outbox`]), which adds the tasks.
 
 mod read;
-mod sql_query;
+mod sql_texts;
 mod write;
 
-use self::sql_query::SqlTexts;
+use self::sql_texts::SqlTexts;
 #[cfg(feature = "operation-utils")]
 use crate::{operation_utils::JournalSize, views::JournalTotals};
 use crate::{
@@ -39,17 +39,13 @@ const DEFAULT_SNAPSHOT_TABLE: &str = "snapshots";
 #[must_use]
 pub struct PostgresEventRepository {
     pool: Pool<Postgres>,
-    query_factory: Arc<SqlTexts>,
+    sql: Arc<SqlTexts>,
 }
 
 impl EventRepository for PostgresEventRepository {
     async fn events<A: Aggregate>(&self, aggregate_id: &str) -> Result<Vec<SerializedEvent>, PersistenceError> {
-        self.fetch_events(
-            sqlx::query(self.query_factory.select_events())
-                .bind(A::TYPE)
-                .bind(aggregate_id),
-        )
-        .await
+        self.fetch_events(sqlx::query(self.sql.select_events()).bind(A::TYPE).bind(aggregate_id))
+            .await
     }
 
     async fn events_after<A: Aggregate>(
@@ -57,7 +53,7 @@ impl EventRepository for PostgresEventRepository {
         aggregate_id: &str,
         after_sequence: usize,
     ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-        let query = sqlx::query(self.query_factory.select_events_after())
+        let query = sqlx::query(self.sql.select_events_after())
             .bind(A::TYPE)
             .bind(aggregate_id)
             .bind(encode_bigint(after_sequence)?);
@@ -104,14 +100,14 @@ impl PostgresEventRepository {
     pub fn new(pool: Pool<Postgres>) -> Self {
         Self {
             pool,
-            query_factory: Arc::new(SqlTexts::new(DEFAULT_EVENT_TABLE, DEFAULT_SNAPSHOT_TABLE)),
+            sql: Arc::new(SqlTexts::new(DEFAULT_EVENT_TABLE, DEFAULT_SNAPSHOT_TABLE)),
         }
     }
 
     /// Whether `other` uses the very SQL texts of this repository (a clone of it), not a copy of them.
     #[cfg(test)]
     pub(crate) fn shares_queries_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.query_factory, &other.query_factory)
+        Arc::ptr_eq(&self.sql, &other.sql)
     }
 }
 
@@ -202,7 +198,7 @@ mod configuration_tests {
         let repository = PostgresEventRepository::new(pool.clone());
         let clone = repository.clone();
         assert!(repository.shares_queries_with(&clone));
-        assert!(clone.query_factory.select_events().contains("FROM events"));
+        assert!(clone.sql.select_events().contains("FROM events"));
         pool.close().await;
     }
 }

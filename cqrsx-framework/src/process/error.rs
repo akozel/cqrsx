@@ -15,12 +15,12 @@ use tracing::error;
 pub enum ProcessError {
     #[error("failed to observe a shutdown signal")]
     ShutdownSignal(#[source] io::Error),
-    #[error("inbound adapter failed")]
-    Inbound(#[source] io::Error),
-    #[error("inbound adapter terminated before shutdown")]
-    InboundStopped,
-    #[error("inbound adapter panicked")]
-    InboundPanicked,
+    #[error("server failed")]
+    Server(#[source] io::Error),
+    #[error("server terminated before shutdown")]
+    ServerStopped,
+    #[error("server panicked")]
+    ServerPanicked,
     #[error("task runtime task failed")]
     TaskRuntimeJoin(#[source] JoinError),
     #[error("task runtime failed")]
@@ -37,7 +37,7 @@ impl fmt::Debug for ProcessError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ShutdownSignal(error) => f.debug_struct("ShutdownSignal").field("kind", &error.kind()).finish(),
-            Self::Inbound(error) => f.debug_struct("Inbound").field("kind", &error.kind()).finish(),
+            Self::Server(error) => f.debug_struct("Server").field("kind", &error.kind()).finish(),
             Self::TaskRuntime(error) => f.debug_tuple("TaskRuntime").field(error).finish(),
             Self::TaskRuntimeJoin(error) => f
                 .debug_struct("TaskRuntimeJoin")
@@ -46,7 +46,7 @@ impl fmt::Debug for ProcessError {
                 .field("cancelled", &error.is_cancelled())
                 .finish(),
             Self::ReadSide(error) => f.debug_tuple("ReadSide").field(error).finish(),
-            Self::InboundStopped | Self::InboundPanicked | Self::TaskRuntimeStopped => fmt::Display::fmt(self, f),
+            Self::ServerStopped | Self::ServerPanicked | Self::TaskRuntimeStopped => fmt::Display::fmt(self, f),
         }
     }
 }
@@ -59,9 +59,9 @@ impl ProcessError {
             Self::TaskRuntime(TaskRuntimeError::Configuration(_)) => FailureCause::Configuration,
             Self::TaskRuntime(TaskRuntimeError::WorkerRestartLimit { .. })
             | Self::ShutdownSignal(_)
-            | Self::Inbound(_)
-            | Self::InboundStopped
-            | Self::InboundPanicked
+            | Self::Server(_)
+            | Self::ServerStopped
+            | Self::ServerPanicked
             | Self::TaskRuntimeJoin(_)
             | Self::TaskRuntimeStopped
             | Self::ReadSide(_) => FailureCause::Runtime,
@@ -122,7 +122,7 @@ mod tests {
 
         let (_, log) = crate::test_support::capture(async {
             for error in [
-                ProcessError::Inbound(io::Error::new(io::ErrorKind::PermissionDenied, "private_io_source")),
+                ProcessError::Server(io::Error::new(io::ErrorKind::PermissionDenied, "private_io_source")),
                 ProcessError::ShutdownSignal(io::Error::other("private_signal_source")),
                 ProcessError::TaskRuntime(TaskRuntimeError::Configuration(TaskWorkerPoolConfigError::LeaseTooShort)),
             ] {

@@ -39,7 +39,7 @@ impl PostgresEventRepository {
         events: &[SerializedEvent],
     ) -> Result<(), PostgresRepositoryError> {
         let mut tx: Transaction<'_, Postgres> = sqlx::Acquire::begin(&self.pool).await?;
-        insert_events::<A>(self.query_factory.insert_event(), &mut tx, events).await?;
+        insert_events::<A>(self.sql.insert_event(), &mut tx, events).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -50,8 +50,8 @@ impl PostgresEventRepository {
         events: &[SerializedEvent],
     ) -> Result<(), PostgresRepositoryError> {
         let mut tx: Transaction<'_, Postgres> = sqlx::Acquire::begin(&self.pool).await?;
-        insert_events::<A>(self.query_factory.insert_event(), &mut tx, events).await?;
-        let result = sqlx::query(self.query_factory.insert_snapshot())
+        insert_events::<A>(self.sql.insert_event(), &mut tx, events).await?;
+        let result = sqlx::query(self.sql.insert_snapshot())
             .bind(A::TYPE)
             .bind(&snapshot.aggregate_id)
             .bind(encode_bigint(snapshot.last_sequence)?)
@@ -72,8 +72,8 @@ impl PostgresEventRepository {
         events: &[SerializedEvent],
     ) -> Result<(), PostgresRepositoryError> {
         let mut tx: Transaction<'_, Postgres> = sqlx::Acquire::begin(&self.pool).await?;
-        insert_events::<A>(self.query_factory.insert_event(), &mut tx, events).await?;
-        let result = sqlx::query(self.query_factory.update_snapshot())
+        insert_events::<A>(self.sql.insert_event(), &mut tx, events).await?;
+        let result = sqlx::query(self.sql.update_snapshot())
             .bind(A::TYPE)
             .bind(&snapshot.aggregate_id)
             .bind(encode_bigint(snapshot.last_sequence)?)

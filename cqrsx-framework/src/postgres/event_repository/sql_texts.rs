@@ -153,9 +153,9 @@ mod tests {
     use super::*;
     #[test]
     fn the_sql_texts_name_the_tables_of_the_repository() {
-        let query_factory = SqlTexts::new("my_events", "my_snapshots");
+        let sql = SqlTexts::new("my_events", "my_snapshots");
         assert_eq!(
-            query_factory.select_events(),
+            sql.select_events(),
             "
 SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata
   FROM my_events
@@ -163,33 +163,33 @@ SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payloa
   ORDER BY sequence"
         );
         assert_eq!(
-            query_factory.insert_event(),
+            sql.insert_event(),
             "
 INSERT INTO my_events (aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata)
 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (aggregate_type, aggregate_id, sequence) DO NOTHING"
         );
         assert_eq!(
-            query_factory.insert_snapshot(),
+            sql.insert_snapshot(),
             "
 INSERT INTO my_snapshots (aggregate_type, aggregate_id, last_sequence, revision, payload)
 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
         );
         assert_eq!(
-            query_factory.update_snapshot(),
+            sql.update_snapshot(),
             "
 UPDATE my_snapshots
   SET last_sequence= $3 , payload= $6, revision= $4
   WHERE aggregate_type= $1 AND aggregate_id= $2 AND revision= $5"
         );
         assert_eq!(
-            query_factory.select_snapshot(),
+            sql.select_snapshot(),
             "
 SELECT aggregate_type, aggregate_id, last_sequence, revision, payload
   FROM my_snapshots
   WHERE aggregate_type = $1 AND aggregate_id = $2"
         );
         assert_eq!(
-            query_factory.select_events_after(),
+            sql.select_events_after(),
             "
 SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata
   FROM my_events
@@ -197,7 +197,7 @@ SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payloa
   ORDER BY sequence"
         );
         assert_eq!(
-            query_factory.feed_page(),
+            sql.feed_page(),
             "
 SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata, tx::text AS position
   FROM my_events
@@ -206,7 +206,7 @@ SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payloa
   LIMIT $3"
         );
         assert_eq!(
-            query_factory.feed_tail(),
+            sql.feed_tail(),
             "
 SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata, tx::text AS position
   FROM my_events
@@ -214,7 +214,7 @@ SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payloa
   ORDER BY aggregate_id, sequence"
         );
         assert_eq!(
-            query_factory.head(),
+            sql.head(),
             "
 SELECT tx::text AS position
   FROM my_events
@@ -223,7 +223,7 @@ SELECT tx::text AS position
   LIMIT 1"
         );
         assert_eq!(
-            query_factory.aggregate_ids_after(),
+            sql.aggregate_ids_after(),
             "
 SELECT DISTINCT aggregate_id
   FROM my_events
