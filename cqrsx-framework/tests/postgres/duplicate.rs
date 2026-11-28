@@ -89,7 +89,6 @@ fn task_id(id: &str, command_id: CommandId) -> Uuid {
     Causation {
         command_id,
         correlation_id: command_id,
-        causation_id: command_id.into(),
     }
     .task_id(Ledger::TYPE, id, &format(), 0)
 }

@@ -206,18 +206,17 @@ fn claim(task: &NewTask, number: i32) -> TaskAttempt {
     .unwrap()
 }
 
-/// The wallet step: the task's payload becomes the wallet's command, which continues the task's chain; its
-/// causation and the tasks the wallet's reactions planned.
+/// The wallet step: the task's payload becomes the wallet's command, which has the id of the task and continues its
+/// chain; its causation and the tasks the wallet's reactions planned.
 async fn record_in_wallet(
     wallets: &StoreCommandExecutor<Wallet, EventSourcedStore<MemoryEventRepository, Wallet>>,
     attempt: &TaskAttempt,
 ) -> Result<(Causation, Vec<NewTask>), CommandError<AlreadyRecorded>> {
     let step: RecordInWallet = serde_json::from_value(attempt.payload().clone()).unwrap();
-    let (command_id, metadata) = (CommandId::generate(), CommandMetadata::from_task(attempt));
+    let (command_id, metadata) = (CommandId::from(attempt.task_id()), CommandMetadata::from_task(attempt));
     let causation = Causation {
         command_id,
         correlation_id: metadata.correlation_id().unwrap(),
-        causation_id: attempt.task_id(),
     };
     let report = wallets
         .execute_with_metadata(&step.fan, command_id, step.ticket, metadata)
@@ -247,7 +246,6 @@ async fn reactions_plan_across_two_aggregates_with_the_policy_of_each_task_type(
     let root = Causation {
         command_id,
         correlation_id: command_id,
-        causation_id: command_id.into(),
     };
     let book = Book {
         seat: "A1".into(),
@@ -307,14 +305,18 @@ async fn reactions_plan_across_two_aggregates_with_the_policy_of_each_task_type(
             json!(root.correlation_id),
             "the chain keeps its correlation"
         );
-        assert_eq!(task.metadata()["causation_id"], json!(step.id()), "caused by the step");
+        assert_eq!(
+            task.metadata()["command_id"],
+            json!(step.id()),
+            "planned by the command of the step"
+        );
     }
 
-    // The runtime delivers the step again (a lease expired): the wallet refuses the repeat and nothing more is
-    // published.
+    // The runtime delivers the step again (a lease expired): the command has the id of the step, so it is a duplicate
+    // and nothing more is published.
     assert_eq!(
         record_in_wallet(&wallets, &claim(step, 2)).await.map(|(_, tasks)| tasks),
-        Err(CommandError::Rejected(AlreadyRecorded))
+        Err(CommandError::Duplicate { sequence: 1 })
     );
     assert_eq!((journal.outbox::<Show>().len(), journal.outbox::<Wallet>().len()), (1, 3));
 }

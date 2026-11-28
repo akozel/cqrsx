@@ -91,7 +91,7 @@
 //! let (before, mut state) = (Order::default(), Order::default());
 //! state.apply(event.clone());
 //! let command_id = CommandId::generate();
-//! let causation = Causation { command_id, correlation_id: command_id, causation_id: command_id.into() };
+//! let causation = Causation { command_id, correlation_id: command_id };
 //! let decision = Decision {
 //!     aggregate_id: &"o-1".into(),
 //!     before: &before,
@@ -389,7 +389,6 @@ mod tests {
         Causation {
             command_id,
             correlation_id: command_id,
-            causation_id: command_id.into(),
         }
     }
 
@@ -400,7 +399,6 @@ mod tests {
         let causation = Causation {
             command_id: CommandId::from(Uuid::nil()),
             correlation_id: CommandId::from(Uuid::nil()),
-            causation_id: Uuid::nil(),
         };
         let decision = Decision::<Counter> {
             aggregate_id: &"c-1".into(),
@@ -509,7 +507,6 @@ mod tests {
                 "tenant": "t-1",
                 "command_id": causation.command_id.to_string(),
                 "correlation_id": causation.correlation_id.to_string(),
-                "causation_id": causation.causation_id.to_string(),
             }),
             "the application keys stay, a stale causation key is replaced"
         );

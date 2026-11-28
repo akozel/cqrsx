@@ -1,6 +1,5 @@
-//! A fan ledger over a journal in memory, task attempts and their contexts, and the facts and commands of decisions
+//! A fan ledger over a journal in memory, task attempts and their commands, and the facts and commands of decisions
 //! built by hand, for the tests of the ledger's tasks and reactions.
-use crate::fan::application::policies::CHAIN_RETRY_AFTER;
 use crate::{
     fan::{
         application::record_ticket::RecordTicketV1,
@@ -18,7 +17,7 @@ use cqrsx::{
     reactions::ReactionsPlanner,
     task::{Task, attempt::TaskAttempt},
     testing::command_executor::TestCommandExecutor,
-    worker::context::{Executors, TaskContext},
+    worker::context::{Executors, TaskCommand},
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -39,9 +38,10 @@ pub fn attempt<P: Task>(payload: &P, correlation_id: Uuid) -> TaskAttempt {
     TaskAttempt::try_first(payload, json!({ "correlation_id": correlation_id })).unwrap()
 }
 
-/// The context of a step of the ledger: `attempt`, the step's pause, `fans` as the ledgers' executor.
-pub fn steps<E: CommandExecutor<Fan> + 'static>(fans: &Arc<E>, attempt: TaskAttempt) -> TaskContext {
-    TaskContext::new(attempt, CHAIN_RETRY_AFTER).with_executors(Executors::default().register::<Fan, E>(fans.clone()).unwrap())
+/// The command of a step of the ledger: that of `attempt`, run by `fans` as the ledgers' executor. Called again with
+/// the same attempt, it is the same task delivered again.
+pub fn command<E: CommandExecutor<Fan> + 'static>(fans: &Arc<E>, attempt: &TaskAttempt) -> TaskCommand {
+    TaskCommand::new(attempt, Executors::default().register::<Fan, E>(fans.clone()).unwrap())
 }
 
 /// Fox's ledger for the Radiohead concert: the stream `ticket()` lands in.

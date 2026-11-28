@@ -31,7 +31,7 @@ use std::{
 
 impl Cqrsx {
     /// Installs the executor of `A` over the framework's journal, with the rules its module registered: one per aggregate
-    /// type, shared by the entry points (`execute`) and the task handlers (`ctx.execute`).
+    /// type, shared by the entry points (`execute`) and the commands of the task handlers (`TaskCommand`).
     pub(crate) fn install_aggregate<A>(&mut self, rules: A::Rules) -> Result<(), BuildError>
     where
         A: Reactions + Clone + 'static,

@@ -4,6 +4,7 @@
 use crate::modules::*;
 use cqrsx::{
     command::{CommandError, causation::CORRELATION_ID},
+    domain::aggregate::Aggregate,
     domain::command::CommandId,
     journal::repository::EventRepository,
     memory::task_queue::TaskStatus,
@@ -89,6 +90,52 @@ async fn the_box_office_and_the_wallets_run_through_their_modules_in_memory() {
     assert_eq!(hall.view.seats, BTreeMap::from([("A1".to_owned(), "fox".to_owned())]));
     #[cfg(feature = "operation-utils")]
     assert_eq!(cqrsx.views().verify("halls").await.unwrap().differences, []);
+}
+
+#[tokio::test]
+async fn the_chain_of_a_booking_is_read_back_from_its_mail_to_its_first_command_by_two_ids_in_memory() {
+    let cqrsx = Cqrsx::from_lookup("SHOP", |_| None)
+        .event_store(InMemory)
+        .projections(InMemory)
+        .module(box_office)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    let booking_id = Uuid::now_v7();
+    let book = BookSeat {
+        seat: "A1".into(),
+        fan: "fox".into(),
+        booking_id,
+    };
+    cqrsx.execute::<Show>(&"s-1".into(), booking_id.into(), book).await.unwrap();
+    assert_eq!(cqrsx.run_tasks().await.unwrap(), 2);
+
+    let tasks: Vec<TaskRow> = cqrsx
+        .outbox()
+        .unwrap()
+        .tasks()
+        .into_iter()
+        .map(|task| TaskRow {
+            task_type: task.entry.task.format().task_type().to_owned(),
+            id: task.entry.task.id(),
+            metadata: task.entry.task.metadata().clone(),
+        })
+        .collect();
+    let journal = cqrsx.journal().unwrap();
+    let mut events = Vec::new();
+    for (aggregate_type, id) in [(Show::TYPE, "s-1"), (Wallet::TYPE, "fox")] {
+        let stored = match aggregate_type {
+            Show::TYPE => journal.events::<Show>(id).await.unwrap(),
+            _ => journal.events::<Wallet>(id).await.unwrap(),
+        };
+        events.extend(stored.into_iter().map(|event| EventRow {
+            aggregate_type: aggregate_type.to_owned(),
+            command_id: event.command_id.into(),
+            correlation_id: event.correlation_id.into(),
+        }));
+    }
+    assert_eq!(walk_the_chain_from_the_mail_to_the_booking(&tasks, &events), booking_id);
 }
 
 #[cfg(feature = "operation-utils")]

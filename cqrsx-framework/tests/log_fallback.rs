@@ -29,7 +29,7 @@ use cqrsx::{
     worker::{
         TaskResult,
         adapter::TaskAdapter,
-        context::TaskContext,
+        context::{TaskCommand, TaskContext},
         dispatcher::TaskDispatcher,
         executor::default_executor::DefaultTaskExecutor,
         queue::{
@@ -129,7 +129,7 @@ impl TaskAdapter for FailingAdapter {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![format()]
     }
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         TaskResult::fail("private_handler_reason")
     }
 }

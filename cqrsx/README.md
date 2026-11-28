@@ -52,11 +52,12 @@ The [typical scenario](../doc/typical_scenario.md) follows a cancellation throug
   fell behind stays a correct prefix of its history until the processor rebuilds it from that history.
 - **A projection gets a key's events in journal order**, possibly several commands per call;
   `max_batch = 1` turns the batches off.
-- **Task handlers are at-least-once.** Make the effect repeat-safe (the task id is a ready idempotency
-  key), answer `TaskResult::retry` when it is worth another attempt and `TaskResult::fail` when it is not. The
-  pause before the next attempt is the policy of the task's type, applied by the runtime; the handler only tells it
-  (`ctx.retry_pause()`). A command to another aggregate is `ctx.execute::<A>(..)`: it continues the task's
-  causation, and its conflict or unavailability retries the task.
+- **Task handlers are at-least-once.** Make an external effect repeat-safe (the task id is a ready idempotency key),
+  answer `TaskResult::retry` when it is worth another attempt and `TaskResult::fail` when it is not. The pause before
+  the next attempt is the policy of the task's type, applied by the runtime; the handler only tells it
+  (`ctx.retry_pause()`). A handler runs one command at most, `command.execute::<A>(..)` of the `TaskCommand` it takes
+  by value: the command has the id of the task and continues the task's chain, so the aggregate applies it once and a
+  task delivered again is answered a duplicate; its conflict or unavailability retries the task.
 - **One executor per aggregate type and process.** Two executors of one type order nothing between them;
   the store's optimistic check still decides, like between two processes.
 - **Do not cancel a command's future while its commit is in flight.** The events and their tasks may land while
@@ -79,10 +80,11 @@ same answer as an `Outcome`. A task handler answers a `TaskResult`.
 | `TaskResult::retry(reason)` | not now | another attempt after the pause of the task type's policy; the last attempt of its budget fails the task |
 | `TaskResult::fail(reason)` | no attempt will help | the task stays failed until an operator requeues it ([retrying a failed task](../cqrsx-framework/README.md#retrying-a-failed-task)) |
 
-The answer of `ctx.execute::<A>(..)` converts into a `TaskResult` with `.into()`: accepted and a duplicate are done, a
-rejection fails the task with its code, a conflict or unavailability retries it. A handler that panics or outlives the
-handler timeout is retried like `retry`, with the reason `handler panicked` or `handler timed out`. The errors of
-building and running a framework are in [its README](../cqrsx-framework/README.md#errors-of-building-and-serving).
+The answer of `command.execute::<A>(..)` converts into a `TaskResult` with `.into()`: accepted and a duplicate are
+done, a rejection fails the task with its code, a conflict or unavailability retries it. A handler that panics or
+outlives the handler timeout is retried like `retry`, with the reason `handler panicked` or `handler timed out`. The
+errors of building and running a framework are in
+[its README](../cqrsx-framework/README.md#errors-of-building-and-serving).
 
 ## Testing
 
@@ -91,7 +93,7 @@ building and running a framework are in [its README](../cqrsx-framework/README.m
 | `TestFramework` | `cqrsx` (feature `test-utils`) | Aggregate given/when/then tests of a decision and a rejection, without a runtime. |
 | `TestCommandExecutor` | `cqrsx` (feature `test-utils`) | Use-case tests over a journal in memory, or a store of the test's own. |
 | `UnavailableStore` | `cqrsx` (feature `test-utils`) | An aggregate store that is never reachable, for the unavailable branches. |
-| `TaskContext::new` | `cqrsx` | Exercise a handler with an attempt, a retry pause, dependencies and executors. |
+| `TaskContext::new`, `TaskCommand::new` | `cqrsx` (`TaskCommand::new`: feature `test-utils`) | Exercise a handler with an attempt, a retry pause and dependencies, and its command with the executors. |
 | `MemoryEventRepository`, `MemoryTaskQueue`, `MemoryCheckpointStore`, `MemoryViewRepository` | `cqrsx` (feature `test-utils`) | The stores in memory (`cqrsx::memory`): the journal with its outbox, the task queue over that outbox (inspect its delivery and settlement), the checkpoints and the views. |
 | `event_store(InMemory)`, `projections(InMemory)` | `cqrsx-framework` | A whole application over stores in memory: with the framework's feature `test-utils` (a dev-dependency), `run_tasks()` runs the due tasks and `catch_up()` waits for the views; a test's `.provide` replaces a dependency by type. |
 

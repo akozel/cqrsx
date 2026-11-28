@@ -198,7 +198,8 @@ fn claim(task: &NewTask, number: i32) -> TaskAttempt {
     .unwrap()
 }
 
-/// The wallet step: the task's payload becomes the wallet's command, which continues the task's chain.
+/// The wallet step: the task's payload becomes the wallet's command, which has the id of the task and continues its
+/// chain.
 async fn record_in_wallet(
     wallets: &StoreCommandExecutor<Wallet, EventSourcedStore<MemoryEventRepository, Wallet>>,
     attempt: &TaskAttempt,
@@ -206,7 +207,7 @@ async fn record_in_wallet(
     let step: RecordInWallet = serde_json::from_value(attempt.payload().clone()).unwrap();
     let metadata = CommandMetadata::from_task(attempt);
     let report = wallets
-        .execute_with_metadata(&step.fan, CommandId::generate(), step.ticket, metadata)
+        .execute_with_metadata(&step.fan, CommandId::from(attempt.task_id()), step.ticket, metadata)
         .await?;
     Ok(report.tasks)
 }
@@ -233,7 +234,6 @@ async fn a_process_plans_across_two_aggregates_and_the_chain_keeps_its_correlati
     let root = Causation {
         command_id,
         correlation_id: command_id,
-        causation_id: command_id.into(),
     };
     let booking = shows
         .execute(
@@ -268,16 +268,16 @@ async fn a_process_plans_across_two_aggregates_and_the_chain_keeps_its_correlati
         "the chain keeps its correlation"
     );
     assert_eq!(
-        stamped["causation_id"],
+        stamped["command_id"],
         first.id().to_string(),
-        "the mail was caused by the first task"
+        "the mail was planned by the command of the first task"
     );
 
-    // The runtime delivers the first task again (a lease expired): the wallet refuses the repeat, and the
-    // process publishes no second mail.
+    // The runtime delivers the first task again (a lease expired): the command has the id of the task, so it is a
+    // duplicate, and the process publishes no second mail.
     assert_eq!(
         record_in_wallet(&wallets, &claim(first, 2)).await,
-        Err(CommandError::Rejected(AlreadyRecorded))
+        Err(CommandError::Duplicate { sequence: 1 })
     );
     assert_eq!(journal.outbox::<Show>().len(), 1);
     assert_eq!(journal.outbox::<Wallet>().len(), 1);

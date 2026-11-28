@@ -104,7 +104,7 @@ mod tests {
     use crate::worker::{
         TaskResult,
         adapter::TaskAdapter,
-        context::TaskContext,
+        context::{TaskCommand, TaskContext},
         queue::storage_config::TaskStorageConfig,
         test_support::{Queue, format},
     };
@@ -128,7 +128,7 @@ mod tests {
         fn formats(&self) -> Vec<TaskFormat> {
             self.formats.clone()
         }
-        async fn invoke(&self, _: &TaskContext) -> TaskResult {
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
             TaskResult::Done
         }
     }

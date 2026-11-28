@@ -77,14 +77,16 @@ pub fn derive_rejection(input: TokenStream) -> TokenStream {
 }
 
 /// A task handler written as a function: `#[task_handler] async fn issue_refund(task: IssueRefund, ctx: &TaskContext,
-/// mail: &Mailer) -> TaskResult`. The function becomes a value of its name (a unit struct) that implements
-/// `cqrsx::worker::TaskHandler<IssueRefund>`, registered as `.handler(issue_refund)`; the function itself is its
-/// method `call`, for a test to call with its task, a context and its dependencies. The first parameter is the task, by
-/// value; `&TaskContext` is the attempt's context, wherever it stands; every other `&D` is a dependency, taken from
-/// the context by its type and listed in `TaskHandler::DEPENDENCIES`, so the assembly refuses a handler whose
-/// dependency nobody provided. A function that is not `async`, generic, a method, without a task, with a task by
-/// reference, a dependency by value or without a result, and arguments to the attribute, do not compile. Examples:
-/// `cqrsx::worker::TaskHandler`.
+/// mail: &Mailer) -> TaskResult`, or, for a task that runs a command, `#[task_handler] async fn record_ticket(task:
+/// RecordTicket, command: TaskCommand) -> TaskResult`. The function becomes a value of its name (a unit struct) that
+/// implements `cqrsx::worker::TaskHandler<IssueRefund>`, registered as `.handler(issue_refund)`; the function itself is
+/// its method `call`, for a test to call with its task, its command, a context and its dependencies. The first
+/// parameter is the task, by value; `TaskCommand`, by value, is the one command of the task (one at most), and
+/// `&TaskContext` is the attempt's context, each wherever it stands; every other `&D` is a dependency, taken from the
+/// context by its type and listed in `TaskHandler::DEPENDENCIES`, so the assembly refuses a handler whose dependency
+/// nobody provided. A function that is not `async`, generic, a method, without a task, with a task by reference, a
+/// command by reference or given twice, a dependency by value or without a result, and arguments to the attribute, do
+/// not compile. Examples: `cqrsx::worker::TaskHandler`.
 #[proc_macro_attribute]
 pub fn task_handler(attribute: TokenStream, item: TokenStream) -> TokenStream {
     run_attribute(task_handler::expand_task_handler, &attribute.into(), item.into()).into()

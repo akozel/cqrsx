@@ -3,7 +3,7 @@ use cqrsx::task::{attempt::TaskAttempt, format::TaskFormat};
 use cqrsx::worker::{
     TaskHandler, TaskResult,
     adapter::{TaskAdapter, json::JsonTaskAdapter},
-    context::TaskContext,
+    context::{TaskCommand, TaskContext},
     dispatcher::TaskDispatcher,
     executor::{TaskExecutor, default_executor::DefaultTaskExecutor},
     queue::{
@@ -102,7 +102,7 @@ impl cqrsx::task::Task for Payload {
 }
 struct Handler;
 impl TaskHandler<Payload> for Handler {
-    async fn handle(&self, _: Payload, _: &TaskContext) -> TaskResult {
+    async fn handle(&self, _: Payload, _: &TaskContext, _: TaskCommand) -> TaskResult {
         TaskResult::Done
     }
 }

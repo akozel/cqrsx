@@ -6,16 +6,14 @@ use crate::{
 };
 use serde_json::Value;
 use std::collections::HashMap;
-use uuid::Uuid;
 
 /// What a caller may give with a command besides its id: the chain the command continues and the application's
 /// metadata.
 ///
 /// By default the command starts a chain (its correlation id is its own id) and has no metadata. A command a task's
-/// handler issues continues the task's chain ([`from_task`](Self::from_task)): same correlation id, caused by the
-/// task. The application's entries ([`with_entries`](Self::with_entries)) are stored with every event the command
-/// commits; the framework neither reads them nor names their keys. The core stamps the command's causation on the
-/// tasks it plans.
+/// handler issues continues the task's chain ([`from_task`](Self::from_task)): the task's correlation id. The
+/// application's entries ([`with_entries`](Self::with_entries)) are stored with every event the command commits; the
+/// framework neither reads them nor names their keys. The core stamps the command's causation on the tasks it plans.
 ///
 /// ```
 /// use cqrsx::command::metadata::CommandMetadata;
@@ -31,8 +29,6 @@ use uuid::Uuid;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandMetadata {
     correlation_id: Option<CommandId>,
-    /// The task whose handler issues the command: what its tasks name as their cause.
-    task_id: Option<Uuid>,
     entries: HashMap<String, String>,
 }
 
@@ -48,7 +44,6 @@ impl CommandMetadata {
             .unwrap_or_else(|| CommandId::from(attempt.task_id()));
         Self {
             correlation_id: Some(correlation_id),
-            task_id: Some(attempt.task_id()),
             entries: HashMap::new(),
         }
     }
@@ -76,7 +71,6 @@ impl CommandMetadata {
         Causation {
             command_id,
             correlation_id: self.correlation_id.unwrap_or(command_id),
-            causation_id: self.task_id.unwrap_or_else(|| command_id.into()),
         }
     }
 }
@@ -85,6 +79,7 @@ impl CommandMetadata {
 mod tests {
     use super::*;
     use crate::task::format::TaskFormat;
+    use uuid::Uuid;
 
     fn attempt(metadata: Value) -> TaskAttempt {
         TaskAttempt::try_new(
@@ -108,7 +103,6 @@ mod tests {
             Causation {
                 command_id: id,
                 correlation_id: id,
-                causation_id: id.into(),
             }
         );
     }
@@ -131,7 +125,7 @@ mod tests {
     }
 
     #[test]
-    fn a_command_from_a_task_continues_the_chain_of_the_task_and_is_caused_by_it() {
+    fn a_command_from_a_task_continues_the_chain_of_the_task() {
         let correlation = CommandId::generate();
         let task = attempt(serde_json::json!({ CORRELATION_ID: correlation.to_string(), "tenant": "t-1" }));
         let metadata = CommandMetadata::from_task(&task);
@@ -141,7 +135,6 @@ mod tests {
         let causation = metadata.causation(command_id);
         assert_eq!(causation.command_id, command_id);
         assert_eq!(causation.correlation_id, correlation);
-        assert_eq!(causation.causation_id, task.task_id());
         assert_ne!(causation.command_id, causation.correlation_id);
     }
 
@@ -154,10 +147,7 @@ mod tests {
         ] {
             let task = attempt(metadata);
             let causation = CommandMetadata::from_task(&task).causation(CommandId::generate());
-            assert_eq!(
-                (Uuid::from(causation.correlation_id), causation.causation_id),
-                (task.task_id(), task.task_id())
-            );
+            assert_eq!(Uuid::from(causation.correlation_id), task.task_id());
         }
     }
 }

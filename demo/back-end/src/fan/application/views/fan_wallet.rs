@@ -105,7 +105,7 @@ impl View<Fan> for FanWalletView {
                 ..
             }) => {
                 let key = booking_id.to_string();
-                // A cancellation follows its ticket in the ledger (R10); the refund stands in for a price the
+                // A cancellation follows its ticket in the ledger (R9); the refund stands in for a price the
                 // document does not hold, so that the fold never fails.
                 let price = self.tickets.get(&key).map(|t| t.price).unwrap_or(i64::from(*refund));
                 self.tickets.insert(

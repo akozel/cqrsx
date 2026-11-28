@@ -10,18 +10,38 @@ use crate::{
         domain::{Concert, ConcertEvent},
     },
     fan::application::record_ticket::RecordTicketV1,
+    shared::{
+        application::{
+            activity::ActivityHub,
+            mail::{Mail, MailService, Mailer},
+            test_support::RecordingMailer,
+        },
+        domain::{FanId, FanLedgerId},
+    },
     testing::test_app,
 };
+use async_trait::async_trait;
 use cqrsx::{
     domain::command::CommandId,
     journal::{AggregateStore, store::EventSourcedStore},
     memory::task_queue::TaskStatus,
     task::format::TaskFormat,
-    worker::queue::{TaskQueue, settlement::SettlementRequest},
+    worker::{
+        TaskResult,
+        context::TaskContext,
+        queue::{TaskQueue, settlement::SettlementRequest},
+    },
 };
 use cqrsx_framework::Cqrsx;
 use serde_json::json;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use uuid::Uuid;
 
 /// Every task of the outbox: its type, its status and its claims.
@@ -66,9 +86,9 @@ async fn a_cancellation_refunds_the_fan() {
 }
 
 /// G-16: the process stops after the effects of the ledger's step and of its e-mail and before their acknowledgements;
-/// both are delivered again once their leases run out. The step is done by R9 (the ticket is in the ledger already),
-/// so no second ticket and no second e-ticket task; the e-mail goes out again under its key, which the provider keeps
-/// once.
+/// both are delivered again once their leases run out. The step's command has the id of its task, so the second
+/// delivery is a duplicate: no second ticket and no second e-ticket task; the e-mail goes out again under its key,
+/// which the provider keeps once.
 #[tokio::test(start_paused = true)]
 async fn a_delivery_repeated_after_a_lost_acknowledgement_records_one_ticket_and_one_letter() {
     let (cqrsx, mail) = test_app().await;
@@ -107,8 +127,8 @@ async fn a_delivery_repeated_after_a_lost_acknowledgement_records_one_ticket_and
 }
 
 /// G-22: a worker of another node holds the step that records the ticket, so the cancellation reaches the ledger first
-/// and is retried (R10) after the second of the step policy; once the ticket is in, the cancellation is too, and the fan gets
-/// both letters.
+/// and is retried (R9) after the second of the step policy; once the ticket is in, the cancellation is too, and the fan
+/// gets both letters.
 #[tokio::test(start_paused = true)]
 async fn a_cancellation_that_overtook_its_ticket_is_retried_and_refunds_after_the_ticket() {
     let (cqrsx, mail) = test_app().await;
@@ -297,5 +317,92 @@ async fn racing_cancellations_and_rebookings_publish_tasks_that_match_their_even
     for task in tasks {
         let command_id: Uuid = task.metadata()["command_id"].as_str().unwrap().parse().unwrap();
         assert_eq!(task.payload()["booking_id"], json!(cancelled[&command_id]));
+    }
+}
+
+/// A mail service that records the letters and, on its first letter, sets whether the acknowledgements are lost from
+/// then on: the loss is switched while the chain runs, between the acknowledgement of the ledger's step and that of the
+/// e-mail.
+struct SwitchingMailer {
+    letters: Arc<RecordingMailer>,
+    cqrsx: OnceLock<Weak<Cqrsx>>,
+    lose_from_the_first_letter: bool,
+    switched: AtomicBool,
+}
+
+#[async_trait]
+impl MailService for SwitchingMailer {
+    async fn send(&self, ctx: &TaskContext, activity: &ActivityHub, mail: Mail) -> TaskResult {
+        if !self.switched.swap(true, Ordering::SeqCst) {
+            let cqrsx = self
+                .cqrsx
+                .get()
+                .and_then(Weak::upgrade)
+                .expect("the framework outlives its tasks");
+            cqrsx.outbox().unwrap().lose_settlements(self.lose_from_the_first_letter);
+        }
+        self.letters.send(ctx, activity, mail).await
+    }
+}
+
+/// F6: the acknowledgement is lost at the ledger's step only, at the e-mail only and at both. In each case the step is
+/// delivered again as a duplicate: one ticket in the ledger, one e-ticket task and one letter per booking.
+#[tokio::test(start_paused = true)]
+async fn lost_acknowledgements_at_any_step_of_the_booking_chain_leave_one_ticket_and_one_letter() {
+    // (the step's acknowledgement is lost, the e-mail's acknowledgement is lost)
+    for (step_lost, mail_lost) in [(true, false), (false, true), (true, true)] {
+        let letters = Arc::new(RecordingMailer::delivering());
+        let mailer = Arc::new(SwitchingMailer {
+            letters: letters.clone(),
+            cqrsx: OnceLock::new(),
+            lose_from_the_first_letter: mail_lost,
+            switched: AtomicBool::new(false),
+        });
+        let service: Arc<Mailer> = mailer.clone();
+        let cqrsx = Arc::new(crate::testing::app(&[]).provide(service).build().await.unwrap());
+        mailer.cqrsx.set(Arc::downgrade(&cqrsx)).unwrap();
+        let case = format!("step lost: {step_lost}, e-mail lost: {mail_lost}");
+        let booking_id = Uuid::now_v7();
+        cqrsx
+            .execute::<Concert>(&concert_id(), CommandId::generate(), announce())
+            .await
+            .unwrap();
+        cqrsx
+            .execute::<Concert>(&concert_id(), CommandId::generate(), book("A1", "fox", booking_id))
+            .await
+            .unwrap();
+        cqrsx.outbox().unwrap().lose_settlements(step_lost);
+        assert_eq!(cqrsx.run_tasks().await.unwrap(), 2, "the step and the e-mail ran ({case})");
+        cqrsx.outbox().unwrap().lose_settlements(false);
+        tokio::time::advance(cqrsx.settings().task_lease()).await;
+        cqrsx.run_tasks().await.unwrap();
+        tokio::time::advance(Duration::from_secs(6)).await;
+        let again = usize::from(step_lost) + usize::from(mail_lost);
+        assert_eq!(
+            cqrsx.run_tasks().await.unwrap(),
+            again,
+            "what was not acknowledged is delivered again ({case})"
+        );
+        assert_eq!(
+            deliveries(&cqrsx),
+            [
+                done("encore_record_ticket", 1 + i32::from(step_lost)),
+                done("encore_send_e_ticket", 1 + i32::from(mail_lost))
+            ],
+            "one e-ticket task: the ledger recorded one ticket ({case})"
+        );
+        let ledger = FanLedgerId::new(&FanId::parse("fox").unwrap(), &concert_id());
+        assert_eq!(
+            crate::testing::ledger_events(&cqrsx, &ledger).await,
+            ["TicketRecorded"],
+            "one TicketRecorded event ({case})"
+        );
+        assert_eq!(
+            letters.sent().len(),
+            1 + usize::from(mail_lost),
+            "the e-mail was sent again only when lost ({case})"
+        );
+        let kept: Vec<String> = letters.letters().into_iter().map(|letter| letter.id).collect();
+        assert_eq!(kept, [format!("e_ticket:{booking_id}")], "one letter per booking ({case})");
     }
 }

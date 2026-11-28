@@ -69,7 +69,6 @@ fn root(command_id: CommandId) -> Causation {
     Causation {
         command_id,
         correlation_id: command_id,
-        causation_id: command_id.into(),
     }
 }
 
@@ -304,7 +303,7 @@ async fn a_refused_plan_writes_nothing_and_a_plan_without_tasks_commits_its_even
 }
 
 #[tokio::test]
-async fn a_task_planned_by_a_command_without_metadata_has_a_derived_id_and_names_the_command_as_chain_and_cause() {
+async fn a_task_planned_by_a_command_without_metadata_has_a_derived_id_and_names_the_command_as_its_command_and_chain() {
     let db = Database::new().await;
     let executor = shelves(&db.pool, 10, 1, ShelfPlanner::one_per_item());
     let command_id = CommandId::generate();
@@ -318,7 +317,6 @@ async fn a_task_planned_by_a_command_without_metadata_has_a_derived_id_and_names
         json!({
             "command_id": command_id.to_string(),
             "correlation_id": command_id.to_string(),
-            "causation_id": command_id.to_string(),
         })
     );
     assert_eq!(saved.get::<Value, _>("payload"), json!({ "value": "plain" }));

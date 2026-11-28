@@ -37,7 +37,7 @@ use cqrsx::{
     worker::{
         TaskResult,
         adapter::TaskAdapter,
-        context::TaskContext,
+        context::{Executors, TaskCommand, TaskContext},
         dispatcher::TaskDispatcher,
         executor::{TaskExecutor, default_executor::DefaultTaskExecutor},
         queue::{
@@ -92,5 +92,7 @@ mod runtime;
 mod schema;
 #[path = "postgres/support.rs"]
 mod support;
+#[path = "postgres/task_command.rs"]
+mod task_command;
 #[path = "postgres/task_queue.rs"]
 mod task_queue;

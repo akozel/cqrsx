@@ -1,7 +1,10 @@
 //! The modules of the framework's tests: a box office whose bookings go into the fans' wallets by a step of a chain, whose
 //! recorded tickets are mailed through a dependency, with a view of the halls; written with the derive macros.
 use cqrsx::{
-    command::CommandError,
+    command::{
+        CommandError,
+        causation::{COMMAND_ID, CORRELATION_ID},
+    },
     domain::{
         aggregate::Aggregate,
         command::{Command, Decide},
@@ -14,7 +17,7 @@ use cqrsx::{
         policy::{RetryPause, TaskPolicy},
     },
     view::View,
-    worker::{TaskResult, context::TaskContext, task_handler},
+    worker::{TaskResult, context::TaskCommand, task_handler},
 };
 use cqrsx_framework::{
     module::Module,
@@ -169,13 +172,10 @@ pub(crate) struct RecordTicket {
     pub(crate) seat: String,
 }
 
-/// Records the ticket; one recorded already is done.
+/// Records the ticket. A task delivered again runs its command under the same id: a duplicate, which is done.
 #[task_handler]
-pub(crate) async fn record_ticket(task: RecordTicket, ctx: &TaskContext) -> TaskResult {
-    match ctx.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await {
-        Err(CommandError::Rejected(WalletError::AlreadyRecorded { .. })) => TaskResult::done(),
-        other => other.into(),
-    }
+pub(crate) async fn record_ticket(task: RecordTicket, command: TaskCommand) -> TaskResult {
+    command.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await.into()
 }
 
 /// The e-mail of a ticket, to the fan its label names.
@@ -298,4 +298,68 @@ pub(crate) async fn repeat_a_booking_and_find_the_halls_unchanged(cqrsx: &cqrsx_
     assert_eq!(cqrsx.views().lag("halls").await.unwrap(), 0);
     #[cfg(feature = "operation-utils")]
     assert_eq!(cqrsx.views().verify("halls").await.unwrap().differences, []);
+}
+
+/// A task a store holds, as plain values: what the walk of a chain reads on every store.
+pub(crate) struct TaskRow {
+    pub(crate) task_type: String,
+    pub(crate) id: Uuid,
+    pub(crate) metadata: serde_json::Value,
+}
+
+/// An event a store holds, as plain values.
+pub(crate) struct EventRow {
+    pub(crate) aggregate_type: String,
+    pub(crate) command_id: Uuid,
+    pub(crate) correlation_id: Uuid,
+}
+
+/// F5: the chain of a booking read back by two ids, from the e-mail of fox to the first command. The e-mail's task names
+/// the command that planned it by its `command_id`, which is the id of the step's task; the wallet's event with that
+/// `command_id` is the command of the step and names the chain by its `correlation_id`; the event whose `command_id` is
+/// the chain is the booking, which starts it. Returns the id of the booking.
+pub(crate) fn walk_the_chain_from_the_mail_to_the_booking(tasks: &[TaskRow], events: &[EventRow]) -> Uuid {
+    let id_of = |metadata: &serde_json::Value, key: &str| -> Uuid { metadata[key].as_str().unwrap().parse().unwrap() };
+    let mails: Vec<_> = tasks
+        .iter()
+        .filter(|task| task.task_type == "mail_ticket" && task.metadata["to"] == "fox")
+        .collect();
+    let [mail] = &mails[..] else {
+        panic!("one e-mail to fox");
+    };
+    let (step_id, chain) = (id_of(&mail.metadata, COMMAND_ID), id_of(&mail.metadata, CORRELATION_ID));
+
+    let recorded: Vec<_> = events.iter().filter(|event| event.command_id == step_id).collect();
+    let [recorded] = &recorded[..] else {
+        panic!("one event written by the step's command");
+    };
+    assert_eq!(recorded.aggregate_type, Wallet::TYPE);
+    assert_eq!(recorded.correlation_id, chain, "the step's command continues the chain");
+
+    let step = tasks.iter().find(|task| task.id == step_id).unwrap();
+    assert_eq!(
+        step.task_type, "record_ticket",
+        "the command id of the e-mail is the id of the step's task"
+    );
+    assert_eq!(
+        id_of(&step.metadata, CORRELATION_ID),
+        chain,
+        "the step's task is in the chain"
+    );
+
+    let booking: Vec<_> = events.iter().filter(|event| event.command_id == chain).collect();
+    let [booking] = &booking[..] else {
+        panic!("one event written by the first command of the chain");
+    };
+    assert_eq!(booking.aggregate_type, Show::TYPE);
+    assert_eq!(
+        booking.correlation_id, booking.command_id,
+        "the first command starts the chain"
+    );
+    assert_eq!(
+        id_of(&step.metadata, COMMAND_ID),
+        booking.command_id,
+        "the booking planned the step"
+    );
+    booking.command_id
 }

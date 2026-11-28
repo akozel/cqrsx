@@ -137,7 +137,7 @@ mod tests {
     use super::CatchUpError;
     use crate::{Cqrsx, test_support::*};
     use cqrsx::{
-        command::causation::{CAUSATION_ID, CORRELATION_ID},
+        command::causation::{COMMAND_ID, CORRELATION_ID},
         journal::repository::EventRepository,
         memory::task_queue::TaskStatus,
         projection::checkpoint::{CheckpointKey, CheckpointStore},
@@ -153,8 +153,8 @@ mod tests {
             .collect()
     }
 
-    /// G-14, G-15, G-19: the chain runs to its end across both aggregates, its step continues the causation of the
-    /// booking, and a retry waits the pause of its policy.
+    /// G-14, G-15, G-19: the chain runs to its end across both aggregates, its step runs its command under the id of its
+    /// task in the chain of the booking, and a retry waits the pause of its policy.
     #[tokio::test(start_paused = true)]
     async fn run_tasks_runs_a_chain_across_two_aggregates_to_its_end_and_leaves_a_paused_retry_for_the_clock() {
         let (cqrsx, mailbox) = framework().await;
@@ -196,9 +196,10 @@ mod tests {
             recorded[0].correlation_id, booking,
             "the event of the step continues the chain of the booking"
         );
-        assert_ne!(
-            recorded[0].command_id, recorded[0].correlation_id,
-            "the step is a command of its own"
+        assert_eq!(
+            recorded[0].command_id,
+            CommandId::from(step.id()),
+            "the command of the step has the id of its task"
         );
         assert_eq!(
             booked.tasks[0].metadata()[CORRELATION_ID],
@@ -206,9 +207,9 @@ mod tests {
             "the step's task carries the chain of the booking"
         );
         assert_eq!(
-            (&mail.metadata()[CORRELATION_ID], &mail.metadata()[CAUSATION_ID]),
+            (&mail.metadata()[CORRELATION_ID], &mail.metadata()[COMMAND_ID]),
             (&serde_json::json!(booking.to_string()), &serde_json::json!(step.id())),
-            "the e-mail's task continues the chain and names the step as its cause"
+            "the e-mail's task continues the chain and names the command of the step, which has the id of the step's task"
         );
     }
 
@@ -244,7 +245,8 @@ mod tests {
     }
 
     /// G-16: the process stops after the effects and before the acknowledgements; both tasks come back once their
-    /// leases run out. The step is done by R9 and publishes nothing twice; the e-mail goes out again.
+    /// leases run out. The step is delivered again, runs its command under the same id, gets a duplicate, which is done, and
+    /// publishes nothing twice; the e-mail goes out again.
     #[tokio::test(start_paused = true)]
     async fn a_step_redelivered_after_a_lost_acknowledgement_is_done_and_publishes_nothing_twice() {
         let (cqrsx, mailbox) = framework().await;
@@ -272,6 +274,13 @@ mod tests {
             "one e-mail task: one ticket"
         );
         assert_eq!(mailbox.sent(), ["fox:A1", "fox:A1"], "at least once");
+        let step = cqrsx.outbox().unwrap().tasks()[0].entry.task.id();
+        let recorded = cqrsx.journal().unwrap().events::<Wallet>("fox").await.unwrap();
+        assert_eq!(
+            recorded.iter().map(|event| event.command_id).collect::<Vec<_>>(),
+            [CommandId::from(step)],
+            "one event in the wallet, written under the id of the step's task: the second delivery was a duplicate"
+        );
         cqrsx.catch_up().await.unwrap();
         let tickets = cqrsx.view::<Tickets>().get(&"fox").await.unwrap().unwrap();
         assert_eq!(tickets.view.seats, ["A1"]);

@@ -13,7 +13,7 @@ impl TaskAdapter for DummyHandler {
         vec![format()]
     }
 
-    async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+    async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
         let delivery = ctx.attempt();
         let Ok(payload) = serde_json::from_value::<DummyTaskV1>(delivery.payload().clone()) else {
             return TaskResult::fail("invalid dummy task payload");
@@ -91,7 +91,7 @@ async fn one_worker_pool_routes_two_registered_task_types() {
             vec![TaskFormat::try_new("audit", 1).unwrap()]
         }
 
-        async fn invoke(&self, _: &TaskContext) -> TaskResult {
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
             self.0.fetch_add(1, Ordering::SeqCst);
             TaskResult::Done
         }
@@ -114,10 +114,10 @@ async fn one_worker_pool_routes_two_registered_task_types() {
                 Self::Audit(adapter) => adapter.formats(),
             }
         }
-        async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
             match self {
-                Self::Dummy(adapter) => adapter.invoke(ctx).await,
-                Self::Audit(adapter) => adapter.invoke(ctx).await,
+                Self::Dummy(adapter) => adapter.invoke(ctx, command).await,
+                Self::Audit(adapter) => adapter.invoke(ctx, command).await,
             }
         }
     }

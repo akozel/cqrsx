@@ -4,7 +4,7 @@ use cqrsx::task::format::TaskFormat;
 use cqrsx::worker::{
     TaskResult,
     adapter::TaskAdapter,
-    context::TaskContext,
+    context::{TaskCommand, TaskContext},
     dispatcher::{TaskDispatcher, TaskDispatcherError},
     executor::default_executor::DefaultTaskExecutor,
     queue::{

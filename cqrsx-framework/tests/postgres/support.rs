@@ -158,7 +158,7 @@ impl TaskAdapter for TestAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         self.outcome.clone()
     }
 }
@@ -174,7 +174,7 @@ impl TaskAdapter for HangingAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         std::future::pending().await
     }
 }
@@ -186,7 +186,7 @@ impl TaskAdapter for CountingAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         self.0.fetch_add(1, Ordering::SeqCst);
         TaskResult::Done
     }

@@ -2,7 +2,7 @@ use crate::task::{attempt::TaskAttempt, format::TaskFormat};
 use crate::worker::{
     TaskResult,
     adapter::TaskAdapter,
-    context::{Executors, TaskContext},
+    context::{Executors, TaskCommand, TaskContext},
     dependencies::Dependencies,
 };
 use std::{collections::HashMap, fmt, sync::Arc, time::Duration};
@@ -48,7 +48,7 @@ impl fmt::Debug for TaskDispatcherError {
 
 /// Routes each persisted task format to exactly one adapter, for every worker: one dispatcher serves them all.
 /// It holds what its handlers use besides their tasks, the dependencies and the command executors, and hands them to
-/// every handler in its context ([`TaskContext`]).
+/// every handler: the dependencies in its context ([`TaskContext`]), the executors in its command ([`TaskCommand`]).
 /// A dispatcher is a router, not a wire adapter:
 /// ```compile_fail
 /// use cqrsx::worker::{adapter::TaskAdapter, dispatcher::TaskDispatcher};
@@ -126,16 +126,18 @@ impl<A: TaskAdapter> TaskDispatcher<A> {
         &self.formats
     }
 
-    /// Route an attempt by its complete format and invoke that adapter with the attempt's context: the pause its
-    /// retry would get (`retry_pause`), the dependencies and the executors.
+    /// Route an attempt by its complete format and invoke that adapter with the attempt's context (the pause its
+    /// retry would get, `retry_pause`, and the dependencies) and with the command of the attempt ([`TaskCommand`]),
+    /// created here once per attempt, over the executors.
     pub async fn dispatch(&self, attempt: Arc<TaskAttempt>, retry_pause: Duration) -> TaskResult {
-        let ctx = TaskContext::from_parts(attempt, retry_pause, self.dependencies.clone(), self.executors.clone());
+        let command = TaskCommand::of(&attempt, self.executors.clone());
+        let ctx = TaskContext::from_parts(attempt, retry_pause, self.dependencies.clone());
         match self
             .routes
             .get(ctx.attempt().format())
             .and_then(|&index| self.adapters.get(index))
         {
-            Some(adapter) => adapter.invoke(&ctx).await,
+            Some(adapter) => adapter.invoke(&ctx, command).await,
             None => TaskResult::fail("unsupported task format"),
         }
     }
@@ -144,6 +146,7 @@ impl<A: TaskAdapter> TaskDispatcher<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::command::CommandId;
     use crate::task::{attempt::TaskAttempt, format::TaskFormat};
     use crate::worker::{
         adapter::TaskAdapter,
@@ -180,7 +183,7 @@ mod tests {
         fn formats(&self) -> Vec<TaskFormat> {
             self.formats.clone()
         }
-        async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
             self.calls.lock().unwrap().push(ctx.attempt().format().task_type().into());
             TaskResult::Done
         }
@@ -250,7 +253,7 @@ mod tests {
         }
         struct Handler(Arc<Mutex<Vec<(i32, String)>>>);
         impl<const VERSION: i32> TaskHandler<Payload<VERSION>> for Handler {
-            async fn handle(&self, payload: Payload<VERSION>, _: &TaskContext) -> TaskResult {
+            async fn handle(&self, payload: Payload<VERSION>, _: &TaskContext, _: TaskCommand) -> TaskResult {
                 self.0.lock().unwrap().push((VERSION, payload.value));
                 TaskResult::Done
             }
@@ -267,10 +270,10 @@ mod tests {
                     Self::V2(adapter) => adapter.formats(),
                 }
             }
-            async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+            async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
                 match self {
-                    Self::V1(adapter) => adapter.invoke(ctx).await,
-                    Self::V2(adapter) => adapter.invoke(ctx).await,
+                    Self::V1(adapter) => adapter.invoke(ctx, command).await,
+                    Self::V2(adapter) => adapter.invoke(ctx, command).await,
                 }
             }
         }
@@ -313,10 +316,10 @@ mod tests {
         }
     }
 
-    /// The pause, the attempt number and the clock's time a handler saw.
-    type Seen = (Duration, i32, Option<u64>);
+    /// The pause, the attempt number, the clock's time and the command a handler saw.
+    type Seen = (Duration, i32, Option<u64>, String);
 
-    /// Records what its context holds, and needs a clock.
+    /// Records what its context and its command hold, and needs a clock.
     struct Inspecting(Arc<Mutex<Vec<Seen>>>);
 
     impl TaskAdapter for Inspecting {
@@ -326,18 +329,18 @@ mod tests {
         fn dependencies(&self) -> Vec<DependencyId> {
             vec![DependencyId::of::<dyn Clock>()]
         }
-        async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
             let clock = ctx.dependency::<dyn Clock>().ok().map(Clock::now);
             self.0
                 .lock()
                 .unwrap()
-                .push((ctx.retry_pause(), ctx.attempt().number(), clock));
+                .push((ctx.retry_pause(), ctx.attempt().number(), clock, format!("{command:?}")));
             TaskResult::retry("later")
         }
     }
 
     #[tokio::test]
-    async fn every_handler_gets_a_context_with_the_attempt_the_pause_the_dependencies_and_the_executors() {
+    async fn every_handler_gets_a_context_with_the_attempt_the_pause_and_the_dependencies_and_the_command_of_the_task() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let clock: Arc<dyn Clock> = Arc::new(Fixed(42));
         let dispatcher = TaskDispatcher::assemble(
@@ -353,7 +356,11 @@ mod tests {
                 .await,
             TaskResult::retry("later")
         );
-        assert_eq!(*seen.lock().unwrap(), [(Duration::from_secs(4), 2, Some(42))]);
+        let command = format!(
+            "TaskCommand {{ command_id: {:?}, metadata_keys: [], .. }}",
+            CommandId::from(task.attempt().task_id())
+        );
+        assert_eq!(*seen.lock().unwrap(), [(Duration::from_secs(4), 2, Some(42), command)]);
     }
 
     #[test]

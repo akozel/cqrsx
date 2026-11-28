@@ -223,7 +223,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <rect class="box" x="336" y="448" width="420" height="76" rx="8"/>
         <text class="t-title" x="546" y="470" text-anchor="middle">TaskDispatcher → TaskAdapter → TaskHandler</text>
         <text class="t-sub" x="546" y="490" text-anchor="middle">routes by format; JsonTaskAdapter decodes the payload</text>
-        <text class="t-sub" x="546" y="508" text-anchor="middle">handle(task, &amp;TaskContext) → TaskResult</text>
+        <text class="t-sub" x="546" y="508" text-anchor="middle">handle(task, &amp;TaskContext, TaskCommand) → TaskResult</text>
         <line class="ln" x1="546" y1="148" x2="546" y2="174" marker-end="url(#t1-ink)"/>
         <line class="ln" x1="546" y1="228" x2="546" y2="256" marker-end="url(#t1-ink)"/>
         <line class="ln" x1="546" y1="302" x2="546" y2="328" marker-end="url(#t1-ink)"/>
@@ -241,9 +241,9 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <text class="t-sub" x="892" y="374" text-anchor="middle">the next event and</text>
         <text class="t-sub" x="892" y="392" text-anchor="middle">its tasks, one write</text>
         <rect class="box-acc" x="816" y="448" width="152" height="76" rx="8"/>
-        <text class="t-mono" x="892" y="472" text-anchor="middle">ctx.execute</text>
-        <text class="t-sub" x="892" y="492" text-anchor="middle">a command caused</text>
-        <text class="t-sub" x="892" y="510" text-anchor="middle">by the task</text>
+        <text class="t-mono" x="892" y="472" text-anchor="middle">command.execute</text>
+        <text class="t-sub" x="892" y="492" text-anchor="middle">the one command,</text>
+        <text class="t-sub" x="892" y="510" text-anchor="middle">under the task's id</text>
         <line class="ln-acc" x1="756" y1="486" x2="814" y2="486" marker-end="url(#t1-acc)"/>
         <line class="ln-acc" x1="892" y1="448" x2="892" y2="414" marker-end="url(#t1-acc)"/>
         <path class="ln-mut dash" d="M968,350 H976 V24 H146 V54" marker-end="url(#t1-mut)"/>
@@ -257,8 +257,8 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
     <div><dt>Queue</dt><dd><code>TaskQueue</code>: <code>claim</code>, <code>settle</code>, <code>recover_expired</code>. <code>PostgresTaskQueue</code> runs each as one statement under the pool's statement timeout; <code>MemoryTaskQueue</code> mirrors it in memory.</dd></div>
     <div><dt>Runtime</dt><dd><code>TaskRuntime</code>, built by <code>prepare(queue, dispatcher, config, policies)</code> and run until its token is cancelled. Its limits are <code>TaskRuntimeConfig</code>: the workers C, the buffer Q, the poll, the lease, the handler and storage timeouts.</dd></div>
     <div><dt>Executor</dt><dd><code>DefaultTaskExecutor</code>: one leased attempt within the lease's deadlines, its settlement in a separate statement. It catches a handler's panic.</dd></div>
-    <div><dt>Dispatcher</dt><dd><code>TaskDispatcher</code>, one for every worker: routes a task's format to its adapter and gives the handler its <code>TaskContext</code> (the attempt, the retry pause, the dependencies, the command executors).</dd></div>
-    <div><dt>Handler</dt><dd>A <code>TaskHandler&lt;T&gt;</code>, usually a function with <code>#[task_handler]</code>: the decoded task, the context and dependencies by type; it answers <code>TaskResult::Done</code>, <code>Retry { reason }</code> or <code>Fail { reason }</code>.</dd></div>
+    <div><dt>Dispatcher</dt><dd><code>TaskDispatcher</code>, one for every worker: routes a task's format to its adapter and gives the handler its <code>TaskContext</code> (the attempt, the retry pause, the dependencies) and its <code>TaskCommand</code> (the one command it may run, with the command executors).</dd></div>
+    <div><dt>Handler</dt><dd>A <code>TaskHandler&lt;T&gt;</code>, usually a function with <code>#[task_handler]</code>: the decoded task, its <code>TaskCommand</code> (when it runs a command), the context and dependencies by type; it answers <code>TaskResult::Done</code>, <code>Retry { reason }</code> or <code>Fail { reason }</code>.</dd></div>
     <div><dt>Policies</dt><dd><code>Policies</code> is the table of the task types: each type has a <code>TaskPolicy</code>, a <code>RetryPause</code> and an attempt budget. The planner of the reactions reads the budget, the executor the pause.</dd></div>
   </dl>
 </section>
@@ -315,7 +315,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <tr><td>3. Claim</td><td>One statement per format takes ready rows, oldest first, skips rows another process has locked, and leases them: <code>processing</code>, one more attempt, this process as <code>owner</code>, a new <code>lease_token</code>, <code>lease_until</code> by the database's clock. The local deadline is taken before the request, so it never outlasts the database's.</td><td>WITH ready AS (SELECT id … WHERE status = 'pending' AND task_type = $1 AND task_version = $2 AND available_at &lt;= statement_timestamp() ORDER BY available_at, id LIMIT $3 FOR UPDATE SKIP LOCKED) UPDATE … RETURNING …</td><td>A storage error or timeout: logged (<code>task claim failed</code>), tried again at the next tick. A row that is not a valid task is not delivered; it stays leased until recovery returns it, and finally fails.</td></tr>
         <tr><td>4. Buffer</td><td>The task waits in the channel for a free worker. Its lease is already running.</td><td>none</td><td>A stop now: the buffered tasks are not started; recovery returns them after their leases.</td></tr>
         <tr><td>5. Budget</td><td>The executor computes the settlement deadline: the lease's deadline less a 5&nbsp;s margin (<code>LEASE_SAFETY_MARGIN</code>). The handler runs only if the handler timeout and the storage timeout still fit before it.</td><td>none</td><td>Not enough left: the attempt is settled at once as a retry after the redelivery backoff, without the handler. The deadline already passed: the task is left to recovery.</td></tr>
-        <tr><td>6. Run</td><td>The retry pause is chosen first, by the policy, so the handler can read it (<code>TaskContext::retry_pause</code>). The dispatcher routes the format to its adapter, which decodes the payload and calls <code>record_ticket</code>. The handler runs <code>ctx.execute::&lt;Fan&gt;(…)</code>: a command on the <a href="command-path.html">command path</a>, under a new command id, with the task's correlation id and the task as its cause. A rejection that means "already recorded" is <code>Done</code>; "too early" is <code>Retry</code>.</td><td>the next command's own statements</td><td>The handler outlives its timeout (5&nbsp;s in the demo): its future is dropped and the attempt is a retry after the redelivery backoff. A panic is caught: a retry with the reason <code>handler panicked</code> after the policy's pause; the worker lives on.</td></tr>
+        <tr><td>6. Run</td><td>The retry pause is chosen first, by the policy, so the handler can read it (<code>TaskContext::retry_pause</code>). The dispatcher routes the format to its adapter, which decodes the payload and calls <code>record_ticket</code>. The handler runs <code>command.execute::&lt;Fan&gt;(…)</code>, which consumes its <code>TaskCommand</code>: a command on the <a href="command-path.html">command path</a>, under the id of the task and with the task's correlation id. A task delivered again is answered a duplicate, which is <code>Done</code>; "too early" is <code>Retry</code>.</td><td>the next command's own statements</td><td>The handler outlives its timeout (5&nbsp;s in the demo): its future is dropped and the attempt is a retry after the redelivery backoff. A panic is caught: a retry with the reason <code>handler panicked</code> after the policy's pause; the worker lives on.</td></tr>
         <tr><td>7. Settle</td><td><code>Done</code> completes the task; <code>Retry</code> makes it pending again after the pause, or failed when its attempts are spent; <code>Fail</code> fails it. The reason goes to <code>last_error</code>.</td><td>WITH owned AS MATERIALIZED (SELECT … WHERE id = $1 AND lease_token = $2 FOR UPDATE) UPDATE … WHERE owned.lease_until &gt; clock_timestamp() RETURNING status</td><td>No row: the lease is gone (<code>OwnershipLost</code>, logged as <code>task ownership lost</code>); the effect may be repeated by the next delivery. A storage timeout: the outcome is unknown; an unsettled lease expires and recovery returns the task.</td></tr>
       </tbody>
     </table>
@@ -362,7 +362,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <div><dt>One owner per lease <span class="g">G-17, G-20</span></dt><dd>A claim locks the rows it takes and skips the locked ones; a settlement applies only with the lease's token and before its expiry, one task per statement.</dd></div>
         <div><dt>Bounded attempts and pauses <span class="g">G-18, G-19</span></dt><dd>Lease, poll, handler and storage timeouts are checked together at start; retries follow the policy of the type within its budget.</dd></div>
         <div><dt>A dead worker is replaced <span class="g">G-21</span></dt><dd>A worker that dies outside a handler is restarted with the same dispatcher; on stop, started attempts finish and settle.</dd></div>
-        <div><dt>Causation continues <span class="g">G-13, G-14</span></dt><dd>A task carries the ids of the command that planned it; a command from its handler keeps the correlation id and names the task as the cause of the tasks it plans.</dd></div>
+        <div><dt>Causation continues <span class="g">G-13, G-14</span></dt><dd>A task carries the <code>command_id</code> of the command that planned it and the <code>correlation_id</code> of its chain; the command of its handler has the id of the task and keeps the correlation id, so the tasks it plans carry the id of the task as their <code>command_id</code>.</dd></div>
       </dl>
     </div>
     <div>

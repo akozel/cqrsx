@@ -3,7 +3,13 @@
 use crate::{database::Database, modules::*};
 #[cfg(feature = "operation-utils")]
 use cqrsx::journal::feed::Position;
-use cqrsx::{domain::command::CommandId, view::repository::StoredView};
+use cqrsx::view::repository::StoredView;
+#[cfg(feature = "operation-utils")]
+use cqrsx::{
+    domain::command::CommandId,
+    task::{attempt::TaskAttempt, format::TaskFormat},
+    worker::TaskResult,
+};
 use cqrsx_fixtures::mongo::Mongo;
 #[cfg(feature = "operation-utils")]
 use cqrsx_framework::views::JournalTotals;
@@ -21,6 +27,8 @@ use cqrsx_framework::{
     settings::{ApplicationDefaults, Settings},
     setup::{Setup, SetupError},
 };
+#[cfg(feature = "operation-utils")]
+use std::time::Duration;
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
 
@@ -159,6 +167,74 @@ async fn book_and_follow_the_chain(cqrsx: &Cqrsx, outbox: &Outbox) {
     assert_eq!(views.lag("halls").await.unwrap(), 0);
 }
 
+/// F5 over the rows of PostgreSQL: the chain of the booking `s-1` read back from the e-mail of fox, which the outbox keeps
+/// after its delivery, to the booking in the journal.
+async fn walk_the_chain_in(database: &Database) {
+    let tasks: Vec<(String, Uuid, serde_json::Value)> =
+        sqlx::query_as("SELECT task_type, id, metadata FROM transactional_outbox")
+            .fetch_all(&database.pool)
+            .await
+            .unwrap();
+    let events: Vec<(String, Uuid, Uuid)> = sqlx::query_as("SELECT aggregate_type, command_id, correlation_id FROM events")
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+    let tasks: Vec<TaskRow> = tasks
+        .into_iter()
+        .map(|(task_type, id, metadata)| TaskRow { task_type, id, metadata })
+        .collect();
+    let events: Vec<EventRow> = events
+        .into_iter()
+        .map(|(aggregate_type, command_id, correlation_id)| EventRow {
+            aggregate_type,
+            command_id,
+            correlation_id,
+        })
+        .collect();
+    walk_the_chain_from_the_mail_to_the_booking(&tasks, &events);
+}
+
+/// F1 over PostgreSQL: the step of the chain of `s-1`, which the queue delivered once, is delivered again as after a lost
+/// acknowledgement: its command is a duplicate, which is done, and the wallet and the outbox keep what they held.
+#[cfg(feature = "operation-utils")]
+async fn redeliver_the_step(cqrsx: &Cqrsx, database: &Database) {
+    let (id, payload, metadata): (Uuid, serde_json::Value, serde_json::Value) = sqlx::query_as(
+        "SELECT id, payload, metadata FROM transactional_outbox WHERE task_type = 'record_ticket' AND payload ->> 'fan' = 'fox'",
+    )
+    .fetch_one(&database.pool)
+    .await
+    .unwrap();
+    let count = async || -> (i64, i64) {
+        let events = sqlx::query_scalar("SELECT count(*) FROM events WHERE aggregate_type = 'wallet' AND aggregate_id = 'fox'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        let tasks = sqlx::query_scalar("SELECT count(*) FROM transactional_outbox")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        (events, tasks)
+    };
+    let before = count().await;
+    assert_eq!(before.0, 1);
+    let again = TaskAttempt::try_new(id, TaskFormat::of::<RecordTicket>(), payload, metadata, 2).unwrap();
+    assert_eq!(
+        cqrsx.dispatcher().unwrap().dispatch(Arc::new(again), Duration::ZERO).await,
+        TaskResult::Done
+    );
+    assert_eq!(
+        count().await,
+        before,
+        "the second delivery wrote no event and planned no task"
+    );
+    let recorded = cqrsx.history::<Wallet>(&"fox".into()).await.unwrap();
+    assert_eq!(
+        recorded[0].command_id,
+        CommandId::from(id),
+        "the event is the command of the step's task"
+    );
+}
+
 fn framework(url: String, read_db: String, outbox: &Arc<Outbox>) -> cqrsx_framework::build::Builder {
     let mail: Arc<Mailer> = outbox.clone();
     Cqrsx::from_lookup("SHOP", move |name| match name {
@@ -185,6 +261,9 @@ async fn the_modules_run_on_postgres_with_their_views_in_mongodb() {
         .await
         .unwrap();
     book_and_follow_the_chain(&cqrsx, &outbox).await;
+    walk_the_chain_in(&database).await;
+    #[cfg(feature = "operation-utils")]
+    redeliver_the_step(&cqrsx, &database).await;
     assert!(
         cqrsx.checkpoints().is_none(),
         "the views and their checkpoints are in MongoDB"
@@ -219,6 +298,9 @@ async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
         .await
         .unwrap();
     book_and_follow_the_chain(&cqrsx, &outbox).await;
+    walk_the_chain_in(&database).await;
+    #[cfg(feature = "operation-utils")]
+    redeliver_the_step(&cqrsx, &database).await;
     assert_eq!(
         halls_checkpoints(&database).await,
         1,

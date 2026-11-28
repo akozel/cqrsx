@@ -1004,11 +1004,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_from_a_task_commits_the_chain_of_the_task_and_its_tasks_name_the_task_as_their_cause() {
+    async fn a_command_from_a_task_has_the_id_of_the_task_and_its_tasks_carry_that_id_in_the_chain_of_the_task() {
         let (store, correlation_id) = (DummyStore::new(0), CommandId::generate());
         let attempt = task_attempt(correlation_id);
         let executor = dummy_executor(store.clone(), 1).with_task_planner(ValuePlanner::default());
-        let command_id = CommandId::generate();
+        let command_id = CommandId::from(attempt.task_id());
         let report = executor
             .execute_with_metadata(
                 &"aggregate".into(),
@@ -1020,9 +1020,15 @@ mod tests {
             .unwrap();
         assert_ne!(command_id, correlation_id);
         let metadata = report.tasks[0].metadata();
-        assert_eq!(metadata["command_id"], command_id.to_string());
+        assert_eq!(metadata["command_id"], attempt.task_id().to_string());
         assert_eq!(metadata["correlation_id"], correlation_id.to_string());
-        assert_eq!(metadata["causation_id"], attempt.task_id().to_string());
+        let mut keys: Vec<_> = metadata.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            ["command_id", "correlation_id"],
+            "the framework's keys of a task are its two ids"
+        );
     }
 
     #[tokio::test]
@@ -2130,7 +2136,6 @@ mod tests {
         let causation = Causation {
             command_id,
             correlation_id: command_id,
-            causation_id: command_id.into(),
         };
         let mut command = std::pin::pin!(executor.execute(&id, command_id, ()));
         // One poll: the command takes its lock and waits at the gate of its first load.

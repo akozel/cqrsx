@@ -187,7 +187,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <text class="t-sub" x="86" y="87" text-anchor="middle">HTTP request</text>
         <rect class="box" x="16" y="386" width="140" height="56" rx="8"/>
         <text class="t-title" x="86" y="410" text-anchor="middle">Task handler</text>
-        <text class="t-mono" x="86" y="429" text-anchor="middle">ctx.execute</text>
+        <text class="t-mono" x="86" y="429" text-anchor="middle">command.execute</text>
         <!-- entry point -->
         <rect class="box" x="206" y="44" width="428" height="56" rx="8"/>
         <text class="t-title" x="420" y="67" text-anchor="middle">Entry point: Cqrsx::execute</text>
@@ -277,7 +277,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
     <figcaption>Black arrows: the command's own way. The write is one statement with three parts; the tasks are inserted only when the event was. The wake-up reaches the processors of this process only; the task runtime finds the tasks at its next claim.</figcaption>
   </figure>
   <dl class="parts">
-    <div><dt>Entry point</dt><dd><code>Cqrsx::execute</code> takes the id of the command from the caller, finds the executor of the aggregate type and starts a causation chain: the correlation id is the command's own id. <code>Cqrsx::with_metadata</code> adds the application's metadata. A task handler uses <code>TaskContext::execute</code>, which continues the task's chain.</dd></div>
+    <div><dt>Entry point</dt><dd><code>Cqrsx::execute</code> takes the id of the command from the caller, finds the executor of the aggregate type and starts a causation chain: the correlation id is the command's own id. <code>Cqrsx::with_metadata</code> adds the application's metadata. A task handler uses <code>TaskCommand::execute</code>, which runs its one command under the id of the task and continues the task's chain.</dd></div>
     <div><dt>Executor</dt><dd><code>StoreCommandExecutor</code>: the lock registry, the conflict retry policy, one <code>CommandAttempt</code> for its life, the commit wake-up and the observer. A second executor of the same type is like a second process: it has locks of its own.</dd></div>
     <div><dt>Aggregate lock</dt><dd>A private registry with one line per key that is busy right now; an idle registry is empty. Limits: <code>LockLimits</code>, defaults <code>DEFAULT_LOCK_MAX_WAIT</code> (1 s) and <code>DEFAULT_LOCK_MAX_WAITERS</code> (128).</dd></div>
     <div><dt>Decision</dt><dd><code>Decide::decide(self, &amp;state, &amp;rules)</code>: a command decides one event or a rejection, pure and synchronous, on the committed state.</dd></div>
@@ -376,7 +376,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <div><dt>Tasks only from the committed attempt <span class="g">G-15</span></dt><dd>A rejected or conflicting attempt publishes no task; a refused plan writes nothing <span class="g">G-08</span>.</dd></div>
         <div><dt>Stable task ids <span class="g">G-13</span></dt><dd>Every attempt of a command plans the same ids; the journal keeps one event of an aggregate per command id, an attempt looks the command id up after the load, so the same command id a second time on one aggregate is answered as a duplicate and decides, writes and publishes nothing.</dd></div>
         <div><dt>Wake before the answer <span class="g">G-09</span></dt><dd>A commit with an event wakes the processors of its aggregate type before the caller is answered.</dd></div>
-        <div><dt>Causation on every event <span class="g">G-12</span></dt><dd>The command id, the correlation id and <code>recorded_at</code> on every event, as fields and columns; the application's metadata apart; the task's three causation ids in its metadata.</dd></div>
+        <div><dt>Causation on every event <span class="g">G-12</span></dt><dd>The command id, the correlation id and <code>recorded_at</code> on every event, as fields and columns; the application's metadata apart; the task's <code>command_id</code> and <code>correlation_id</code> in its metadata.</dd></div>
       </dl>
     </div>
     <div>
@@ -384,7 +384,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
       <dl class="claims">
         <div><dt>Order between processes <span class="g">G-11</span></dt><dd>Two processes, or two executors of one type, meet only at the optimistic check: the loser retries, and after three conflicts it gets <code>Conflict</code>.</dd></div>
         <div><dt>A known outcome after a storage error <span class="g">G-10</span></dt><dd><code>Unavailable</code> may follow a commit that happened. The command is not repeated automatically.</dd></div>
-        <div><dt>A repeat answered with the first outcome</dt><dd>A command id used a second time on one aggregate is answered as a duplicate with the number of the event of its first execution. The answer does not return the tasks of the first execution, and the content of the repeat is not compared: the id decides.</dd></div>
+        <div><dt>A repeat answered with the first outcome</dt><dd>A command id used a second time on one aggregate (a caller's retry, or a task delivered again, whose command has the id of the task) is answered as a duplicate with the number of the event of its first execution. The answer does not return the tasks of the first execution, and the content of the repeat is not compared: the id decides.</dd></div>
         <div><dt>Reading your own write</dt><dd>The answer means the event is in the journal. The views are updated after it, by their processors.</dd></div>
         <div><dt>Reports in commit order, always</dt><dd>The observer hears the commands of one aggregate in commit order, unless on a multi-threaded runtime the next command commits and reports between the release of the lock and the report.</dd></div>
       </dl>

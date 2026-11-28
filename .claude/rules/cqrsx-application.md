@@ -35,6 +35,13 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
    `TaskPolicy::default()`.
 8. An application function returns data: domain or framework types, or a type of its own where it computes something
    (a sum, the worst state). It never builds the wire shape of a transport, such as the `json!` of an HTTP answer.
+18. A task handler runs one command at most, with the parameter `command: TaskCommand`: `command.execute::<A>(&id,
+    command)` takes it, so a second command does not compile. The id of the command is the id of the task, so a task
+    delivered again is answered `CommandError::Duplicate`, which `.into()` turns into done: an aggregate has no rule
+    against a repeated delivery. Two commands to two aggregates are two tasks planned from one event. What another
+    aggregate must react to is an event, whose reaction plans the next task; a rejection writes nothing, so nothing
+    follows it. A handler names no `Cqrsx` and no command executor. *Checked:*
+    `a_task_handler_names_no_other_way_to_run_a_command`.
 
 ## Command ids
 
@@ -45,7 +52,8 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
    answers a duplicate as a command that was applied (`200` with `outcome: "duplicate"`), never as an error. A
    rejected command wrote nothing, so the same id is decided again. The id of a fact a command records (`booking_id`,
    `cancellation_id`) is data of the command: the entry point makes it apart from the command id and gives it where
-   the command is built.
+   the command is built. The id of a command a task handler runs is the id of its task, given by the framework (rule
+   18).
 
 ## Events and metadata
 
@@ -56,8 +64,8 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     fields: an application never puts them into the metadata and never reads them from it.
 16. Code that reads an event takes the framework's data from the event's fields. A view stamps its document with
     `envelope.recorded_at`, never with a clock, so a rebuild gives the same document. A chain is followed by
-    `correlation_id`; a command that starts a chain is the one whose `command_id` equals its `correlation_id`, any
-    other was issued by a task handler.
+    `correlation_id`; a command that starts a chain is the one whose `command_id` equals its `correlation_id`; any
+    other was issued by a task handler, and its `command_id` is the id of its task.
 
 ## Presentation
 

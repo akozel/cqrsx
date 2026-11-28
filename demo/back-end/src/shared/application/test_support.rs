@@ -75,7 +75,6 @@ pub fn plan<A: Aggregate, P: TaskPlanner<A>>(
     let causation = Causation {
         command_id,
         correlation_id: command_id,
-        causation_id: Uuid::nil(),
     };
     planner.plan(&Decision {
         aggregate_id,

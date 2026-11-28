@@ -98,7 +98,6 @@ where
         let causation = Causation {
             command_id,
             correlation_id: command_id,
-            causation_id: command_id.into(),
         };
         self.execute_with_metadata(id, command, &causation, HashMap::new()).await
     }
@@ -246,7 +245,6 @@ mod tests {
         Causation {
             command_id,
             correlation_id: command_id,
-            causation_id: command_id.into(),
         }
     }
 
@@ -360,7 +358,6 @@ mod tests {
         let causation = Causation {
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
-            causation_id: uuid::Uuid::now_v7(),
         };
         let metadata = HashMap::from([("trace".to_owned(), "t-1".to_owned())]);
         let report = framework
@@ -373,7 +370,6 @@ mod tests {
         assert_eq!((*before, *state, *command, event), (0, 5, 5, &Echoed(5)));
         assert!(first_metadata.is_empty());
         assert_eq!(first_causation.command_id, first_causation.correlation_id);
-        assert_eq!(first_causation.causation_id, uuid::Uuid::from(first_causation.command_id));
         assert_eq!(
             seen[1],
             (5, 12, 7, Echoed(7), metadata, causation.clone()),
@@ -385,7 +381,7 @@ mod tests {
         assert_eq!(task.payload()["total"], 12);
         assert_eq!(task.id(), causation.task_id("echo", "e-1", &TaskFormat::of::<Shout>(), 0));
         assert_eq!(task.metadata()["correlation_id"], causation.correlation_id.to_string());
-        assert_eq!(task.metadata()["causation_id"], causation.causation_id.to_string());
+        assert_eq!(task.metadata()["command_id"], causation.command_id.to_string());
     }
 
     #[tokio::test]
@@ -645,7 +641,6 @@ mod tests {
         Causation {
             command_id,
             correlation_id: command_id,
-            causation_id: command_id.into(),
         }
     }
 

@@ -36,12 +36,11 @@ in the fan's wallet, a second task mails it, and the hall view catches up. It ru
 
 ```rust
 use cqrsx::{
-    command::CommandError,
     domain::{aggregate::Aggregate, command::{Command, CommandId, Decide}, event::{Event, EventEnvelope, Events}, rejection::Rejection},
     reactions::{Decided, Reactions, Then},
     task::{Task, policy::{RetryPause, TaskPolicy}},
     view::View,
-    worker::{TaskResult, context::TaskContext, task_handler},
+    worker::{TaskResult, context::TaskCommand, task_handler},
 };
 use cqrsx_framework::{Cqrsx, memory::InMemory, module::Module, setup::{Setup, SetupError}};
 use serde::{Deserialize, Serialize};
@@ -193,13 +192,10 @@ struct RecordTicket {
     seat: String,
 }
 
-/// Records the ticket; one recorded already is done.
+/// Records the ticket. A task delivered again runs its command under the same id: a duplicate, which is done.
 #[task_handler]
-async fn record_ticket(task: RecordTicket, ctx: &TaskContext) -> TaskResult {
-    match ctx.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await {
-        Err(CommandError::Rejected(WalletError::AlreadyRecorded { .. })) => TaskResult::done(),
-        other => other.into(),
-    }
+async fn record_ticket(task: RecordTicket, command: TaskCommand) -> TaskResult {
+    command.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await.into()
 }
 
 /// The e-mail of a ticket, to the fan its label names.

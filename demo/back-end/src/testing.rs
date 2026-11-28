@@ -2,11 +2,16 @@
 //! its stores in memory, and what its tests read from it.
 use crate::{
     DEMO_DEFAULTS,
+    fan::domain::Fan,
     operations::application::activity_observer::CommandActivityObserver,
-    shared::application::{activity::ActivityHub, mail::Mailer, test_support::RecordingMailer},
+    shared::{
+        application::{activity::ActivityHub, mail::Mailer, test_support::RecordingMailer},
+        domain::FanLedgerId,
+    },
 };
 use cqrsx::{
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, event::Events},
+    journal::{AggregateStore, store::EventSourcedStore},
     task::policy::Policies,
     view::{View, repository::StoredView},
 };
@@ -69,4 +74,11 @@ pub fn put<V: View<A> + 'static, A: Aggregate + 'static>(cqrsx: &Cqrsx, document
             .put(&document.id, document.revision, document.last_sequence, &document.view)
             .unwrap();
     }
+}
+
+/// The types of the events of the fan's ledger `ledger`, oldest first, read from the journal of the framework in memory.
+pub async fn ledger_events(cqrsx: &Cqrsx, ledger: &FanLedgerId) -> Vec<&'static str> {
+    let store = EventSourcedStore::<_, Fan>::new(cqrsx.journal().expect("a journal in memory").clone());
+    let events = store.load_events(ledger.as_str()).await.expect("the ledger's events");
+    events.iter().map(|event| event.payload.event_type()).collect()
 }

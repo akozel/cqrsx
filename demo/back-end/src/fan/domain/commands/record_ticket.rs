@@ -1,5 +1,5 @@
-//! `RecordTicket`: a booked seat enters the fan's ledger. Rule R9; the accepted fact is
-//! [`TicketRecorded`].
+//! `RecordTicket`: a booked seat enters the fan's ledger. The command always records; the
+//! accepted fact is [`TicketRecorded`].
 use crate::{
     fan::domain::{Fan, FanError, FanEvent, events::TicketRecorded},
     shared::domain::{
@@ -21,7 +21,7 @@ pub struct RecordTicket {
 }
 
 impl Decide<Fan> for RecordTicket {
-    fn decide(self, fan: &Fan, _rules: &()) -> Result<FanEvent, FanError> {
+    fn decide(self, _fan: &Fan, _rules: &()) -> Result<FanEvent, FanError> {
         let RecordTicket {
             booking_id,
             concert_id,
@@ -30,9 +30,6 @@ impl Decide<Fan> for RecordTicket {
             price,
             fan_name,
         } = self;
-        if fan.tickets().contains_key(&booking_id) {
-            return Err(FanError::AlreadyRecorded { booking_id }); // R9: redelivered task
-        }
         Ok(FanEvent::TicketRecorded(TicketRecorded {
             booking_id,
             concert_id,
@@ -47,7 +44,7 @@ impl Decide<Fan> for RecordTicket {
 #[cfg(test)]
 mod tests {
     use crate::fan::domain::{
-        Fan, FanError,
+        Fan,
         test_support::{record, recorded},
     };
     use cqrsx::testing::framework::TestFramework;
@@ -60,14 +57,5 @@ mod tests {
             .given_no_previous_events()
             .when(record(id))
             .then_expect_event(&recorded(id));
-    }
-
-    #[test]
-    fn r9_rejects_a_repeated_record_ticket() {
-        let id = Uuid::new_v4();
-        TestFramework::<Fan>::new(())
-            .given(vec![recorded(id)])
-            .when(record(id))
-            .then_expect_error(&FanError::AlreadyRecorded { booking_id: id });
     }
 }

@@ -116,6 +116,22 @@ describe('choreography', () => {
     expect(c.tokens.fan).toMatchObject({ edge: 'fan_command-fan_aggregate', color: 'red' })
   })
 
+  it('a duplicate Fan command is a success that ends at the aggregate: no rejection, no walk on to the store', () => {
+    c.onFanCommand({ type: 'command.duplicate', entry: { aggregate_type: 'Fan', sequence: 1 } })
+    vi.advanceTimersByTime(750)
+    expect(edgeOf('fan')).toBe('fan_command-fan_aggregate')
+    expect(c.glow.fan_aggregate).toBe('ok')
+    expect(c.bubble.value).toBeNull()
+    expect(c.cut.value).toBeNull()
+    expect(c.tokens.fan).toMatchObject({ edge: 'fan_command-fan_aggregate', color: 'cyan' })
+    vi.advanceTimersByTime(300)
+    expect(edgeOf('fan')).not.toBe('fan_aggregate-fan_store')
+    vi.advanceTimersByTime(1000)
+    expect(c.tokens.fan).toBeNull()
+    expect(c.bubble.value).toBeNull()
+    expect(c.cut.value).toBeNull()
+  })
+
   it('mail attempts: the dice rolls, a failure goes back to the outbox, a success reaches the mailbox', () => {
     c.onTask({ type: 'task.attempt.started', entry: {} })
     expect(edgeOf('mail')).toBe('fan_store-handler_b')

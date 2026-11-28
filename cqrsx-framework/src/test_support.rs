@@ -9,10 +9,7 @@ use crate::{
     setup::{Setup, SetupError},
 };
 use cqrsx::{
-    command::{
-        CommandError,
-        observer::{AnyCommandObserver, AnyCommandReport, AnyOutcome},
-    },
+    command::observer::{AnyCommandObserver, AnyCommandReport, AnyOutcome},
     domain::{
         aggregate::Aggregate,
         command::{Command, Decide, Label},
@@ -26,7 +23,11 @@ use cqrsx::{
         policy::{RetryPause, TaskPolicy},
     },
     view::View,
-    worker::{TaskHandler, TaskResult, context::TaskContext, dependencies::DependencyId},
+    worker::{
+        TaskHandler, TaskResult,
+        context::{TaskCommand, TaskContext},
+        dependencies::DependencyId,
+    },
 };
 // The id of a command is in every test's hands.
 pub(crate) use cqrsx::domain::command::CommandId;
@@ -225,15 +226,12 @@ impl Task for RecordTicket {
     const VERSION: i32 = 1;
 }
 
-/// Records the ticket; one already recorded is done.
+/// Records the ticket; the step delivered again is a duplicate, which is done.
 pub(crate) struct RecordInWallet;
 
 impl TaskHandler<RecordTicket> for RecordInWallet {
-    async fn handle(&self, task: RecordTicket, ctx: &TaskContext) -> TaskResult {
-        match ctx.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await {
-            Err(CommandError::Rejected(AlreadyRecorded)) => TaskResult::Done,
-            other => other.into(),
-        }
+    async fn handle(&self, task: RecordTicket, _: &TaskContext, command: TaskCommand) -> TaskResult {
+        command.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await.into()
     }
 }
 
@@ -270,7 +268,7 @@ pub(crate) struct SendMail;
 impl TaskHandler<MailTicket> for SendMail {
     const DEPENDENCIES: &'static [DependencyId] = &[DependencyId::of::<Mailbox>()];
 
-    async fn handle(&self, task: MailTicket, ctx: &TaskContext) -> TaskResult {
+    async fn handle(&self, task: MailTicket, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
         let mailbox = ctx.dependency::<Mailbox>().expect("the build checks the dependencies");
         let crash = mailbox
             .crashes

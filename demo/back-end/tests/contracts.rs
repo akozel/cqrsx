@@ -48,7 +48,7 @@ use cqrsx::{
     worker::{
         TaskHandler, TaskResult,
         adapter::boxed::BoxedTaskAdapter,
-        context::TaskContext,
+        context::{Executors, TaskCommand, TaskContext},
         dependencies::Dependencies,
         dispatcher::TaskDispatcher,
         executor::{TaskExecutor, default_executor::DefaultTaskExecutor},
@@ -353,6 +353,23 @@ impl JournalStats for Journal {
     }
 }
 
+/// Attempt `number` of the task of `task`: the same task id and the same body, delivered again.
+fn redelivery(task: &LeasedTask, number: i32) -> LeasedTask {
+    let first = task.attempt();
+    let attempt = TaskAttempt::try_new(
+        first.task_id(),
+        first.format().clone(),
+        first.payload().clone(),
+        first.metadata().clone(),
+        number,
+    )
+    .unwrap();
+    LeasedTask::new(
+        attempt,
+        TaskLease::new(Uuid::new_v4(), tokio::time::Instant::now() + Duration::from_secs(60)),
+    )
+}
+
 /// The mail service, scripted: the status of every answer, oldest first, then deliveries.
 async fn mail_service(statuses: impl IntoIterator<Item = u16>) -> String {
     let script = Arc::new(Mutex::new(statuses.into_iter().collect::<VecDeque<u16>>()));
@@ -547,17 +564,17 @@ async fn the_activity_feed_has_fourteen_kinds_with_the_golden_fields() {
     // The attempts of an e-mail task (`task.attempt.*`): delivered, refused for now, rejected.
     let config = config_with_mail(&mail_service([200, 503, 400]).await);
     let handler = send_e_ticket;
-    let attempt = |payload: &SendETicketV1, number| mail_context(attempt(payload, number), &config, &activity);
     let payload = e_ticket();
-    assert!(handler.handle(payload.clone(), &attempt(&payload, 1)).await == TaskResult::Done);
-    assert!(matches!(
-        handler.handle(payload.clone(), &attempt(&payload, 2)).await,
-        TaskResult::Retry { .. }
-    ));
-    assert!(matches!(
-        handler.handle(payload.clone(), &attempt(&payload, 3)).await,
-        TaskResult::Fail { .. }
-    ));
+    let deliver = async |number| {
+        let attempt = attempt(&payload, number);
+        let command = TaskCommand::new(&attempt, Executors::default());
+        handler
+            .handle(payload.clone(), &mail_context(attempt, &config, &activity), command)
+            .await
+    };
+    assert!(deliver(1).await == TaskResult::Done);
+    assert!(matches!(deliver(2).await, TaskResult::Retry { .. }));
+    assert!(matches!(deliver(3).await, TaskResult::Fail { .. }));
 
     let mut shapes: BTreeMap<String, String> = BTreeMap::new();
     let mut kinds = BTreeSet::new();
@@ -823,9 +840,10 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
             fan_name: ticket.fan_name.clone(),
         })
     };
-    let (recorded, redelivered) = (CommandId::generate(), CommandId::generate());
+    // A task delivered again runs its command under the id of the task: the second delivery is a duplicate.
+    let recorded = CommandId::generate();
     feed.fan(recorded, record(), step(&ticket, booking)).await;
-    feed.fan(redelivered, record(), step(&ticket, booking)).await;
+    feed.fan(recorded, record(), step(&ticket, booking)).await;
     let refund = RecordCancellationV1 {
         booking_id: ticket.booking_id,
         cancellation_id: cancellation.into(),
@@ -932,11 +950,11 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
                 json!({ "tasks": ["encore_send_e_ticket v1"] })
             ),
             command_entry(
-                "command.rejected",
+                "command.duplicate",
                 ledger,
-                (redelivered, booking),
+                (recorded, booking),
                 ("RecordTicket", json!("fox")),
-                json!({ "code": "already_recorded", "params": { "booking_id": ticket.booking_id } })
+                json!({ "sequence": 1 })
             ),
             command_entry(
                 "command.accepted",
@@ -1404,8 +1422,9 @@ async fn every_mail_attempt_is_logged_with_its_values_and_settled_with_the_pause
     assert_eq!(logged, applied);
 }
 
-/// Every answer of the ledger to a step of the chain, through the executor of the runtime: R9 and R11 are done, R10
-/// and an unavailable ledger are retried after the step's pause, with the reasons the outbox keeps.
+/// Every answer of the ledger to a step of the chain, through the executor of the runtime: accepted and a duplicate (a
+/// task delivered again) are done, R9 and an unavailable ledger are retried after the step's pause, with the reasons
+/// the outbox keeps.
 #[tokio::test]
 async fn every_answer_of_the_ledger_settles_its_step_as_the_table_of_answers_says() {
     let config = Config::from_lookup(|_| None).unwrap();
@@ -1437,9 +1456,9 @@ async fn every_answer_of_the_ledger_settles_its_step_as_the_table_of_answers_say
     };
     let overtaking = leased(&cancellation, 3);
     let recorded = leased(&ticket, 1);
-    let redelivered = leased(&ticket, 2);
+    let redelivered = redelivery(&recorded, 2);
     let cancelled = leased(&cancellation, 4);
-    let cancelled_again = leased(&cancellation, 5);
+    let cancelled_again = redelivery(&cancelled, 5);
     let ticket_down = leased(&ticket, 1);
     let cancellation_down = leased(&cancellation, 6);
     for task in [&overtaking, &recorded, &redelivered, &cancelled, &cancelled_again] {
@@ -1475,7 +1494,7 @@ async fn every_answer_of_the_ledger_settles_its_step_as_the_table_of_answers_say
     assert_eq!(
         events.iter().map(|event| event.payload.event_type()).collect::<Vec<_>>(),
         ["TicketRecorded", "TicketCancelled"],
-        "R9 and R11 wrote nothing"
+        "a duplicate wrote nothing"
     );
     let published: Vec<String> = fans
         .take_published_tasks()

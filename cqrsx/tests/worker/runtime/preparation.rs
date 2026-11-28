@@ -50,7 +50,7 @@ struct Greeter(Arc<std::sync::Mutex<Vec<String>>>);
 impl TaskHandler<Greeting> for Greeter {
     const DEPENDENCIES: &'static [DependencyId] = &[DependencyId::of::<String>()];
 
-    async fn handle(&self, task: Greeting, ctx: &TaskContext) -> TaskResult {
+    async fn handle(&self, task: Greeting, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
         match ctx.dependency::<String>() {
             Ok(salutation) => {
                 self.0.lock().unwrap().push(format!("{salutation}, {}", task.value));
@@ -107,7 +107,7 @@ impl TaskAdapter for Untouchable {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         panic!("cancelled startup must not run a handler")
     }
 }

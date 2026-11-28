@@ -1,7 +1,7 @@
 //! Executing a command: the executor port and its outcomes ([`CommandExecutor`], [`CommandError`],
 //! [`CommitReport`], [`AttemptError`]), the executor ([`executor`]) and its private attempt, the aggregate
 //! [`locks`] that order the commands of one aggregate, bounded optimistic-conflict [`retry`], the [`causation`] of a
-//! command (its id, its chain and its direct cause) and the [`metadata`] a caller gives with it, the [`planner`] of
+//! command (its id and its chain) and the [`metadata`] a caller gives with it, the [`planner`] of
 //! a command's follow-up tasks from its decision and the [`observer`] an executor tells about every command. How a
 //! command decides and what is known of it live in [`domain::command`](crate::domain::command).
 use crate::{

@@ -19,7 +19,7 @@ mod tests {
     use super::{
         record_cancellation::{RecordCancellationV1, record_cancellation},
         record_ticket::record_ticket,
-        test_support::{attempt, steps, ticket},
+        test_support::{attempt, command, ticket},
     };
     use crate::fan::domain::{Fan, FanCommand, FanError};
     use cqrsx::{
@@ -50,25 +50,15 @@ mod tests {
         }
     }
 
-    /// The table of answers (DESIGN.md §1.6), for both steps of the ledger: accepted, a duplicate, R9 and R11 are done;
-    /// R10, a conflict and an unavailable ledger are retried, with the reasons the outbox keeps.
+    /// The table of answers (DESIGN.md §1.6), for the steps of the ledger (R9 only for the cancellation): accepted and a
+    /// duplicate are done; R9, a conflict and an unavailable ledger are retried, with the reasons the outbox keeps.
     #[tokio::test]
     async fn outcomes_map_to_task_results_as_in_the_table_of_answers() {
         let id = Uuid::new_v4();
-        let rows: [Row; 7] = [
+        let rows: [Row; 5] = [
             ("accepted", || Ok(CommitReport::default()), TaskResult::Done),
             (
                 "R9",
-                || Err(CommandError::Rejected(FanError::AlreadyRecorded { booking_id: Uuid::nil() })),
-                TaskResult::Done,
-            ),
-            (
-                "R11",
-                || Err(CommandError::Rejected(FanError::AlreadyCancelled { booking_id: Uuid::nil() })),
-                TaskResult::Done,
-            ),
-            (
-                "R10",
                 || Err(CommandError::Rejected(FanError::UnknownTicket { booking_id: Uuid::nil() })),
                 TaskResult::retry("unknown_ticket"),
             ),
@@ -90,15 +80,20 @@ mod tests {
         };
         for (answer, ledger, expected) in rows {
             let ledger = Arc::new(Answering(ledger));
-            let ticket_step = steps(&ledger, attempt(&ticket(), Uuid::now_v7()));
+            // R9 is a rule of `RecordCancellation`: the ledger never gives it to the step that records a ticket.
+            if answer != "R9" {
+                let ticket_step = attempt(&ticket(), Uuid::now_v7());
+                assert_eq!(
+                    record_ticket.call(ticket(), command(&ledger, &ticket_step)).await,
+                    expected,
+                    "record_ticket on {answer}"
+                );
+            }
+            let cancellation_step = attempt(&cancellation, Uuid::now_v7());
             assert_eq!(
-                record_ticket.call(ticket(), &ticket_step).await,
-                expected,
-                "record_ticket on {answer}"
-            );
-            let cancellation_step = steps(&ledger, attempt(&cancellation, Uuid::now_v7()));
-            assert_eq!(
-                record_cancellation.call(cancellation.clone(), &cancellation_step).await,
+                record_cancellation
+                    .call(cancellation.clone(), command(&ledger, &cancellation_step))
+                    .await,
                 expected,
                 "record_cancellation on {answer}"
             );

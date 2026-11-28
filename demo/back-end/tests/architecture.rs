@@ -1084,15 +1084,15 @@ const ENTRY_VIA_APPLICATION: &[(&str, &str, Entry)] = &[
     ),
 ];
 
-/// The framework entry a call names, if `name_start` (in stripped code) is the name of one and `receiver` is what the call
-/// is made on: the identifier before the dot (whitespace and line breaks skipped; empty after a `)` or a `]`) or `Cqrsx`
-/// for a path. The entries are `execute::<` (a command; not on `ctx`, the context of a task handler, whose command
-/// continues the task's chain) and `with_metadata(` on `cqrsx` or `Cqrsx` (`NewTask` has a `with_metadata` of its own),
-/// `history(` or `history::<`, `views(` and `view::<V>(..)`, which is the maintenance entry when `.rebuild` follows it
-/// and a query otherwise; whitespace and line breaks between the parts do not matter (rustfmt breaks chains). Limits
-/// of a textual check: a method named like an entry on another type is reported, a receiver is told by its name, so a
-/// `Cqrsx` kept under another name and a command executor named `ctx` are not recognised, and a view kept in a variable
-/// and rebuilt later reads as a query.
+/// The framework entry a call names, if `name_start` (in stripped code) is the name of one and `receiver` is what the
+/// call is made on: the identifier before the dot (whitespace and line breaks skipped; empty after a `)` or a `]`) or
+/// `Cqrsx` for a path. The entries are `execute::<` (a command; not on `command`, the `TaskCommand` parameter of a task
+/// handler, whose command runs under the id of its task) and `with_metadata(` on `cqrsx` or `Cqrsx` (`NewTask` has a
+/// `with_metadata` of its own), `history(` or `history::<`, `views(` and `view::<V>(..)`, which is the maintenance
+/// entry when `.rebuild` follows it and a query otherwise; whitespace and line breaks between the parts do not matter
+/// (rustfmt breaks chains). Limits of a textual check: a method named like an entry on another type is reported, a
+/// receiver is told by its name, so a `Cqrsx` kept under another name and a command executor named `command` are not
+/// recognised, and a view kept in a variable and rebuilt later reads as a query.
 fn entry_at(code: &str, name_start: usize, receiver: &str) -> Option<Entry> {
     let rest = &code[name_start..];
     let name: String = rest.chars().take_while(|c| is_ident(Some(c))).collect();
@@ -1100,7 +1100,7 @@ fn entry_at(code: &str, name_start: usize, receiver: &str) -> Option<Entry> {
     match name.as_str() {
         "execute" => {
             let called = after.starts_with("::<") || (receiver == "Cqrsx" && after.starts_with('('));
-            (called && receiver != "ctx").then_some(Entry::Commands)
+            (called && receiver != "command").then_some(Entry::Commands)
         }
         "with_metadata" => (after.starts_with('(') && (receiver == "cqrsx" || receiver == "Cqrsx")).then_some(Entry::Commands),
         "history" => (after.starts_with('(') || after.starts_with("::")).then_some(Entry::History),
@@ -1394,8 +1394,8 @@ fn the_kind_rule_refuses_every_wrong_entry() {
             commands,
             "fn f(cqrsx: &Cqrsx) { Cqrsx::execute(cqrsx, &id, command_id, c); }\n",
         ),
-        // The command of a task's handler goes through its context, and a task has a `with_metadata` of its own: no entry.
-        (queries, "fn f(ctx: &TaskContext) { ctx.execute::<A>(&id, c); }\n"),
+        // The command of a task's handler is its parameter `command`, and a task has a `with_metadata` of its own: no entry.
+        (queries, "fn f(command: TaskCommand) { command.execute::<A>(&id, c); }\n"),
         (
             free,
             "fn f() { task.with_metadata(json!({})); NewTask::from_payload(f, p).with_metadata(m); }\n",
@@ -1711,6 +1711,92 @@ fn the_application_items_that_reach_a_framework_entry_are_listed() {
         "application files that call a framework entry and ENTRY_VIA_APPLICATION differ: list the item a presentation names \
          to reach it, or remove the row"
     );
+}
+
+/// What a task handler does not name: the framework and the command executors are other ways to run a command than the
+/// handler's `command` parameter, which runs it under the id of the task.
+const NOT_IN_A_TASK_HANDLER: [&str; 3] = [
+    "cqrsx_framework::Cqrsx",
+    "cqrsx::command::CommandExecutor",
+    "cqrsx::worker::context::Executors",
+];
+
+/// The paths of the production `code` of a file with a `#[task_handler]` that name another way to run a command, as
+/// messages for the file `relative`; none for a file without a handler.
+fn task_handler_violations(relative: &Path, code: &str) -> Vec<String> {
+    let production = without_test_modules(code);
+    if !production.contains("#[task_handler") {
+        return Vec::new();
+    }
+    let named: BTreeSet<(usize, String)> = paths(&production)
+        .into_iter()
+        .filter(|(_, path)| NOT_IN_A_TASK_HANDLER.iter().any(|forbidden| starts_with(path, forbidden)))
+        .collect();
+    named
+        .into_iter()
+        .map(|(line, path)| {
+            format!(
+                "{}:{line}: a task handler's file names `{path}`: a handler runs its command with its `command` parameter",
+                relative.display()
+            )
+        })
+        .collect()
+}
+
+/// A task handler runs its one command with the `TaskCommand` it is given, whose id is the id of its task, and names no
+/// other way to run a command: not the framework, not a command executor, not the executors of the process. The files
+/// with a handler are counted, so the rule cannot pass for lack of them.
+#[test]
+fn a_task_handler_names_no_other_way_to_run_a_command() {
+    let mut broken = Vec::new();
+    let mut with_handlers = 0;
+    for (relative, code) in production_sources() {
+        with_handlers += usize::from(without_test_modules(&code).contains("#[task_handler"));
+        broken.extend(task_handler_violations(&relative, &code));
+    }
+    assert!(broken.is_empty(), "task handler rule broken:\n{}", broken.join("\n"));
+    assert!(
+        with_handlers >= 4,
+        "only {with_handlers} files with a task handler: is the rule still looking at them?"
+    );
+}
+
+/// The task handler rule on examples: each of the three names, in a plain, a grouped and an inline path, in a file with
+/// a handler, is refused; the same names in a file without a handler, in a test module, in a comment or a string, and
+/// the handler's own `TaskCommand`, are not.
+#[test]
+fn the_task_handler_rule_refuses_a_handler_that_names_another_way_to_run_a_command() {
+    let check = |code: &str| task_handler_violations(Path::new("fan/application/x.rs"), &strip(code));
+    let handler = "#[task_handler]\npub async fn h(task: T, command: TaskCommand) -> TaskResult { TaskResult::done() }\n";
+    for planted in [
+        "use cqrsx_framework::Cqrsx;\n",
+        "use cqrsx_framework::{Cqrsx, build::Builder};\n",
+        "use cqrsx::command::CommandExecutor;\n",
+        "use cqrsx::command::{CommandError, CommandExecutor};\n",
+        "use cqrsx::worker::context::Executors;\n",
+        "use cqrsx::worker::context::{Executors, TaskCommand};\n",
+        "fn f(c: &cqrsx_framework::Cqrsx) {}\n",
+        "fn f() { cqrsx::worker::context::Executors::default(); }\n",
+    ] {
+        let broken = check(&format!("{planted}{handler}"));
+        assert_eq!(broken.len(), 1, "{planted}: {broken:?}");
+        assert!(broken[0].contains("a task handler's file names"), "{broken:?}");
+    }
+    assert_eq!(
+        check(&format!("use cqrsx_framework::Cqrsx;\n{handler}")),
+        [
+            "fan/application/x.rs:1: a task handler's file names `cqrsx_framework::Cqrsx`: a handler runs its command with its \
+          `command` parameter"
+        ]
+    );
+    for code in [
+        "use cqrsx_framework::Cqrsx;\nuse cqrsx::command::CommandExecutor;\nfn f() {}\n",
+        &format!("use cqrsx::{{command::CommandError, worker::context::{{TaskCommand, TaskContext}}}};\n{handler}"),
+        &format!("{handler}#[cfg(test)]\nmod tests {{ use cqrsx::worker::context::Executors; }}\n"),
+        &format!("// use cqrsx_framework::Cqrsx;\nlet s = \"cqrsx::command::CommandExecutor\";\n{handler}"),
+    ] {
+        assert!(check(code).is_empty(), "{code}: {:?}", check(code));
+    }
 }
 
 #[test]

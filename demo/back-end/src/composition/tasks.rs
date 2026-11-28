@@ -244,11 +244,10 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
         city: "Tbilisi".into(),
         date: NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
     };
-    // A command that starts a chain is its own correlation and its own cause.
+    // A command that starts a chain is its own correlation.
     let starting = |command_id: CommandId| Causation {
         command_id,
         correlation_id: command_id,
-        causation_id: command_id.into(),
     };
     concerts
         .execute(&concert_id, CommandId::generate(), ConcertCommand::AnnounceConcert(announce))
@@ -287,8 +286,7 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
     );
     assert_eq!(
         task.metadata(),
-        &json!({ "command_id": booking.command_id, "correlation_id": booking.correlation_id,
-                 "causation_id": booking.causation_id })
+        &json!({ "command_id": booking.command_id, "correlation_id": booking.correlation_id })
     );
 
     // The box office cancels it: the ledger records the cancellation with the price paid.
@@ -322,8 +320,7 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
     );
     assert_eq!(
         task.metadata(),
-        &json!({ "command_id": cancelling.command_id, "correlation_id": cancelling.correlation_id,
-                 "causation_id": cancelling.causation_id })
+        &json!({ "command_id": cancelling.command_id, "correlation_id": cancelling.correlation_id })
     );
 
     // The ledger records the ticket: the fan gets the e-ticket.
@@ -360,8 +357,7 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
     );
     assert_eq!(
         task.metadata(),
-        &json!({ "command_id": recording.command_id, "correlation_id": recording.correlation_id,
-                 "causation_id": recording.causation_id })
+        &json!({ "command_id": recording.command_id, "correlation_id": recording.correlation_id })
     );
 
     // The ledger records the cancellation: the fan gets the refund.
@@ -395,8 +391,7 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
     );
     assert_eq!(
         task.metadata(),
-        &json!({ "command_id": refunding.command_id, "correlation_id": refunding.correlation_id,
-                 "causation_id": refunding.causation_id })
+        &json!({ "command_id": refunding.command_id, "correlation_id": refunding.correlation_id })
     );
 }
 

@@ -24,15 +24,15 @@ and [Fan](../demo/back-end/src/fan/domain/aggregate.rs).
 
 ## Commands and decisions
 
-Each command implements `Decide<A>`: given the current aggregate and its rules it returns one event or
-a rejection, without side effects. `Command` and `Decide` derive, for an aggregate's enum of commands, the information the framework needs and the routing of the decision;
-`Rejection` supplies a code and parameters. A caller uses `cqrsx.execute::<A>(&id, command_id, command)`
-(`command_id` is the id of the command; an entry point that is given none makes one with `CommandId::generate()`;
-`cqrsx.with_metadata(..)` adds the application's metadata);
-inside a task, `ctx.execute::<A>` continues the task's chain. The executor serializes commands per
-key in a process; an optimistic conflict across processes reloads and retries the decision. A command id the
-aggregate's journal already holds is answered `CommandError::Duplicate { sequence }` before anything is decided; a task
-handler turns it into done (`TaskResult::from`). See
+Each command implements `Decide<A>`: given the current aggregate and its rules it returns one event or a rejection,
+without side effects. `Command` and `Decide` derive, for an aggregate's enum of commands, the information the
+framework needs and the routing of the decision; `Rejection` supplies a code and parameters. A caller uses
+`cqrsx.execute::<A>(&id, command_id, command)` (`command_id` is the id of the command; an entry point that is given
+none makes one with `CommandId::generate()`; `cqrsx.with_metadata(..)` adds the application's metadata); inside a
+task, `command.execute::<A>` of its `TaskCommand` continues the task's chain under the task's id. The executor
+serializes commands per key in a process; an optimistic conflict across processes reloads and retries the decision. A
+command id the aggregate's journal already holds is answered `CommandError::Duplicate { sequence }` before anything is
+decided; a task handler turns it into done (`TaskResult::from`). See
 [BookSeat](../demo/back-end/src/concert/domain/commands/book_seat.rs).
 
 ## Reactions and commit
@@ -40,23 +40,22 @@ handler turns it into done (`TaskResult::from`). See
 `Reactions::react` is a pure, synchronous match over an aggregate's events. A reaction receives a `Decided` and adds
 follow-up tasks with `Then::task`; it does not execute them or do I/O. The framework plans again on a conflict and
 commits the event, optional snapshot and tasks atomically. Rejections and duplicates publish no tasks. Every event
-stores the command's id, the id of its chain and the time of its commit; the tasks carry the three causation ids
-through the chain. See
-[concert reactions](../demo/back-end/src/concert/application/reactions.rs) and
-[fan reactions](../demo/back-end/src/fan/application/reactions.rs).
+stores the command's id, the id of its chain and the time of its commit; the tasks carry the ids of the command and of
+the chain. See [concert reactions](../demo/back-end/src/concert/application/reactions.rs) and [fan
+reactions](../demo/back-end/src/fan/application/reactions.rs).
 
 ## Task handlers, policies and dependencies
 
-A versioned `Task` and its `#[task_handler]` live near the step they describe. The handler receives
-the task, a `TaskContext` when needed, and dependencies by type. Module roots supply dependencies and
-register every handler with its policy (`module.task(handler, policy)`): the policy provides the attempt budget
-and the retry pause. A policy is a `Copy` value, so tasks of one module or of several share one by passing it (the
-fan module keeps its two in [policies](../demo/back-end/src/fan/application/policies.rs)). The shared handler
-returns done, retry or fail; an external effect must be repeat-safe because delivery is at least once.
-The task ID is suitable as an idempotency key. See
+A versioned `Task` and its `#[task_handler]` live near the step they describe. The handler receives the task, a
+`TaskCommand` when it runs a command, a `TaskContext` when needed, and dependencies by type. Module roots supply
+dependencies and register every handler with its policy (`module.task(handler, policy)`): the policy provides the
+attempt budget and the retry pause. A policy is a `Copy` value, so tasks of one module or of several share one by
+passing it (the fan module keeps its two in [policies](../demo/back-end/src/fan/application/policies.rs)). The shared
+handler returns done, retry or fail; an external effect must be repeat-safe because delivery is at least once. The
+task ID is suitable as an idempotency key, and it is the id of the task's command: a task delivered again is answered
+a duplicate, so the aggregate applies the command once. See
 [record_cancellation](../demo/back-end/src/fan/application/record_cancellation.rs),
-[issue_refund](../demo/back-end/src/fan/application/issue_refund.rs), and
-[fan module](../demo/back-end/src/fan.rs).
+[issue_refund](../demo/back-end/src/fan/application/issue_refund.rs), and [fan module](../demo/back-end/src/fan.rs).
 
 ## Views and queries
 
@@ -99,8 +98,9 @@ The code is in [cancel booking](../demo/back-end/src/concert/domain/commands/can
 
 ## Testing and rules
 
-`TestFramework` (`cqrsx::testing`, feature `test-utils`) tests an aggregate's decisions; a framework over `InMemory` stores tests modules
-and their chains; `run_tasks()` runs due work and `catch_up()` waits for views (the framework's feature `test-utils`, in
-the application's `[dev-dependencies]`). A task context and `MemoryTaskQueue` permit focused task tests. Modules register one executor per aggregate and one owner per view name; handlers
-must tolerate repeat delivery, while reactions must stay pure. The tests in
+`TestFramework` (`cqrsx::testing`, feature `test-utils`) tests an aggregate's decisions; a framework over `InMemory`
+stores tests modules and their chains; `run_tasks()` runs due work and `catch_up()` waits for views (the framework's
+feature `test-utils`, in the application's `[dev-dependencies]`). A task context, a `TaskCommand` and
+`MemoryTaskQueue` permit focused task tests. Modules register one executor per aggregate and one owner per view name;
+handlers must tolerate repeat delivery, while reactions must stay pure. The tests in
 [`tests/framework/scenario.rs`](../cqrsx-framework/tests/framework/scenario.rs) cover the full in-memory path.

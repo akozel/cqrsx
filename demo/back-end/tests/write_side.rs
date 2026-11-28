@@ -250,7 +250,6 @@ async fn accepted_command_writes_event_and_task_atomically_and_rejected_writes_n
         Causation {
             command_id,
             correlation_id: command_id,
-            causation_id: command_id.into(),
         }
         .task_id(
             "Concert",
@@ -273,8 +272,8 @@ async fn accepted_command_writes_event_and_task_atomically_and_rejected_writes_n
     keys.sort_unstable();
     assert_eq!(
         keys,
-        ["causation_id", "command_id", "correlation_id"],
-        "the transactional_outbox.metadata keys are the causation ids"
+        ["command_id", "correlation_id"],
+        "the transactional_outbox.metadata keys are the command id and the correlation id"
     );
 
     pool.close().await;

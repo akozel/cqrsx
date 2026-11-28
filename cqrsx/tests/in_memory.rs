@@ -25,3 +25,5 @@ mod projection;
 mod reactions;
 #[path = "in_memory/support.rs"]
 mod support;
+#[path = "in_memory/task_command.rs"]
+mod task_command;

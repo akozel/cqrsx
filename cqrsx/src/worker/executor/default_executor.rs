@@ -160,7 +160,11 @@ mod tests {
         format::TaskFormat,
         policy::{RetryPause, TaskPolicy},
     };
-    use crate::worker::{adapter::TaskAdapter, context::TaskContext, queue::lease::LEASE_SAFETY_MARGIN};
+    use crate::worker::{
+        adapter::TaskAdapter,
+        context::{TaskCommand, TaskContext},
+        queue::lease::LEASE_SAFETY_MARGIN,
+    };
 
     use super::*;
     use crate::worker::test_support::*;
@@ -180,7 +184,7 @@ mod tests {
             vec![format()]
         }
 
-        async fn invoke(&self, _: &TaskContext) -> TaskResult {
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.simulate_pause {
                 tokio::time::advance(Duration::from_secs(120)).await;
@@ -377,7 +381,7 @@ mod tests {
             vec![format()]
         }
 
-        async fn invoke(&self, _: &TaskContext) -> TaskResult {
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
             panic!("injected handler panic with a secret");
         }
     }
@@ -427,7 +431,7 @@ mod tests {
             vec![format()]
         }
 
-        async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
             self.0.lock().unwrap().push(ctx.retry_pause());
             TaskResult::retry("later")
         }

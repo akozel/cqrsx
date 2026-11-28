@@ -1,11 +1,13 @@
-//! Causation: the id of a command, the id of its chain and its direct cause.
+//! Causation: the id of a command and the id of its chain.
 //!
-//! The events of a command carry the first two as fields (`command_id`, `correlation_id`). Every task the command's
-//! planner plans carries all three as metadata keys: the core stamps them ([`stamp_task`](Causation::stamp_task)) and
-//! derives the task's id from the command's ([`task_id`](Causation::task_id)). A command issued while handling such a
-//! task continues the chain ([`CommandMetadata::from_task`](crate::command::metadata::CommandMetadata::from_task)):
-//! same correlation id, caused by the task. Filtering events and tasks by the correlation id shows the whole chain,
-//! across aggregates and services.
+//! The events of a command carry both as fields (`command_id`, `correlation_id`). Every task the command's planner
+//! plans carries both as metadata keys: the core stamps them ([`stamp_task`](Causation::stamp_task)) and derives the
+//! task's id from the command's ([`task_id`](Causation::task_id)). The command of such a task
+//! ([`TaskCommand`](crate::worker::context::TaskCommand)) has the task's id as its command id and continues the task's
+//! chain ([`CommandMetadata::from_task`](crate::command::metadata::CommandMetadata::from_task)): the task's
+//! correlation id. So the chain reads from two ids: an event with `command_id = T` was written by the command of the
+//! task `T`, and a task carries the `command_id` of the command that planned it. Filtering events and tasks by the
+//! correlation id shows the whole chain, across aggregates and services.
 use crate::{
     domain::command::CommandId,
     task::{NewTask, format::TaskFormat},
@@ -18,24 +20,20 @@ use uuid::Uuid;
 pub const COMMAND_ID: &str = "command_id";
 /// Task metadata key of the id shared by every command, event and task of one chain.
 pub const CORRELATION_ID: &str = "correlation_id";
-/// Task metadata key of the direct cause: the command itself, or the task whose handler issued the command.
-pub const CAUSATION_ID: &str = "causation_id";
 
 /// The namespace of the task ids the core derives ([`Causation::task_id`]): part of the id contract, never
 /// changed.
 pub const TASK_ID_NAMESPACE: Uuid = Uuid::from_u128(0x54d8_4115_fda8_4ff1_bc65_dd24_f9a6_a084);
 
-/// Who caused a command: its own id, the id of its chain and its direct cause.
+/// The ids a command gives what it writes: its own and its chain's.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Causation {
     pub command_id: CommandId,
     pub correlation_id: CommandId,
-    /// The direct cause: the command itself, or the task whose handler issued it.
-    pub causation_id: Uuid,
 }
 
 impl Causation {
-    /// `task` with the three ids in its metadata, replacing only those keys. The core calls it on
+    /// `task` with the two ids in its metadata, replacing only those keys. The core calls it on
     /// every planned task, after the planner's [`NewTask::with_metadata`], which replaces the whole
     /// object.
     #[must_use = "the stamped task is the one returned"]
@@ -43,7 +41,6 @@ impl Causation {
         task.merge_metadata(Map::from_iter([
             (COMMAND_ID.to_owned(), Value::String(self.command_id.to_string())),
             (CORRELATION_ID.to_owned(), Value::String(self.correlation_id.to_string())),
-            (CAUSATION_ID.to_owned(), Value::String(self.causation_id.to_string())),
         ]));
         task
     }
@@ -97,11 +94,10 @@ mod tests {
     }
 
     #[test]
-    fn stamping_a_task_replaces_only_the_three_ids_and_keeps_application_keys() {
+    fn stamping_a_task_replaces_only_the_two_ids_and_keeps_application_keys() {
         let causation = Causation {
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
-            causation_id: Uuid::now_v7(),
         };
         let task = NewTask::try_new(Ship {})
             .unwrap()
@@ -116,7 +112,6 @@ mod tests {
                 "source": "app",
                 "command_id": causation.command_id.to_string(),
                 "correlation_id": causation.correlation_id.to_string(),
-                "causation_id": causation.causation_id.to_string(),
             })
         );
     }
@@ -137,7 +132,6 @@ mod tests {
         Causation {
             command_id: CommandId::from(Uuid::from_u128(command_id)),
             correlation_id: CommandId::from(Uuid::nil()),
-            causation_id: Uuid::nil(),
         }
     }
 
@@ -168,9 +162,9 @@ mod tests {
         for other in others {
             assert_ne!(other, id);
         }
-        // The correlation and the cause are not part of the id.
+        // The correlation is not part of the id.
         let mut relabelled = causation(7);
-        (relabelled.correlation_id, relabelled.causation_id) = (CommandId::generate(), Uuid::now_v7());
+        relabelled.correlation_id = CommandId::generate();
         assert_eq!(relabelled.task_id("order", "o-1", &format, 0), id);
     }
 

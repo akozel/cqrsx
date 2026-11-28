@@ -187,7 +187,6 @@ proptest! {
                     let causation = Causation {
                         command_id: event.command_id,
                         correlation_id: event.correlation_id,
-                        causation_id: event.command_id.into(),
                     };
                     prop_assert_eq!(
                         entry.task.id(),

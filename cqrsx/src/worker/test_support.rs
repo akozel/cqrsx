@@ -2,7 +2,7 @@ use crate::task::{Task, attempt::TaskAttempt, format::TaskFormat};
 use crate::worker::{
     TaskResult,
     adapter::TaskAdapter,
-    context::TaskContext,
+    context::{TaskCommand, TaskContext},
     dispatcher::TaskDispatcher,
     queue::{
         TaskProcessingError, TaskQueue,
@@ -152,7 +152,7 @@ impl TaskAdapter for Adapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         if self.hang {
             std::future::pending::<()>().await;
         }
@@ -174,7 +174,7 @@ impl TaskAdapter for CountingAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         self.0.fetch_add(1, Ordering::SeqCst);
         TaskResult::Done
     }

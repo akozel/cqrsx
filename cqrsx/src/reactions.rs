@@ -487,7 +487,6 @@ mod tests {
         Causation {
             command_id,
             correlation_id: command_id,
-            causation_id: command_id.into(),
         }
     }
 

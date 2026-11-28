@@ -29,9 +29,11 @@ override its code with `#[rejection(code = "...")]`.
 
 ## Task handlers and dependencies
 
-`#[task_handler]` turns an async function into a registered handler. Its arguments identify the task,
-optional context and dependencies supplied by type when the framework is built. The function returns a
-`TaskResult`. See the [handler guide](../doc/typical_scenario.md#task-handlers-policies-and-dependencies).
+`#[task_handler]` turns an async function into a registered handler. Its arguments identify the
+task, the optional `TaskCommand` (by value: the one command the handler runs, which `execute`
+consumes; a second one is refused at compile time), the optional context and dependencies supplied
+by type when the framework is built. The function returns a `TaskResult`. See the [handler
+guide](../doc/typical_scenario.md#task-handlers-policies-and-dependencies).
 
 ## Validation
 

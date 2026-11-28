@@ -97,7 +97,6 @@ fn root(command_id: CommandId) -> Causation {
     Causation {
         command_id,
         correlation_id: command_id,
-        causation_id: command_id.into(),
     }
 }
 
@@ -198,9 +197,8 @@ async fn planned_work_publishes_atomically_and_rejections_write_nothing() {
         json!({
             "command_id": causation.command_id.to_string(),
             "correlation_id": causation.correlation_id.to_string(),
-            "causation_id": causation.causation_id.to_string(),
         }),
-        "the core stamps the causation on every planned task"
+        "the core stamps the command and the chain on every planned task"
     );
 
     assert_eq!(

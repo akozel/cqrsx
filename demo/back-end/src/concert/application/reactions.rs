@@ -216,7 +216,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_booking_publishes_record_ticket_with_the_price_of_the_fact_and_its_causation() {
+        async fn a_booking_publishes_record_ticket_with_the_price_of_the_fact_and_its_chain() {
             let h = harness(store_in_memory());
             h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
             let command_id = CommandId::generate();
@@ -234,13 +234,12 @@ mod tests {
             let id = json!(booking_id);
             assert_eq!(
                 tasks[0].metadata(),
-                &json!({ "command_id": id, "correlation_id": id, "causation_id": id }),
+                &json!({ "command_id": id, "correlation_id": id }),
                 "wire contract of transactional_outbox.metadata"
             );
             let causation = Causation {
                 command_id,
                 correlation_id: command_id,
-                causation_id: booking_id,
             };
             assert_eq!(
                 tasks[0].id(),

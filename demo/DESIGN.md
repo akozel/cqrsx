@@ -97,9 +97,10 @@ the UI.
   `state: Active | Cancelled`); a cancelled ticket stays;
 - derived: `active_count()`, `total_spent()`.
 
-`Concert` is the source of truth for the seats and all business rules R1–R8. `Fan` is the source of truth for what
-the fan received; its rules R9–R11 only guard against repeated and reordered delivery of tasks. The state of `Fan` is
-no larger than the ticket limit, so neither the snapshot nor the wallet document grows with the fan's history.
+`Concert` is the source of truth for the seats and all business rules R1–R8. `Fan` is the source of truth for what the
+fan received; its one rule R9 only guards against a reordered delivery of tasks; a task delivered again is answered a
+duplicate by the framework (§1.6). The state of `Fan` is no larger than the ticket limit, so neither the snapshot nor
+the wallet document grows with the fan's history.
 
 ### 1.4 Commands, events, tasks
 
@@ -127,12 +128,11 @@ atomic transaction "event + its tasks".
 - `event_type` is the name of the event, `event_version` is `"1.0"`.
 - **What an event carries.** The fields (the columns of `events`) `command_id`, `correlation_id` and `recorded_at`
   (the instant of the commit, microseconds); the event's `metadata` is the application's own and the demo gives none
-  (`{}`). For a UI command `correlation_id = command_id`. A command from a task has its own `command_id` and the
-  `correlation_id` of its task. A task carries `command_id`, `correlation_id` and `causation_id` in its metadata;
-  `causation_id` is the direct cause of the command that planned the task: that command itself, or the task whose
-  handler issued it. The command id is given by the entry: `Cqrsx::execute` takes it from the HTTP handler
-  (`CommandId`); `TaskContext::execute` in a handler makes a new one and continues the task's chain
-  (`CommandMetadata::from_task`); the rule is in `cqrsx::command::causation::Causation`.
+  (`{}`). For a UI command `correlation_id = command_id`. A command from a task has the id of its task as its
+  `command_id` and the `correlation_id` of its task. A task carries `command_id` (the command that planned it) and
+  `correlation_id` in its metadata. The command id is given by the entry: `Cqrsx::execute` takes it from the HTTP
+  handler (`CommandId`); `TaskCommand::execute` in a handler runs the task's one command under the id of the task and
+  continues the task's chain (`CommandMetadata::from_task`); the rule is in `cqrsx::command::causation::Causation`.
 
 ### 1.5 Rules
 
@@ -150,13 +150,11 @@ The rules of `Concert` are checked in `Decide<Concert>` of their commands in the
 | R7 | `seat_not_booked` | CancelBooking | the seat is booked |
 | R8 | `not_your_ticket` | CancelBooking | only the owner cancels |
 
-The rules of `Fan` (`FanError`) are technical: task delivery is at-least-once, and tasks may arrive out of order.
+The rule of `Fan` (`FanError`) is technical: tasks may arrive out of order.
 
 | # | Code | Command | Rule | Answer of the task handler |
 |---|---|---|---|---|
-| R9 | `already_recorded` | RecordTicket | the `booking_id` is not recorded yet | done: repeated delivery |
-| R10 | `unknown_ticket` | RecordCancellation | a ticket with this `booking_id` exists | retry in 1 s: the cancellation overtook the record |
-| R11 | `already_cancelled` | RecordCancellation | the ticket is still active | done: repeated delivery |
+| R9 | `unknown_ticket` | RecordCancellation | a ticket with this `booking_id` exists | retry in 1 s: the cancellation overtook the record |
 
 Rejections of `Fan` are not shown as toasts (the commands are internal), but they reach the activity feed as the entries
 of a command from a task (its `command_id` differs from its `correlation_id`).
@@ -171,18 +169,19 @@ of a command from a task (its `command_id` differs from its `correlation_id`).
 | `TicketCancelled` | `encore_issue_refund` v1 | `issue_refund`: a refund e-mail |
 
 Task names use only `[a-z0-9_]` (D-05). The outbox stores the task type and version, the payload (`concert_id` and
-`fan_id` are in it) and the causation metadata. The core derives the task id from the causation and the format, so a
-repeated delivery carries the same id.
+`fan_id` are in it) and the causation metadata (`command_id`, `correlation_id`). The core derives the task id from the
+causation and the format, so a repeated delivery carries the same id, which is also the id of the task's command: the
+ledger answers a repeated delivery with a duplicate.
 
 Handlers are functions with `#[task_handler]` in `back-end/src/fan/application/`, one file per task; dependencies
-arrive by type, the next command is `ctx.execute::<Fan>(..)`. Answers of the chain steps:
+arrive by type, the task's command is `command.execute::<Fan>(..)` (`record_ticket` and `record_cancellation` take it
+as `command: TaskCommand`). Answers of the chain steps:
 
 | Answer of `Fan` | Result of the task |
 |---|---|
 | accepted | done |
 | duplicate: the command id is in the ledger's journal | done |
-| R9, R11 | done: repeated delivery |
-| R10 | retry (`unknown_ticket`) |
+| R9 (`record_cancellation`) | retry (`unknown_ticket`) |
 | conflict, storage unavailable | retry (`conflict`, `unavailable`) |
 | any other rejection | the task fails |
 
@@ -573,6 +572,7 @@ is highlighted.
 | answer `accepted` | Aggregate green; a dot → events + outbox (a "1 transaction" flash) → read database → ◇ UI → persona |
 | answer `rejected` | Aggregate flashes red, a bubble with the rule code; the arrow into events + outbox is crossed out: "nothing written" |
 | `command.*` of the `Fan` aggregate from the feed | a dot events + outbox (Concert) → Outbox worker → Command (Fan) → Aggregate (Fan), then as for an answer |
+| `command.duplicate` of the `Fan` aggregate from the feed | the same path up to Aggregate (Fan), shown as the success of the step (a task delivered again was applied before); nothing was written, so no dot goes on |
 | `task.attempt.started` | a dot events + outbox (Fan) → Outbox worker → mail server, a "busy" ring |
 | `task.attempt.failed` | a 🎲 throw, a red ring and `reason_code` on the server; a red dot along the dashed retry edge back into the outbox |
 | `task.attempt.succeeded` | a 🎲 throw, a green ring; a dot mail server → ◇ email → persona |
