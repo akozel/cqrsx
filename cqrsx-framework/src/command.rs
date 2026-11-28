@@ -9,7 +9,9 @@ use cqrsx::{
 use std::fmt;
 
 /// What became of a command: accepted with the tasks committed with its event, rejected by its aggregate, a conflict
-/// after every retry, or unavailable (not run, or its outcome unknown). The same answer as the command executors'.
+/// after every retry, a duplicate (the aggregate's journal already holds an event of its id: nothing was decided or
+/// written, and the answer names that event), or unavailable (not run, or its outcome unknown). The same answer as the
+/// command executors'.
 pub type CommandResult<A> = Result<CommitReport<A>, CommandError<<A as Aggregate>::Rejection>>;
 
 impl Cqrsx {
@@ -17,8 +19,10 @@ impl Cqrsx {
     ///
     /// The id of a command is given by the entry point of the application: where it takes it from (a header, the body of
     /// a request, its own generator) is its business. A command made this way starts a chain: its correlation id is its
-    /// own id. Every event it commits stores the command id, the correlation id and when it was written. Without an
-    /// executor of `A` the command does not run: unavailable, the wiring fault is logged.
+    /// own id. Every event it commits stores the command id, the correlation id and when it was written. A command whose
+    /// id the aggregate's journal holds already answers [`CommandError::Duplicate`] with the number of that event, whatever
+    /// the command says: nothing is decided, planned or written. Without an executor of `A` the command does not run:
+    /// unavailable, the wiring fault is logged.
     pub async fn execute<A>(&self, id: &A::Id, command_id: CommandId, command: A::Command) -> CommandResult<A>
     where
         A: Aggregate + Clone + 'static,
@@ -79,7 +83,7 @@ impl fmt::Debug for CommandMetadataScope<'_> {
 }
 
 impl CommandMetadataScope<'_> {
-    /// [`Cqrsx::execute`] with the metadata of the scope.
+    /// [`Cqrsx::execute`] with the metadata of the scope; a repeated command id is a duplicate here as there.
     pub async fn execute<A>(self, id: &A::Id, command_id: CommandId, command: A::Command) -> CommandResult<A>
     where
         A: Aggregate + Clone + 'static,
@@ -189,6 +193,40 @@ mod tests {
         .await;
         assert_eq!(answer.unwrap_err(), CommandError::Unavailable);
         assert!(log.contains("no module registers the aggregate type of the command"), "{log}");
+    }
+
+    /// A12 at the entry of the framework: a repeated command id answers a duplicate through both entry points and
+    /// writes nothing, whatever the repeated command says.
+    #[tokio::test]
+    async fn a_repeated_command_id_is_a_duplicate_through_both_entry_points_and_the_journal_keeps_one_event() {
+        let (cqrsx, _) = framework().await;
+        let command_id = CommandId::generate();
+        cqrsx
+            .execute::<Show>(&"s-1".into(), command_id, book("A1", "fox"))
+            .await
+            .unwrap();
+        assert_eq!(
+            cqrsx
+                .execute::<Show>(&"s-1".into(), command_id, book("A2", "fox"))
+                .await
+                .unwrap_err(),
+            CommandError::Duplicate { sequence: 1 }
+        );
+        assert_eq!(
+            cqrsx
+                .with_metadata([("trace_id", "t-1")])
+                .execute::<Show>(&"s-1".into(), command_id, book("A3", "fox"))
+                .await
+                .unwrap_err(),
+            CommandError::Duplicate { sequence: 1 }
+        );
+        let events = cqrsx.journal().unwrap().events::<Show>("s-1").await.unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].metadata,
+            serde_json::json!({}),
+            "the repeat's metadata is not written"
+        );
     }
 
     #[tokio::test]

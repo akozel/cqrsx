@@ -202,6 +202,7 @@ async fn the_modules_run_on_postgres_with_their_views_in_mongodb() {
         .await
         .unwrap();
     assert_eq!(stored, 2, "the halls are documents of the read database");
+    repeat_a_booking_and_find_the_halls_unchanged(&cqrsx).await;
     drop(cqrsx);
     mongo.close().await;
     database.close().await;
@@ -223,6 +224,7 @@ async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
         1,
         "the checkpoint is a row of the database"
     );
+    repeat_a_booking_and_find_the_halls_unchanged(&cqrsx).await;
     drop(cqrsx);
     database.close().await;
 }

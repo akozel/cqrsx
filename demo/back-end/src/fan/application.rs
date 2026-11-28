@@ -50,12 +50,12 @@ mod tests {
         }
     }
 
-    /// The table of answers (DESIGN.md §1.6), for both steps of the ledger: accepted, R9 and R11 are done; R10, a conflict
-    /// and an unavailable ledger are retried, with the reasons the outbox keeps.
+    /// The table of answers (DESIGN.md §1.6), for both steps of the ledger: accepted, a duplicate, R9 and R11 are done;
+    /// R10, a conflict and an unavailable ledger are retried, with the reasons the outbox keeps.
     #[tokio::test]
     async fn outcomes_map_to_task_results_as_in_the_table_of_answers() {
         let id = Uuid::new_v4();
-        let rows: [Row; 6] = [
+        let rows: [Row; 7] = [
             ("accepted", || Ok(CommitReport::default()), TaskResult::Done),
             (
                 "R9",
@@ -72,6 +72,7 @@ mod tests {
                 || Err(CommandError::Rejected(FanError::UnknownTicket { booking_id: Uuid::nil() })),
                 TaskResult::retry("unknown_ticket"),
             ),
+            ("duplicate", || Err(CommandError::Duplicate { sequence: 1 }), TaskResult::Done),
             ("conflict", || Err(CommandError::Conflict), TaskResult::retry("conflict")),
             (
                 "unavailable",

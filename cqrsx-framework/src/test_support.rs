@@ -419,13 +419,10 @@ pub(crate) struct Log(pub(crate) Mutex<Vec<String>>);
 impl AnyCommandObserver for Log {
     fn observe(&self, report: &AnyCommandReport<'_>) {
         let outcome = match &report.outcome {
+            AnyOutcome::Accepted { .. } => "accepted".to_owned(),
             AnyOutcome::Rejected(rejection) => format!("{} {}", rejection.code(), rejection.parameters()),
-            outcome => (if matches!(outcome, AnyOutcome::Accepted { .. }) {
-                "accepted"
-            } else {
-                "other"
-            })
-            .to_owned(),
+            AnyOutcome::Duplicate { sequence } => format!("duplicate {sequence}"),
+            AnyOutcome::Conflict | AnyOutcome::Unavailable => "other".to_owned(),
         };
         let (name, labels) = (report.command.name(), report.command.labels());
         self.0

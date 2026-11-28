@@ -20,6 +20,30 @@ export interface PipelineSignal {
   seq: number
 }
 
+/** The pause before the one retry of a command whose request failed on the network. */
+const RETRY_PAUSE_MS = 300
+
+/** A version 4 UUID: `crypto.randomUUID()` exists only in a secure context (HTTPS, localhost), `getRandomValues` everywhere. */
+export function newCommandId(): string {
+  if (typeof crypto.randomUUID === 'function') return crypto.randomUUID()
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
+/** The command `body` sent with the id `commandId`; after a network error, once more with the same id, so that a
+ * command that did reach the back-end is not done twice. */
+async function sendWithRetry(concertId: string, body: CommandBody, commandId: string): Promise<CommandResponse> {
+  try {
+    return await backend.command(concertId, body, commandId)
+  } catch {
+    await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSE_MS))
+    return await backend.command(concertId, body, commandId)
+  }
+}
+
 export const useCommandsStore = defineStore('commands', () => {
   const concerts = useConcertsStore()
   const inFlight = ref<Set<string>>(new Set())
@@ -59,7 +83,7 @@ export const useCommandsStore = defineStore('commands', () => {
     emit('sent')
     let response: CommandResponse
     try {
-      response = await backend.command(concertId, body)
+      response = await sendWithRetry(concertId, body, newCommandId())
     } catch (e) {
       response = { status: 0, outcome: 'error', error: { code: 'backend_down', params: {}, message: String(e) } }
     } finally {
@@ -67,8 +91,10 @@ export const useCommandsStore = defineStore('commands', () => {
       next.delete(k)
       inFlight.value = next
     }
-    if (seat) lastOutcome.value = { ...lastOutcome.value, [k]: response.outcome === 'accepted' ? 'accepted' : response.outcome === 'rejected' ? 'rejected' : 'failed' }
-    if (response.outcome === 'accepted') {
+    // A duplicate is a command that was applied: the same id reached the back-end before.
+    const applied = response.outcome === 'accepted' || response.outcome === 'duplicate'
+    if (seat) lastOutcome.value = { ...lastOutcome.value, [k]: applied ? 'accepted' : response.outcome === 'rejected' ? 'rejected' : 'failed' }
+    if (applied) {
       emit('accepted')
       if (!options.quiet) pushToast({ kind: 'success', text: `${body.type}${seat ? ` ${seat}` : ''}` })
       // Accepted = in the journal; the hall follows a moment later (D-17). Reading it now would show the seat as

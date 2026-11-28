@@ -1,4 +1,4 @@
-//! One attempt of a command on one aggregate: load, decide, plan the tasks, commit.
+//! One attempt of a command on one aggregate: load, look the command id up, decide, plan the tasks, commit.
 
 // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
@@ -20,6 +20,8 @@ use std::{collections::HashMap, fmt};
 ///
 /// Changes are made only after loading the entire aggregate, so that the full context is understood:
 /// 1. Load the aggregate: its snapshot and the events after it, applied in order to a new `Aggregate`.
+/// 1. Look the command's id up in the aggregate's journal: an event of this id means the command was applied before and
+///    the attempt ends as a duplicate, with nothing decided, planned or written.
 /// 1. Decide an inbound command on the loaded state: one event or an error (see [`Decide`]).
 /// 1. Plan the follow-up tasks of the decision, when a [`TaskPlanner`] is set.
 /// 1. Stamp the event: the command's ids from its [`Causation`], the time of this attempt and the application's
@@ -120,6 +122,9 @@ where
     /// One attempt of a command on `id`, whose text (its `Display`) is `key`: the executor formats it once per
     /// command, for the lock and every attempt.
     ///
+    /// Right after the load the command's id is looked up in the aggregate's journal; an event of that id ends the
+    /// attempt with [`AttemptError::Duplicate`] and the number of that event, before anything is decided.
+    ///
     /// The command decides on the committed state ([`Decide::decide`]), synchronously: one event or a rejection
     /// ([`AttemptError::Rejected`]), with nothing written. With a planner, the decision is planned before the
     /// commit: the planner sees the committed state, a copy of it with the event applied (made for the planner only),
@@ -139,6 +144,9 @@ where
         A: Clone,
     {
         let aggregate_context = self.store.load_aggregate(key).await?;
+        if let Some(sequence) = self.store.sequence_of_command(key, causation.command_id).await? {
+            return Err(AttemptError::Duplicate { sequence });
+        }
         // The planner's decision needs the command after `decide` consumed it: one owned clone, kept for the
         // planner, never a borrow across an await, so a command that is `Send` but not `Sync` keeps the future
         // `Send`.
@@ -538,12 +546,20 @@ mod tests {
         assert_ne!(other, report, "envelopes compare by every field");
     }
 
-    /// A store whose calls fail with the journal error `fail()` returns, on load or on commit.
+    /// Where a [`FailingStore`] fails.
+    #[derive(Clone, Copy, Debug)]
+    enum FailAt {
+        Load,
+        Lookup,
+        Commit,
+    }
+
+    /// A store whose calls fail with the journal error `fail()` returns, at the place `at` names.
     #[derive(Clone)]
     struct FailingStore {
         inner: Mem<Echo>,
         fail: fn() -> PersistenceError,
-        on_commit: bool,
+        at: FailAt,
     }
 
     impl AggregateStore<Echo> for FailingStore {
@@ -554,14 +570,17 @@ mod tests {
         }
 
         async fn load_aggregate(&self, id: &str) -> Result<Self::Context, PersistenceError> {
-            if self.on_commit {
-                return self.inner.load_aggregate(id).await;
+            match self.at {
+                FailAt::Load => Err((self.fail)()),
+                FailAt::Lookup | FailAt::Commit => self.inner.load_aggregate(id).await,
             }
-            Err((self.fail)())
         }
 
         async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
-            self.inner.sequence_of_command(id, command_id).await
+            match self.at {
+                FailAt::Lookup => Err((self.fail)()),
+                FailAt::Load | FailAt::Commit => self.inner.sequence_of_command(id, command_id).await,
+            }
         }
 
         async fn commit(
@@ -571,17 +590,18 @@ mod tests {
             stamp: EventStamp,
             tasks: &[NewTask],
         ) -> Result<Vec<crate::domain::event::EventEnvelope<Echo>>, PersistenceError> {
-            if self.on_commit {
-                return Err((self.fail)());
+            match self.at {
+                FailAt::Commit => Err((self.fail)()),
+                FailAt::Load | FailAt::Lookup => self.inner.commit(events, context, stamp, tasks).await,
             }
-            self.inner.commit(events, context, stamp, tasks).await
         }
     }
 
-    /// The attempt is where the journal's error becomes the command's: each category of the port, from the load and
-    /// from the commit, arrives as the `AttemptError` its `From` names, with the cause kept.
+    /// The attempt is where the journal's error becomes the command's: each category of the port, from the load, from
+    /// the lookup of the command id and from the commit, arrives as the `AttemptError` its `From` names, with the cause
+    /// kept.
     #[tokio::test]
-    async fn a_journal_failure_of_a_load_or_a_commit_becomes_the_matching_command_error() {
+    async fn a_journal_failure_of_a_load_a_lookup_or_a_commit_becomes_the_matching_command_error() {
         type Case = (fn() -> PersistenceError, &'static str);
         let cases: [Case; 5] = [
             (|| PersistenceError::Conflict, "conflict"),
@@ -590,12 +610,13 @@ mod tests {
             (|| PersistenceError::Unexpected("odd".into()), "unexpected"),
             (|| PersistenceError::SequenceGap { expected: 2, found: 5 }, "unexpected"),
         ];
-        for on_commit in [false, true] {
+        for at in [FailAt::Load, FailAt::Lookup, FailAt::Commit] {
             for (fail, expected) in cases {
+                let inner = mem_store();
                 let store = FailingStore {
-                    inner: mem_store(),
+                    inner: inner.clone(),
                     fail,
-                    on_commit,
+                    at,
                 };
                 let attempt = CommandAttempt::new(store, ());
                 let error = attempt.execute(&"e-1".into(), probe(5)).await.unwrap_err();
@@ -604,13 +625,68 @@ mod tests {
                     AttemptError::Connection(_) => "connection",
                     AttemptError::Deserialization(_) => "deserialization",
                     AttemptError::Unexpected(_) => "unexpected",
-                    AttemptError::Rejected(_) | AttemptError::TaskPlan(_) => "other",
+                    AttemptError::Rejected(_) | AttemptError::Duplicate { .. } | AttemptError::TaskPlan(_) => "other",
                 };
-                assert_eq!(category, expected, "on_commit: {on_commit}");
+                assert_eq!(category, expected, "at: {at:?}");
                 if expected != "conflict" {
                     assert_eq!(error.to_string(), fail().to_string(), "the cause is kept");
                 }
+                if matches!(at, FailAt::Lookup) {
+                    assert!(
+                        inner.load_events("e-1").await.unwrap().is_empty(),
+                        "a failed lookup wrote nothing"
+                    );
+                }
             }
         }
+    }
+
+    fn chain_of(command_id: CommandId) -> Causation {
+        Causation {
+            command_id,
+            correlation_id: command_id,
+            causation_id: command_id.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_whose_id_is_in_the_journal_is_a_duplicate_and_decides_plans_and_commits_nothing() {
+        let (store, decided, planner) = (mem_store::<Tape>(), Decided::default(), Before::default());
+        let attempt = CommandAttempt::new(store.clone(), decided.clone()).with_task_planner(planner.clone());
+        let (first, second) = (CommandId::generate(), CommandId::generate());
+        attempt
+            .execute_with_metadata(&"t-1".into(), 1, &chain_of(first), HashMap::new())
+            .await
+            .unwrap();
+        attempt
+            .execute_with_metadata(&"t-1".into(), 2, &chain_of(second), HashMap::new())
+            .await
+            .unwrap();
+        // The same id with another value: the id decides, not the content; the number is its own event's, not the last.
+        let again = attempt
+            .execute_with_metadata(&"t-1".into(), 5, &chain_of(first), HashMap::new())
+            .await;
+        assert!(matches!(again, Err(AttemptError::Duplicate { sequence: 1 })), "{again:?}");
+        let again = attempt
+            .execute_with_metadata(&"t-1".into(), 5, &chain_of(second), HashMap::new())
+            .await;
+        assert!(matches!(again, Err(AttemptError::Duplicate { sequence: 2 })), "{again:?}");
+        assert_eq!(decided.lock().unwrap().len(), 2, "a duplicate is not decided");
+        assert_eq!(planner.0.lock().unwrap().len(), 2, "a duplicate is not planned");
+        assert_eq!(store.load_events("t-1").await.unwrap().len(), 2, "a duplicate is not written");
+    }
+
+    #[tokio::test]
+    async fn the_repeat_of_the_only_command_of_an_aggregate_is_a_duplicate_of_its_first_event() {
+        let attempt = CommandAttempt::new(mem_store::<Tape>(), Decided::default());
+        let only = CommandId::generate();
+        attempt
+            .execute_with_metadata(&"t-1".into(), 1, &chain_of(only), HashMap::new())
+            .await
+            .unwrap();
+        let again = attempt
+            .execute_with_metadata(&"t-1".into(), 1, &chain_of(only), HashMap::new())
+            .await;
+        assert!(matches!(again, Err(AttemptError::Duplicate { sequence: 1 })), "{again:?}");
     }
 }

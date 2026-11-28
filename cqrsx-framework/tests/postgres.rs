@@ -72,6 +72,8 @@ use tokio::{sync::Barrier, task::JoinSet};
 mod command;
 #[path = "postgres/compatibility.rs"]
 mod compatibility;
+#[path = "postgres/duplicate.rs"]
+mod duplicate;
 #[path = "postgres/event_repository.rs"]
 mod event_repository;
 #[path = "postgres/outbox.rs"]

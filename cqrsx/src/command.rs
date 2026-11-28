@@ -26,7 +26,8 @@ pub mod retry;
 /// Implementations own persistence and retry policy without interpreting domain
 /// rejections. The caller passes the command and its id ([`CommandId`], mandatory): the executor's
 /// [task planner](planner::TaskPlanner) plans the follow-up tasks from the decision, and
-/// the answer reports what committed ([`CommitReport`]). [`execute`](Self::execute) starts a new chain and gives the
+/// the answer reports what committed ([`CommitReport`]). A command id that the aggregate's journal already holds is
+/// answered with [`CommandError::Duplicate`] and changes nothing. [`execute`](Self::execute) starts a new chain and gives the
 /// application no metadata; [`execute_with_metadata`](Self::execute_with_metadata) takes a [`CommandMetadata`]: the
 /// chain the command continues and the application's metadata, which every event the command commits stores.
 /// Implement [`execute_with_metadata`](Self::execute_with_metadata) with an
@@ -78,13 +79,18 @@ pub trait CommandExecutor<A: Aggregate>: Send + Sync {
     ) -> impl Future<Output = Result<CommitReport<A>, CommandError<A::Rejection>>> + Send;
 }
 
-/// Domain rejection, exhausted conflict retry, or a command that was not run or whose outcome is unknown.
+/// Domain rejection, exhausted conflict retry, a command applied before, or a command that was not run or whose
+/// outcome is unknown.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum CommandError<D> {
     #[error("domain command failed a domain rule: {0}")]
     Rejected(D),
     #[error("domain command conflicted with a concurrent change")]
     Conflict,
+    /// The aggregate's journal already has an event of this command id: the command was applied before, so nothing
+    /// was decided, planned or written. `sequence` is the number of the event its first execution wrote.
+    #[error("domain command was already applied as event {sequence}")]
+    Duplicate { sequence: usize },
     /// Not run, or outcome unknown: the storage failed or timed out, the aggregate's lock was not acquired
     /// within its `max_wait`, or the decision's tasks could not be planned (nothing was written). The reason
     /// is logged.
@@ -137,6 +143,10 @@ pub enum AttemptError<T: error::Error> {
     /// instance. This is handled by optimistic locking in systems backed by an RDBMS.
     #[error("aggregate conflict")]
     Conflict,
+    /// The aggregate's journal already holds an event of this command id, number `sequence`; the attempt decided and
+    /// wrote nothing.
+    #[error("command already applied as event {sequence}")]
+    Duplicate { sequence: usize },
     /// A error occurred while attempting to read or write from a database.
     #[error("{0}")]
     Connection(#[source] Box<dyn error::Error + Send + Sync + 'static>),
@@ -178,6 +188,18 @@ impl<T: error::Error> From<serde_json::error::Error> for AttemptError<T> {
 mod tests {
     use super::*;
     use std::{convert::Infallible, io};
+
+    #[test]
+    fn a_duplicate_names_the_event_that_applied_the_command() {
+        assert_eq!(
+            CommandError::<Infallible>::Duplicate { sequence: 7 }.to_string(),
+            "domain command was already applied as event 7"
+        );
+        assert_eq!(
+            AttemptError::<Infallible>::Duplicate { sequence: 7 }.to_string(),
+            "command already applied as event 7"
+        );
+    }
 
     #[test]
     fn persistence_categories_preserve_boxed_cause() {

@@ -30,15 +30,18 @@ a rejection, without side effects. `Command` and `Decide` derive, for an aggrega
 (`command_id` is the id of the command; an entry point that is given none makes one with `CommandId::generate()`;
 `cqrsx.with_metadata(..)` adds the application's metadata);
 inside a task, `ctx.execute::<A>` continues the task's chain. The executor serializes commands per
-key in a process; an optimistic conflict across processes reloads and retries the decision. See
+key in a process; an optimistic conflict across processes reloads and retries the decision. A command id the
+aggregate's journal already holds is answered `CommandError::Duplicate { sequence }` before anything is decided; a task
+handler turns it into done (`TaskResult::from`). See
 [BookSeat](../demo/back-end/src/concert/domain/commands/book_seat.rs).
 
 ## Reactions and commit
 
-`Reactions::react` is a pure, synchronous match over an aggregate's events. A reaction receives a
-`Decided` and adds follow-up tasks with `Then::task`; it does not execute them or do I/O. The framework
-plans again on a conflict and commits the event, optional snapshot and tasks atomically. Rejections
-publish no tasks. Every event stores the command's id, the id of its chain and the time of its commit; the tasks carry the three causation ids through the chain. See
+`Reactions::react` is a pure, synchronous match over an aggregate's events. A reaction receives a `Decided` and adds
+follow-up tasks with `Then::task`; it does not execute them or do I/O. The framework plans again on a conflict and
+commits the event, optional snapshot and tasks atomically. Rejections and duplicates publish no tasks. Every event
+stores the command's id, the id of its chain and the time of its commit; the tasks carry the three causation ids
+through the chain. See
 [concert reactions](../demo/back-end/src/concert/application/reactions.rs) and
 [fan reactions](../demo/back-end/src/fan/application/reactions.rs).
 

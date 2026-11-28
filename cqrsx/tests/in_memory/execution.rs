@@ -134,6 +134,10 @@ mod contracts {
             id: &str,
             command_id: CommandId,
         ) -> Result<Option<usize>, cqrsx::journal::PersistenceError> {
+            self.calls.lock().unwrap().push("lookup");
+            if self.failure == Some("lookup") {
+                return Err(cqrsx::journal::PersistenceError::Connection("lookup failed".into()));
+            }
             self.inner.sequence_of_command(id, command_id).await
         }
 
@@ -189,7 +193,7 @@ mod contracts {
             .await
             .unwrap()
             .events;
-        assert_eq!(*calls.lock().unwrap(), ["load", "decide", "commit"]);
+        assert_eq!(*calls.lock().unwrap(), ["load", "lookup", "decide", "commit"]);
         assert_eq!(events.len(), 1);
         for (i, event) in events.iter().enumerate() {
             assert_eq!(event.aggregate_id, "account");
@@ -203,8 +207,9 @@ mod contracts {
     async fn every_failure_boundary_wakes_nobody() {
         for (failure, command, expected) in [
             (Some("load"), Command::Adjust(5), vec!["load"]),
-            (Some("commit"), Command::Adjust(5), vec!["load", "decide", "commit"]),
-            (None, Command::Adjust(-6), vec!["load", "decide"]),
+            (Some("lookup"), Command::Adjust(5), vec!["load", "lookup"]),
+            (Some("commit"), Command::Adjust(5), vec!["load", "lookup", "decide", "commit"]),
+            (None, Command::Adjust(-6), vec!["load", "lookup", "decide"]),
         ] {
             let calls = Calls::default();
             let wakeup = CommitWakeup::new();
@@ -220,7 +225,7 @@ mod contracts {
             assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             let result = executor.execute(&"account".into(), CommandId::generate(), command).await;
             match failure {
-                Some("load") => assert_eq!(result, Err(CommandError::Unavailable)),
+                Some("load" | "lookup") => assert_eq!(result, Err(CommandError::Unavailable)),
                 Some("commit") => assert_eq!(result, Err(CommandError::Conflict)),
                 _ => assert_eq!(result, Err(CommandError::Rejected(Rejected))),
             }
@@ -228,5 +233,30 @@ mod contracts {
             assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
             assert!(inner.load_events("account").await.unwrap().is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn a_duplicate_wakes_nobody_and_stops_after_the_lookup() {
+        let calls = Calls::default();
+        let wakeup = CommitWakeup::new();
+        let inner = EventSourcedStore::new(MemoryEventRepository::default());
+        let store = Store {
+            inner: inner.clone(),
+            calls: calls.clone(),
+            failure: None,
+        };
+        let executor = executor(store, &calls, &wakeup);
+        let command_id = CommandId::generate();
+        let first = executor.execute(&"account".into(), command_id, Command::Adjust(5)).await;
+        assert_eq!(first.unwrap().events.len(), 1);
+        // A processor waiting for the next commit, as it would be at its poll.
+        let mut woken = pin!(wakeup.wait());
+        assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        calls.lock().unwrap().clear();
+        let again = executor.execute(&"account".into(), command_id, Command::Adjust(5)).await;
+        assert_eq!(again, Err(CommandError::Duplicate { sequence: 1 }));
+        assert_eq!(*calls.lock().unwrap(), ["load", "lookup"]);
+        assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert_eq!(inner.load_events("account").await.unwrap().len(), 1);
     }
 }

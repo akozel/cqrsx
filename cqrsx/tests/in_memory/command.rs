@@ -75,3 +75,32 @@ async fn unknown_commit_outcome_never_fast_retries_an_already_committed_command(
     assert_eq!(*seen.lock().unwrap(), vec!["decide"]);
     assert_eq!(observed.inner.load_events("lost-ack").await.unwrap().len(), 1);
 }
+
+/// Scenario E2: the commit went through and its acknowledgement was lost; the caller repeats the same command id.
+#[tokio::test]
+async fn repeating_the_id_of_a_command_whose_acknowledgement_was_lost_is_a_duplicate() {
+    let store = LostAcknowledgementStore {
+        inner: Arc::new(EventSourcedStore::new(MemoryEventRepository::default())),
+        commits: Arc::default(),
+    };
+    let observed = store.clone();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let executor = StoreCommandExecutor::new(
+        store,
+        Services(seen.clone()),
+        AggregateConflictRetryPolicy::try_new(3, Duration::ZERO, Duration::ZERO, 0.0).unwrap(),
+        cqrsx::command::locks::LockLimits::default(),
+    );
+    let command_id = CommandId::generate();
+    assert_eq!(
+        CommandExecutor::execute(&executor, &"lost-ack".into(), command_id, Command::Adjust(1)).await,
+        Err(CommandError::Unavailable)
+    );
+    assert_eq!(
+        CommandExecutor::execute(&executor, &"lost-ack".into(), command_id, Command::Adjust(1)).await,
+        Err(CommandError::Duplicate { sequence: 1 })
+    );
+    assert_eq!(observed.commits.load(Ordering::SeqCst), 1);
+    assert_eq!(*seen.lock().unwrap(), vec!["decide"]);
+    assert_eq!(observed.inner.load_events("lost-ack").await.unwrap().len(), 1);
+}

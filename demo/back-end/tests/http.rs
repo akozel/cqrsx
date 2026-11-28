@@ -365,45 +365,181 @@ async fn the_read_side_asks_the_owners_and_reports_their_checkpoints() {
     );
 }
 
-#[tokio::test]
-async fn a_booking_and_a_cancellation_over_http_are_identified_by_the_command_id_of_the_answer() {
+/// A command to `/api/concerts/c-1/commands`, with the header `Idempotency-Key` when `key` is given.
+fn command(body: Value, key: Option<&str>) -> Request<Body> {
+    command_on("c-1", body, key)
+}
+
+fn command_on(concert_id: &str, body: Value, key: Option<&str>) -> Request<Body> {
+    let mut request =
+        Request::post(format!("/api/concerts/{concert_id}/commands")).header(header::CONTENT_TYPE, "application/json");
+    if let Some(key) = key {
+        request = request.header("Idempotency-Key", key);
+    }
+    request.body(Body::from(body.to_string())).unwrap()
+}
+
+fn announce_c1() -> Value {
+    json!({ "type": "AnnounceConcert", "artist": "A", "city": "C", "date": "2026-11-21" })
+}
+
+fn book(seat: &str, fan: &str) -> Value {
+    json!({ "type": "BookSeat", "seat": seat, "fan_id": fan, "fan_name": fan })
+}
+
+async fn announced_app() -> (Router, Arc<Cqrsx>) {
     let cqrsx = Arc::new(memory_app().build().await.unwrap());
     let router = cqrsx.router();
-    let command = |body: Value| post_json("/api/concerts/c-1/commands", &body.to_string());
-    let (status, _) = send(
-        &router,
-        command(json!({ "type": "AnnounceConcert", "artist": "A", "city": "C", "date": "2026-11-21" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    let (status, booked) = send(
-        &router,
-        command(json!({ "type": "BookSeat", "seat": "A1", "fan_id": "fox", "fan_name": "Fox" })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&router, command(announce_c1(), None)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    (router, cqrsx)
+}
+
+async fn events_of_c1(cqrsx: &Cqrsx) -> Vec<cqrsx::domain::event::EventEnvelope<Concert>> {
+    cqrsx.history::<Concert>(&ConcertId::parse("c-1").unwrap()).await.unwrap()
+}
+
+/// J1: a command with an `Idempotency-Key` is accepted once; the same key again is a duplicate, answered `200` with
+/// the ids and without an event, and writes nothing.
+#[tokio::test]
+async fn the_same_idempotency_key_again_is_a_duplicate_that_writes_nothing() {
+    let (router, cqrsx) = announced_app().await;
+    let key = CommandId::generate().to_string();
+    let (status, accepted) = send(&router, command(book("A1", "fox"), Some(&key))).await;
+    assert_eq!(
+        (status, &accepted),
+        (
+            StatusCode::CREATED,
+            &json!({ "outcome": "accepted", "command_id": key, "concert_id": "c-1",
+                     "event": { "sequence": 2, "event_type": "SeatBooked" } })
+        )
+    );
+    let (status, duplicate) = send(&router, command(book("A1", "fox"), Some(&key))).await;
+    assert_eq!(
+        (status, &duplicate),
+        (
+            StatusCode::OK,
+            &json!({ "outcome": "duplicate", "command_id": key, "concert_id": "c-1" })
+        )
+    );
+    assert_eq!(events_of_c1(&cqrsx).await.len(), 2, "the announcement and the booking");
+}
+
+/// A4: the key decides, not the body.
+#[tokio::test]
+async fn the_same_idempotency_key_with_another_body_is_still_a_duplicate() {
+    let (router, cqrsx) = announced_app().await;
+    let key = CommandId::generate().to_string();
+    let (status, _) = send(&router, command(book("A1", "fox"), Some(&key))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, duplicate) = send(&router, command(book("B2", "panda"), Some(&key))).await;
+    assert_eq!((status, duplicate["outcome"].as_str()), (StatusCode::OK, Some("duplicate")));
+    assert_eq!(events_of_c1(&cqrsx).await.len(), 2, "no new event");
+}
+
+/// A5: the journal of another concert does not know the key.
+#[tokio::test]
+async fn the_same_idempotency_key_on_another_concert_is_a_new_command() {
+    let (router, _) = announced_app().await;
+    let key = CommandId::generate().to_string();
+    let (status, _) = send(&router, command(book("A1", "fox"), Some(&key))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send(&router, command_on("c-2", announce_c1(), Some(&key))).await;
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+/// J2: a key that is not a UUID is refused before the command runs.
+#[tokio::test]
+async fn an_idempotency_key_that_is_not_a_uuid_is_a_bad_request_and_the_command_does_not_run() {
+    let (router, cqrsx) = announced_app().await;
+    let (status, body) = send(&router, command(book("A1", "fox"), Some("not-a-uuid"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        (&body["outcome"], &body["error"]["code"]),
+        (&json!("invalid"), &json!("invalid_request"))
+    );
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("invalid Idempotency-Key"),
+        "{body}"
+    );
+    assert_eq!(events_of_c1(&cqrsx).await.len(), 1, "only the announcement");
+}
+
+/// J3: without the header every request is a command of its own.
+#[tokio::test]
+async fn without_a_key_the_same_request_twice_is_two_commands() {
+    let (router, _) = announced_app().await;
+    let (status, first) = send(&router, command(book("A1", "fox"), None)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, second) = send(&router, command(book("A1", "fox"), None)).await;
+    assert_eq!(
+        (status, second["error"]["code"].as_str()),
+        (StatusCode::UNPROCESSABLE_ENTITY, Some("seat_taken"))
+    );
+    assert_ne!(first["command_id"], second["command_id"]);
+}
+
+/// J4: the id of the command is the key (or the id in the answer); the id of a booking and of a cancellation is the
+/// fact's own.
+#[tokio::test]
+async fn a_booking_and_a_cancellation_over_http_have_an_id_of_their_own_apart_from_the_command_id() {
+    let (router, cqrsx) = announced_app().await;
+    let (booking_key, cancellation_key) = (CommandId::generate().to_string(), CommandId::generate().to_string());
+    let (status, booked) = send(&router, command(book("A1", "fox"), Some(&booking_key))).await;
+    assert_eq!(status, StatusCode::CREATED);
     let (status, cancelled) = send(
         &router,
-        command(json!({ "type": "CancelBooking", "seat": "A1", "fan_id": "fox" })),
+        command(
+            json!({ "type": "CancelBooking", "seat": "A1", "fan_id": "fox" }),
+            Some(&cancellation_key),
+        ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(
+        (&booked["command_id"], &cancelled["command_id"]),
+        (&json!(booking_key), &json!(cancellation_key))
+    );
 
-    let events = cqrsx.history::<Concert>(&ConcertId::parse("c-1").unwrap()).await.unwrap();
+    let events = events_of_c1(&cqrsx).await;
     let (ConcertEvent::SeatBooked(booking), ConcertEvent::BookingCancelled(cancellation)) =
         (&events[1].payload, &events[2].payload)
     else {
         panic!("a booking and a cancellation follow the announcement: {events:?}");
     };
-    assert_eq!(json!(booking.booking_id), booked["command_id"]);
     assert_eq!(json!(events[1].command_id), booked["command_id"]);
     assert_eq!(
         events[1].correlation_id, events[1].command_id,
         "a command of the UI starts its chain"
     );
-    assert_eq!(json!(cancellation.cancellation_id), cancelled["command_id"]);
     assert_eq!(json!(events[2].command_id), cancelled["command_id"]);
-    assert_eq!(json!(cancellation.booking_id), booked["command_id"], "the cancelled booking");
+    assert_ne!(
+        json!(booking.booking_id),
+        booked["command_id"],
+        "the booking is a fact of its own"
+    );
+    assert_ne!(
+        json!(cancellation.cancellation_id),
+        cancelled["command_id"],
+        "the cancellation is a fact of its own"
+    );
+    assert_eq!(cancellation.booking_id, booking.booking_id, "the cancelled booking");
+}
+
+/// J5: the body of success names the command, the concert and the event, and nothing else.
+#[tokio::test]
+async fn the_body_of_success_has_the_ids_and_the_event_and_no_tasks() {
+    let (router, _) = announced_app().await;
+    let (_, body) = send(&router, command(book("A1", "fox"), None)).await;
+    let mut fields: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["command_id", "concert_id", "event", "outcome"]);
+    let mut event: Vec<&str> = body["event"].as_object().unwrap().keys().map(String::as_str).collect();
+    event.sort_unstable();
+    assert_eq!(event, ["event_type", "sequence"]);
 }
 
 #[tokio::test]

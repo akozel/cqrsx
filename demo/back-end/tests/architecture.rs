@@ -220,17 +220,23 @@ fn externals(layer: Option<Layer>) -> Externals {
         },
         Some(Layer::Presentation) => Externals {
             forbidden: &["sqlx", "mongodb"],
-            test_only: &[],
+            test_only: &["cqrsx::command::CommitReport", "cqrsx::domain::event::EventEnvelope"],
             // The handler takes the framework as its state and hands it a command with an id of its own (`CommandId`, backlog
             // 05/12, design 04 and 07); the time machine answers the ids of the events. It answers the outcome (the error of a
-            // command) and, for a refused one, its code and params (05/04): the rejection trait. A read model is read through the
-            // framework's view, a stored document is what it answers (05/10, design 06); a wrong document of a verification is
-            // answered as the framework reports it (10/05). Nothing else. The path `domain::rejection::Rejection` names the trait
-            // and its derive alike (backlog 07/05, decision 2), so a presentation may name both.
+            // command) and, for a refused one, its code and params (05/04): the rejection trait. A handler hands the answer of
+            // the command to its response whole (`CommandResult`), and the response names the committed event by its type
+            // (`Events`); only a test of the layer builds a report (`CommitReport`, `EventEnvelope`). A read model is read
+            // through the framework's view, a stored document is what it answers (05/10, design 06); a wrong document of a
+            // verification is answered as the framework reports it (10/05). Nothing else. The path `domain::rejection::Rejection`
+            // names the trait and its derive alike (backlog 07/05, decision 2), so a presentation may name both.
             cqrsx_allowed: Some(&[
                 "cqrsx_framework::Cqrsx",
+                "cqrsx_framework::command::CommandResult",
                 "cqrsx::command::CommandError",
+                "cqrsx::command::CommitReport",
                 "cqrsx::domain::command::CommandId",
+                "cqrsx::domain::event::Events",
+                "cqrsx::domain::event::EventEnvelope",
                 "cqrsx::domain::rejection",
                 "cqrsx::view::repository::StoredView",
                 "cqrsx::view::verify::Difference",
@@ -828,13 +834,14 @@ fn the_derive_macros_and_the_rejection_trait_are_visible_where_they_belong() {
             "use cqrsx::{task::Task, domain::rejection::Rejection};\n",
         ),
         ("concert/presentation/x.rs", "use cqrsx::domain::rejection::Rejection;\n"),
+        ("concert/presentation/x.rs", "use cqrsx::domain::event::Events;\n"),
     ] {
         assert!(check(file, code).is_empty(), "{file}: {code}");
     }
     for (file, code) in [
         ("concert/domain/x.rs", "use cqrsx::task::Task;\n"),
         ("concert/presentation/x.rs", "use cqrsx::domain::event::Event;\n"),
-        ("fan/presentation/x.rs", "use cqrsx::domain::event::Events;\n"),
+        ("fan/presentation/x.rs", "use cqrsx::task::Task;\n"),
     ] {
         let broken = check(file, code);
         assert_eq!(broken.len(), 1, "{file}: {code}");
@@ -851,15 +858,28 @@ fn the_command_port_is_visible_in_the_presentation_and_nothing_more() {
         "use cqrsx::command::CommandError;\nuse cqrsx_framework::Cqrsx;\n",
         "fn f(e: cqrsx::command::CommandError<()>) {}\n",
         "fn f(cqrsx: &cqrsx_framework::Cqrsx) {}\n",
+        "use cqrsx_framework::command::CommandResult;\n",
     ] {
         assert!(check("concert/presentation/x.rs", code).is_empty(), "{code}");
     }
+    // The report of a command is built by a test of the layer only.
+    let report = "use cqrsx::command::CommitReport;\nuse cqrsx::domain::event::EventEnvelope;\n";
+    let broken = check("concert/presentation/x.rs", report);
+    assert_eq!(broken.len(), 2, "{broken:?}");
+    assert!(broken.iter().all(|why| why.contains("outside tests")), "{broken:?}");
+    let in_test = violations(
+        Path::new("concert/presentation/x.rs"),
+        &strip(report),
+        true,
+        &[],
+        &mut BTreeSet::new(),
+    );
+    assert!(in_test.is_empty(), "{in_test:?}");
     for code in [
         "use cqrsx::command::CommandExecutor;\n",
         "use cqrsx::command::metadata::CommandMetadata;\n",
         "use cqrsx::domain::command::Command;\n",
         "use cqrsx::command::observer::CommandObserver;\n",
-        "use cqrsx::command::CommitReport;\n",
         "use cqrsx::testing::command_executor::TestCommandExecutor;\n",
         "use cqrsx::command::executor::StoreCommandExecutor;\n",
         "use cqrsx_framework::build::Builder;\n",

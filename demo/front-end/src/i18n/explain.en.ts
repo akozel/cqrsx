@@ -81,7 +81,7 @@ export default {
     lead: 'A request, not a fact: AnnounceConcert, BookSeat or CancelBooking.',
     points: [
       'Carries its own command_id and starts a chain (correlation_id = command_id); the event it commits stores command_id, correlation_id and recorded_at as columns, and each task carries command_id, correlation_id (follows the whole chain) and causation_id.',
-      'Accepted → 200 with the outbox tasks it produced, as soon as the event is in the journal (the read models follow a moment later); rejected → 422 with the rule code.',
+      'Accepted → 201 with the event it committed, as soon as the event is in the journal (the read models follow a moment later); the same Idempotency-Key again → 200 duplicate, nothing is written twice; rejected → 422 with the rule code.',
       'Try the 🧪 rule breakers: a deliberately wrong command and the exact rule that stops it.',
     ],
   },

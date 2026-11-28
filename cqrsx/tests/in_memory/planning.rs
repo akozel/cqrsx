@@ -378,6 +378,8 @@ impl EventRepository for Interfering {
         };
         if interfere && let Some(first) = events.first() {
             let mut foreign = first.clone();
+            // Another node's command: its own id, so that the retried attempt does not meet its own id in the journal.
+            foreign.command_id = CommandId::generate();
             foreign.payload = serde_json::to_value(Delta(self.foreign)).unwrap();
             self.inner.persist::<A>(&[foreign], None).await?;
         }

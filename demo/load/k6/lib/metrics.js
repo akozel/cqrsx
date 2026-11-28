@@ -17,10 +17,11 @@ export const REJECTION_CODES = [
 ];
 
 /** Statuses the command endpoint can answer with. */
-export const STATUSES = [200, 400, 409, 422, 503];
+export const STATUSES = [200, 201, 400, 409, 422, 503];
 
 export const counters = {
   accepted: new Counter('cmd_accepted'),
+  duplicate: new Counter('cmd_duplicate'),
   rejected: new Counter('cmd_rejected'),
   conflict: new Counter('cmd_conflict'),
   unavailable: new Counter('cmd_unavailable'),

@@ -342,7 +342,7 @@ against databases nobody listens on.
 | unit tests next to the code | rules R1–R11 one by one, one event per command, the reactions and the task handlers (the table of answers of `DESIGN.md` §1.6), the folds of the read models, the wallet assembled from the fan's ledgers, the module scenarios on the framework in memory |
 | `tests/architecture.rs` | the module and layer rules, read from the source text: who may name whom inside a module, across modules and of the framework; a file or directory never repeats a name its path already says (`concert/domain/aggregate.rs`, not `concert/domain/concert.rs`) |
 | `tests/contracts.rs` | what the operator and the front-end rely on, against the golden files (below), plus the values of the activity entries and the task settlements on every outcome |
-| `tests/http.rs` | the HTTP API on the framework in memory: validation, the error shape, the read side |
+| `tests/http.rs` | the HTTP API on the framework in memory: validation, the error shape, the command answers (`201`, `200` for a repeated `Idempotency-Key`, `400` for a bad one), the read side |
 | `tests/write_side.rs` | against a real PostgreSQL (the read models in memory): an accepted command writes one event and one task with one correlation id, a rejected one writes nothing, the event stores the command id, the correlation id and the instant, bookings racing for one concert wait for its lock; the concert halls follow the journal, are rebuilt in place, healed and restored after a wipe |
 
 The sidecar's unit tests cover the X-ray (hash, whitelist, queries), the demo lifecycle and the moody mail

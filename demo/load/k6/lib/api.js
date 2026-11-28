@@ -5,10 +5,11 @@ import { sleep } from 'k6';
 import { cfg } from './config.js';
 import { counters } from './metrics.js';
 
-// 409 / 422 are answers, not failures: the tests count them as outcomes.
-http.setResponseCallback(http.expectedStatuses(200, 409, 422));
+// 201 is an accepted command, 200 a duplicate of one; 409 / 422 are answers, not failures: the tests count them as outcomes.
+http.setResponseCallback(http.expectedStatuses(200, 201, 409, 422));
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
+const IDEMPOTENCY_KEY = 'Idempotency-Key';
 
 /** setup() helper: the back-end container is healthy before k6 starts, this is a belt and braces. */
 export function waitHealthy(timeoutMs = 120000) {
@@ -33,19 +34,21 @@ function parse(res) {
 
 /**
  * POST /api/concerts/{id}/commands. Returns `{ status, outcome, code, params }` where outcome is
- * accepted | rejected | conflict | unavailable | other (DESIGN.md §2.4). 200 means the event is in
- * the journal: the read models follow it later (D-17).
+ * accepted | duplicate | rejected | conflict | unavailable | other (DESIGN.md §2.4). 201 means the
+ * event is in the journal: the read models follow it later (D-17); 200 means the command was applied
+ * before. `idempotencyKey` (a UUID) is sent as the header `Idempotency-Key` when given.
  */
-export function command(concertId, body, tags) {
+export function command(concertId, body, tags, idempotencyKey) {
   const ctags = Object.assign({ cmd: body.type }, tags);
+  const headers = idempotencyKey ? Object.assign({ [IDEMPOTENCY_KEY]: idempotencyKey }, JSON_HEADERS) : JSON_HEADERS;
   const res = http.post(`${cfg.baseUrl}/api/concerts/${concertId}/commands`, JSON.stringify(body), {
-    headers: JSON_HEADERS,
+    headers,
     tags: ctags,
   });
-  // The body is parsed only when it carries information: a 200 is classified from the status alone
-  // (tens of thousands per run), every other answer is parsed for the rule code and its parameters.
+  // The body is parsed only when it carries information: a 201 and a 200 are classified from the status
+  // alone (tens of thousands per run), every other answer is parsed for the rule code and its parameters.
   // JSON parsing is a visible share of the load generator's CPU at ten thousand answers per second.
-  const json = res.status === 200 ? {} : parse(res) || {};
+  const json = res.status === 201 || res.status === 200 ? {} : parse(res) || {};
   const error = json.error || {};
   const result = {
     status: res.status,
@@ -54,9 +57,13 @@ export function command(concertId, body, tags) {
     params: error.params || {},
   };
   switch (res.status) {
-    case 200:
+    case 201:
       result.outcome = 'accepted';
       counters.accepted.add(1, ctags);
+      break;
+    case 200:
+      result.outcome = 'duplicate';
+      counters.duplicate.add(1, ctags);
       break;
     case 422:
       result.outcome = 'rejected';

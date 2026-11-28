@@ -78,6 +78,7 @@ use std::{any::Any, fmt};
 ///             Outcome::Accepted { tasks } => format!("accepted with {} tasks", tasks.len()),
 ///             Outcome::Rejected(error) => format!("rejected: {error}"),
 ///             Outcome::Conflict => "conflict".to_owned(),
+///             Outcome::Duplicate { sequence } => format!("duplicate of event {sequence}"),
 ///             Outcome::Unavailable => "unavailable".to_owned(),
 ///         };
 ///         let channel = report.metadata.entries().get("channel").map_or("-", String::as_str);
@@ -128,6 +129,8 @@ pub enum Outcome<'a, A: Aggregate> {
     Rejected(&'a A::Rejection),
     /// Every attempt met a concurrent change; nothing was written.
     Conflict,
+    /// The command was applied before: the journal holds its event, number `sequence`; nothing was decided or written.
+    Duplicate { sequence: usize },
     /// Not run, or its outcome is unknown: the lock refused it, the store failed or its tasks could not be planned.
     Unavailable,
 }
@@ -150,6 +153,7 @@ impl<A: Aggregate> fmt::Debug for Outcome<'_, A> {
             Self::Accepted { tasks } => f.debug_struct("Accepted").field("tasks", &formats(tasks)).finish(),
             Self::Rejected(error) => f.debug_tuple("Rejected").field(error).finish(),
             Self::Conflict => f.write_str("Conflict"),
+            Self::Duplicate { sequence } => f.debug_struct("Duplicate").field("sequence", sequence).finish(),
             Self::Unavailable => f.write_str("Unavailable"),
         }
     }
@@ -167,6 +171,7 @@ impl<'a, A: Aggregate> Outcome<'a, A> {
             Ok(report) => Outcome::Accepted { tasks: &report.tasks },
             Err(CommandError::Rejected(error)) => Outcome::Rejected(error),
             Err(CommandError::Conflict) => Outcome::Conflict,
+            Err(CommandError::Duplicate { sequence }) => Outcome::Duplicate { sequence: *sequence },
             Err(CommandError::Unavailable) => Outcome::Unavailable,
         }
     }
@@ -200,6 +205,7 @@ pub enum AnyOutcome<'a> {
     Accepted { tasks: &'a [NewTask] },
     Rejected(&'a dyn Rejection),
     Conflict,
+    Duplicate { sequence: usize },
     Unavailable,
 }
 
@@ -222,6 +228,7 @@ impl fmt::Debug for AnyOutcome<'_> {
             Self::Accepted { tasks } => f.debug_struct("Accepted").field("tasks", &formats(tasks)).finish(),
             Self::Rejected(rejection) => f.debug_tuple("Rejected").field(&rejection.code()).finish(),
             Self::Conflict => f.write_str("Conflict"),
+            Self::Duplicate { sequence } => f.debug_struct("Duplicate").field("sequence", sequence).finish(),
             Self::Unavailable => f.write_str("Unavailable"),
         }
     }
@@ -246,6 +253,7 @@ impl<'a> AnyCommandReport<'a> {
                 Outcome::Accepted { tasks } => AnyOutcome::Accepted { tasks },
                 Outcome::Rejected(error) => AnyOutcome::Rejected(error),
                 Outcome::Conflict => AnyOutcome::Conflict,
+                Outcome::Duplicate { sequence } => AnyOutcome::Duplicate { sequence },
                 Outcome::Unavailable => AnyOutcome::Unavailable,
             },
         }
@@ -339,6 +347,7 @@ mod tests {
                 AnyOutcome::Accepted { tasks } => format!("accepted with {}", tasks[0].format()),
                 AnyOutcome::Rejected(rejection) => format!("rejected: {} {}", rejection.code(), rejection.parameters()),
                 AnyOutcome::Conflict => "conflict".to_owned(),
+                AnyOutcome::Duplicate { sequence } => format!("duplicate of event {sequence}"),
                 AnyOutcome::Unavailable => "unavailable".to_owned(),
             };
             let id = report.typed_id.downcast_ref::<u32>().copied();
@@ -367,6 +376,7 @@ mod tests {
             },
             Outcome::Rejected(&SeatTaken),
             Outcome::Conflict,
+            Outcome::Duplicate { sequence: 3 },
             Outcome::Unavailable,
         ] {
             let report = CommandReport::<Hall> {
@@ -392,6 +402,7 @@ mod tests {
                 format!("{head}: accepted with notify v1"),
                 format!(r#"{head}: rejected: seat_taken {{"seat":"B4"}}"#),
                 format!("{head}: conflict"),
+                format!("{head}: duplicate of event 3"),
                 format!("{head}: unavailable"),
             ]
         );
@@ -407,6 +418,7 @@ mod tests {
             },
             Outcome::Rejected(&SeatTaken),
             Outcome::Conflict,
+            Outcome::Duplicate { sequence: 3 },
             Outcome::Unavailable,
         ]
         .into_iter()
@@ -433,6 +445,10 @@ mod tests {
                     format!(r#"{erased}Rejected("seat_taken"), .. }}"#)
                 ),
                 (format!("{typed}Conflict, .. }}"), format!("{erased}Conflict, .. }}")),
+                (
+                    format!("{typed}Duplicate {{ sequence: 3 }}, .. }}"),
+                    format!("{erased}Duplicate {{ sequence: 3 }}, .. }}")
+                ),
                 (format!("{typed}Unavailable, .. }}"), format!("{erased}Unavailable, .. }}")),
             ]
         );

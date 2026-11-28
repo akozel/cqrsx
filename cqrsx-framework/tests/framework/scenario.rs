@@ -132,3 +132,16 @@ async fn a_uuid_field_of_a_command_is_data_and_never_its_id() {
         "the id of a command is its argument"
     );
 }
+
+#[tokio::test]
+async fn a_repeated_command_id_leaves_the_halls_and_their_checkpoint_as_they_were_in_memory() {
+    let cqrsx = Cqrsx::from_lookup("SHOP", |_| None)
+        .event_store(InMemory)
+        .projections(InMemory)
+        .module(box_office)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    repeat_a_booking_and_find_the_halls_unchanged(&cqrsx).await;
+}

@@ -1,6 +1,6 @@
 //! The answer to `POST /api/concerts/{concert_id}/commands`: the outcome of the command and the status it picks.
 use crate::{
-    concert::domain::ConcertError,
+    concert::domain::Concert,
     shared::{domain::ConcertId, presentation::http::error::ApiError},
 };
 use axum::{
@@ -8,44 +8,62 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use cqrsx::{command::CommandError, domain::rejection::Rejection};
+use cqrsx::{
+    command::CommandError,
+    domain::{command::CommandId, event::Events, rejection::Rejection},
+};
+use cqrsx_framework::command::CommandResult;
 use serde::Serialize;
-use uuid::Uuid;
 
-/// What became of a command. `200` with the formats of the tasks its commit published, `422` with the code and the
-/// params of its rejection, `409` after a conflict, `503` when it did not run; every answer names the command and the
-/// concert.
+/// What became of a command. `201` with the first event it committed, `200` for a command that was applied before,
+/// `422` with the code and the params of its rejection, `409` after a conflict, `503` when it did not run; every answer
+/// names the command and the concert.
 #[derive(Debug)]
 pub struct ConcertCommandResponse {
-    command_id: Uuid,
+    command_id: CommandId,
     concert_id: ConcertId,
-    outcome: Result<Vec<String>, CommandError<ConcertError>>,
+    answer: CommandResult<Concert>,
 }
 
-/// The body of `200`: `{ outcome: "accepted", command_id, concert_id, tasks }`.
+/// The body of `201`: `{ outcome: "accepted", command_id, concert_id, event: { sequence, event_type } }`.
 #[derive(Debug, Serialize)]
 struct Accepted {
     outcome: &'static str,
-    command_id: Uuid,
+    command_id: CommandId,
     concert_id: ConcertId,
-    tasks: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event: Option<Event>,
+}
+
+/// The `event` of the body of `201`: the names `state-at` gives an event.
+#[derive(Debug, Serialize)]
+struct Event {
+    sequence: usize,
+    event_type: &'static str,
+}
+
+/// The body of `200`: `{ outcome: "duplicate", command_id, concert_id }`.
+#[derive(Debug, Serialize)]
+struct Duplicate {
+    outcome: &'static str,
+    command_id: CommandId,
+    concert_id: ConcertId,
 }
 
 /// What every answer says of the command, next to the error of a failed one.
 #[derive(Debug, Serialize)]
 struct Ids {
-    command_id: Uuid,
+    command_id: CommandId,
     concert_id: ConcertId,
 }
 
 impl ConcertCommandResponse {
-    /// The answer to command `command_id` on `concert_id`, whose outcome is `tasks` (the formats of the tasks its
-    /// commit published) or the error of the command.
-    pub fn new(command_id: Uuid, concert_id: ConcertId, outcome: Result<Vec<String>, CommandError<ConcertError>>) -> Self {
+    /// The answer to command `command_id` on `concert_id`, whose result is `answer`.
+    pub fn new(command_id: CommandId, concert_id: ConcertId, answer: CommandResult<Concert>) -> Self {
         Self {
             command_id,
             concert_id,
-            outcome,
+            answer,
         }
     }
 }
@@ -55,18 +73,31 @@ impl IntoResponse for ConcertCommandResponse {
         let Self {
             command_id,
             concert_id,
-            outcome,
+            answer,
         } = self;
         let ids = Ids { command_id, concert_id };
-        match outcome {
+        match answer {
             // Committed: the read models follow from the journal (D-17); the feed and the status tell when.
-            Ok(tasks) => (
-                StatusCode::OK,
+            Ok(report) => (
+                StatusCode::CREATED,
                 Json(Accepted {
                     outcome: "accepted",
                     command_id: ids.command_id,
                     concert_id: ids.concert_id,
-                    tasks,
+                    event: report.events.first().map(|event| Event {
+                        sequence: event.sequence,
+                        event_type: event.payload.event_type(),
+                    }),
+                }),
+            )
+                .into_response(),
+            // Applied before: nothing was decided or written, and for the caller the command is done.
+            Err(CommandError::Duplicate { .. }) => (
+                StatusCode::OK,
+                Json(Duplicate {
+                    outcome: "duplicate",
+                    command_id: ids.command_id,
+                    concert_id: ids.concert_id,
                 }),
             )
                 .into_response(),
@@ -96,7 +127,10 @@ impl IntoResponse for ConcertCommandResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::concert::domain::{ConcertError, ConcertEvent, events::ConcertAnnounced};
+    use cqrsx::{command::CommitReport, domain::event::EventEnvelope};
     use serde_json::{Value, json};
+    use std::collections::HashMap;
 
     /// The body of a response, as JSON.
     async fn body(response: Response) -> (StatusCode, Value) {
@@ -105,18 +139,56 @@ mod tests {
         (status, serde_json::from_slice(&bytes).unwrap())
     }
 
+    /// The report of a command that committed `payload` as event `sequence` of the concert `c-1`.
+    fn committed(command_id: CommandId, sequence: usize, payload: ConcertEvent) -> CommitReport<Concert> {
+        let envelope = EventEnvelope::<Concert> {
+            aggregate_id: "c-1".to_owned(),
+            sequence,
+            command_id,
+            correlation_id: command_id,
+            recorded_at: chrono::Utc::now(),
+            payload,
+            metadata: HashMap::new(),
+        };
+        CommitReport {
+            events: vec![envelope],
+            tasks: Vec::new(),
+        }
+    }
+
     #[tokio::test]
     async fn every_outcome_answers_with_its_status_and_shape() {
-        let (command_id, concert_id) = (Uuid::now_v7(), ConcertId::parse("c-1").unwrap());
-        let respond = |outcome| ConcertCommandResponse::new(command_id, concert_id.clone(), outcome).into_response();
+        let (command_id, concert_id) = (CommandId::generate(), ConcertId::parse("c-1").unwrap());
+        let respond = |answer| ConcertCommandResponse::new(command_id, concert_id.clone(), answer).into_response();
         let seat = crate::shared::domain::venue::SeatId::parse("B4").unwrap();
         let taken = ConcertError::SeatTaken { seat, by: "Fox".into() };
+        let announced = ConcertEvent::ConcertAnnounced(ConcertAnnounced {
+            artist: "Radiohead".into(),
+            city: "Minsk".into(),
+            date: chrono::NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
+            capacity: 10,
+        });
         assert_eq!(
-            body(respond(Ok(vec!["encore_record_ticket v1".to_owned()]))).await,
+            body(respond(Ok(committed(command_id, 3, announced)))).await,
+            (
+                StatusCode::CREATED,
+                json!({ "outcome": "accepted", "command_id": command_id, "concert_id": "c-1",
+                        "event": { "sequence": 3, "event_type": "ConcertAnnounced" } })
+            )
+        );
+        assert_eq!(
+            body(respond(Ok(CommitReport::default()))).await,
+            (
+                StatusCode::CREATED,
+                json!({ "outcome": "accepted", "command_id": command_id, "concert_id": "c-1" })
+            ),
+            "a report without an event is accepted without the field"
+        );
+        assert_eq!(
+            body(respond(Err(CommandError::Duplicate { sequence: 3 }))).await,
             (
                 StatusCode::OK,
-                json!({ "outcome": "accepted", "command_id": command_id, "concert_id": "c-1",
-                        "tasks": ["encore_record_ticket v1"] })
+                json!({ "outcome": "duplicate", "command_id": command_id, "concert_id": "c-1" })
             )
         );
         assert_eq!(

@@ -15,10 +15,14 @@ export async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> 
   return body as T
 }
 
-export async function postJson<T>(url: string, payload?: unknown): Promise<{ status: number; body: T }> {
+export async function postJson<T>(
+  url: string,
+  payload?: unknown,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; body: T }> {
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    headers: { 'content-type': 'application/json', accept: 'application/json', ...headers },
     body: payload === undefined ? undefined : JSON.stringify(payload),
   })
   const body = (await response.json().catch(() => null)) as T

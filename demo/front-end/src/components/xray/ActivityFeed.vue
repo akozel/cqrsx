@@ -10,6 +10,7 @@ const { t, te } = useI18n()
 
 const ICONS: Record<string, string> = {
   'command.accepted': '✅',
+  'command.duplicate': '🔁',
   'command.rejected': '🛑',
   'command.failed': '⚠️',
   'projection.applied': '🍃',
@@ -30,11 +31,15 @@ function word(group: 'lease' | 'reason', value: unknown) {
 }
 
 function label(entry: ActivityEntry) {
-  const base = te(`activity.${entry.type}`) ? t(`activity.${entry.type}`) : entry.type
+  // Bracket form: vue-i18n reads the dots of `activity.command.accepted` as a path.
+  const key = `activity['${entry.type}']`
+  const base = te(key) ? t(key) : entry.type
   switch (entry.type) {
     case 'command.accepted':
     case 'command.rejected':
       return `${base}: ${entry.command_type} ${entry.aggregate_type}/${entry.aggregate_id}${entry.code ? ` · ${entry.code}` : ''}`
+    case 'command.duplicate':
+      return `${base}: ${entry.command_type} ${entry.aggregate_type}/${entry.aggregate_id} · #${entry.sequence}`
     case 'task.attempt.started':
     case 'task.attempt.failed':
     case 'task.attempt.succeeded':

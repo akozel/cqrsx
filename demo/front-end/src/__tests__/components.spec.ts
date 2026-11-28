@@ -268,7 +268,7 @@ describe('ActionBar race', () => {
         vi.fn(async () => {
           calls++
           return calls === 1
-            ? { ok: true, status: 200, json: async () => ({ outcome: 'accepted', tasks: [] }) }
+            ? { ok: true, status: 201, json: async () => ({ outcome: 'accepted' }) }
             : {
                 ok: false,
                 status: 422,

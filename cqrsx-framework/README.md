@@ -481,11 +481,13 @@ application's map alone. `events` has two unique keys: its primary key `(aggrega
 which two writers of one aggregate race for (the second finds its sequence taken), and the unique index
 `events_command_idx` over `(aggregate_type, aggregate_id, command_id)`, which keeps one event of an aggregate per
 command. A write that breaks either key (or a unique key of `snapshots`) writes nothing and is a conflict: the command
-is retried, and when its attempts are used up it is answered as a conflict. At start the framework looks for a valid
-unique index over exactly the columns `aggregate_type`, `aggregate_id` and `command_id`, by its columns and not by its
-name (in any order; not partial, without an expression or included columns); without it the build fails as the
-configuration, with the text `no unique index on (aggregate_type, aggregate_id, command_id)`. A unique index of one's
-own on `events` or `snapshots` turns its violations into the same retries and conflict.
+is retried, and when its attempts are used up it is answered `CommandError::Conflict`. The retry looks the command id
+up in the journal again: an event of the same command, written by another node, is answered as a duplicate, and
+otherwise the command is decided again on the fresh state. At start the framework looks for a valid unique index over
+exactly the columns `aggregate_type`, `aggregate_id` and `command_id`, by its columns and not by its name (in any
+order; not partial, without an expression or included columns); without it the build fails as the configuration, with
+the text `no unique index on (aggregate_type, aggregate_id, command_id)`. A unique index of one's own on `events` or
+`snapshots` turns its violations into the same retries and conflict.
 
 ### Retrying a failed task
 

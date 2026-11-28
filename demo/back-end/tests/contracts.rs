@@ -447,7 +447,7 @@ fn variant_field(kind: &str) -> Option<&'static str> {
 
 // Real time, not a paused clock: the mail requests are real HTTP, and a paused clock would fire their timeout at once.
 #[tokio::test]
-async fn the_activity_feed_has_thirteen_kinds_with_the_golden_fields() {
+async fn the_activity_feed_has_fourteen_kinds_with_the_golden_fields() {
     let activity = Arc::new(ActivityHub::new(128, 128));
 
     // The executors' reports (`command.*`): every outcome, with a fan and without one.
@@ -466,6 +466,7 @@ async fn the_activity_feed_has_thirteen_kinds_with_the_golden_fields() {
     for (command, outcome) in [
         (&book, Outcome::Accepted { tasks: &[task] }),
         (&announce, Outcome::Accepted { tasks: &[] }),
+        (&book, Outcome::Duplicate { sequence: 2 }),
         (&book, Outcome::Rejected(&sold_out)),
         (&book, Outcome::Conflict),
         (&announce, Outcome::Unavailable),
@@ -578,7 +579,7 @@ async fn the_activity_feed_has_thirteen_kinds_with_the_golden_fields() {
         }
         kinds.insert(entry.kind.clone());
     }
-    assert_eq!(kinds.len(), 13, "{kinds:?}");
+    assert_eq!(kinds.len(), 14, "{kinds:?}");
     assert_golden("activity_feed.txt", ACTIVITY_FEED, &render(shapes));
 }
 
@@ -754,9 +755,9 @@ fn command_entry(
     (kind.to_owned(), fields)
 }
 
-/// Every outcome of a command of both aggregates, and the values of its entry: accepted with and without tasks,
-/// rejected with its code and params, a conflict, an unreachable store, a refused lock; a fan from the command's label,
-/// from the ledger's id, nobody's.
+/// Every outcome of a command of both aggregates, and the values of its entry: accepted with and without tasks, a
+/// repeated command id, rejected with its code and params, a conflict, an unreachable store, a refused lock; a fan from
+/// the command's label, from the ledger's id, nobody's.
 #[tokio::test(start_paused = true)]
 async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates() {
     let activity = Arc::new(ActivityHub::new(64, 64));
@@ -773,6 +774,8 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
     });
     feed.concert(seed, announce).await;
     let booking = CommandId::generate();
+    feed.concert(booking, book("A1", "fox", booking)).await;
+    // The same command id again: nothing is decided, the entry names the event of the first execution.
     feed.concert(booking, book("A1", "fox", booking)).await;
     let taken = CommandId::generate();
     feed.concert(taken, book("A1", "panda", taken)).await;
@@ -864,6 +867,13 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
                 (booking, booking),
                 ("BookSeat", json!("fox")),
                 json!({ "tasks": ["encore_record_ticket v1"] })
+            ),
+            command_entry(
+                "command.duplicate",
+                box_office,
+                (booking, booking),
+                ("BookSeat", json!("fox")),
+                json!({ "sequence": 2 })
             ),
             command_entry(
                 "command.rejected",

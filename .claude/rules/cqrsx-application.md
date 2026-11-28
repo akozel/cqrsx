@@ -39,11 +39,13 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
 ## Command ids
 
 9. The id of a command is the argument of `cqrsx.execute::<A>(&id, command_id, command)`, chosen by the entry point
-   that answers with it; an entry point that is given none makes one with `CommandId::generate()`. A fact identified
-   by its command gets the id as an explicit line where the command is built (`booking_id: command_id`). The id keys
-   the tracing of the chain and the publication of its tasks: the journal keeps one event of an aggregate per command id, so
-   the same id twice on one aggregate writes nothing the second time and is answered as a conflict; it is not an
-   idempotency key.
+   that answers with it: the id its caller gave (over HTTP the header `Idempotency-Key`, read by `parse_command_id`)
+   or, when the caller gave none, `CommandId::generate()`. An aggregate applies a command once: the same id again on
+   the same aggregate decides nothing, writes nothing and is answered `CommandError::Duplicate`. An entry point
+   answers a duplicate as a command that was applied (`200` with `outcome: "duplicate"`), never as an error. A
+   rejected command wrote nothing, so the same id is decided again. The id of a fact a command records (`booking_id`,
+   `cancellation_id`) is data of the command: the entry point makes it apart from the command id and gives it where
+   the command is built.
 
 ## Events and metadata
 
@@ -90,7 +92,7 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     `venue::Zone`), and a word an axum import takes gets the subject (`ConcertState` next to the extractor `State`). No
     presentation code holds `json!` except the one error shape (`shared/presentation/http/error.rs`).
 12. A conversion lives with its type, not in the handler: a request becomes a command by
-    `into_command(self, command_id) -> Result<_, ApiError>`, which also normalises the input (trim, non-empty); a
+    `into_command(self, fact_id) -> Result<_, ApiError>`, which also normalises the input (trim, non-empty); a
     response is built `From` the data of the application; an outcome becomes a status by `impl IntoResponse`. Business
     rules stay in the aggregate. An endpoint with a conversion or a check is a directory, `<action>.rs` (the handler)
     with `<action>/{request,response}.rs`; otherwise its types lie in the endpoint's file. A handler parses, calls and
@@ -114,4 +116,4 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     `tests/*`) and a production build cannot start in memory. The criterion is the framework's API rule in
     `doc/components.md`.
 17. Every command a test executes gets an id of its own, `CommandId::generate()`; a test that repeats an id on one
-    aggregate is a test of the conflict.
+    aggregate is a test of the duplicate.

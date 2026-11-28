@@ -20,9 +20,10 @@ use std::{
 /// record of the tasks the committed calls published.
 ///
 /// *Published* tasks are those of the calls that committed (`Ok`): what their commits report, i.e. what a
-/// transactional outbox would hold. Clones share the store, the locks, the planner, the wake-up, the observer and
-/// the record, so a use case can own one clone while the test inspects another. The planner, the wake-up and the
-/// observer are registered on the executor handed to [`configured`](Self::configured), before it is shared.
+/// transactional outbox would hold. A repeated command id is a [`CommandError::Duplicate`] and publishes nothing. Clones
+/// share the store, the locks, the planner, the wake-up, the observer and the record, so a use case can own one clone
+/// while the test inspects another. The planner, the wake-up and the observer are registered on the executor
+/// handed to [`configured`](Self::configured), before it is shared.
 ///
 /// The commands append to a journal in memory: one of the executor's own over [`new`](Self::new), or the store given to
 /// [`configured`](Self::configured) — an [`EventSourcedStore`] on a [`MemoryEventRepository`] the test shares with its
@@ -432,6 +433,19 @@ mod tests {
         assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
     }
 
+    #[tokio::test]
+    async fn a_repeated_command_id_is_a_duplicate_that_publishes_nothing() {
+        let executor = TestCommandExecutor::configured(journal(), 5, |executor| executor.with_task_planner(Notifier));
+        let command_id = CommandId::generate();
+        assert_eq!(executor.execute(&"s".into(), command_id, 1).await.unwrap().tasks.len(), 1);
+        assert_eq!(
+            executor.execute(&"s".into(), command_id, 1).await,
+            Err(CommandError::Duplicate { sequence: 1 })
+        );
+        assert_eq!(executor.take_published_tasks().len(), 1, "only the first run published");
+        assert_eq!(executor.store().load_events("s").await.unwrap().len(), 1);
+    }
+
     /// Notes `id value: outcome` for every command.
     #[derive(Default)]
     struct Outcomes(Mutex<Vec<String>>);
@@ -443,6 +457,7 @@ mod tests {
                 Outcome::Accepted { tasks } => format!("accepted with {} tasks", tasks.len()),
                 Outcome::Rejected(error) => format!("rejected: {error}"),
                 Outcome::Conflict => "conflict".to_owned(),
+                Outcome::Duplicate { sequence } => format!("duplicate of event {sequence}"),
                 Outcome::Unavailable => "unavailable".to_owned(),
             };
             self.0

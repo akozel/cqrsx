@@ -218,14 +218,15 @@ impl fmt::Display for TaskResult {
 }
 
 /// The answer of a command a task issued ([`TaskContext::execute`](crate::worker::context::TaskContext::execute)) as the
-/// task's result: accepted is done; a conflict and an unavailable store are retried, with the reasons `conflict` and
-/// `unavailable`; a rejection fails the task with the rejection's code. A handler matches the rejections that mean
-/// "already done" or "too early" first and converts the rest.
+/// task's result: accepted and a command applied before ([`CommandError::Duplicate`]) are done; a conflict and an
+/// unavailable store are retried, with the reasons `conflict` and `unavailable`; a rejection fails the task with the
+/// rejection's code. A handler matches the rejections that mean "already done" or "too early" first and converts the rest.
 impl<T, E: Rejection> From<Result<T, CommandError<E>>> for TaskResult {
     fn from(answer: Result<T, CommandError<E>>) -> Self {
         match answer {
             Ok(_) => Self::Done,
             Err(CommandError::Rejected(rejection)) => Self::fail(rejection.code()),
+            Err(CommandError::Duplicate { .. }) => Self::Done,
             Err(CommandError::Conflict) => Self::retry("conflict"),
             Err(CommandError::Unavailable) => Self::retry("unavailable"),
         }
@@ -273,11 +274,12 @@ mod tests {
 
     #[test]
     fn the_answer_of_a_command_becomes_done_a_retry_with_the_old_reasons_or_a_failure_with_its_code() {
-        let answers: [Result<u8, CommandError<SoldOut>>; 4] = [
+        let answers: [Result<u8, CommandError<SoldOut>>; 5] = [
             Ok(7),
             Err(CommandError::Rejected(SoldOut)),
             Err(CommandError::Conflict),
             Err(CommandError::Unavailable),
+            Err(CommandError::Duplicate { sequence: 4 }),
         ];
         assert_eq!(
             answers.map(TaskResult::from),
@@ -286,6 +288,7 @@ mod tests {
                 TaskResult::fail("sold_out"),
                 TaskResult::retry("conflict"),
                 TaskResult::retry("unavailable"),
+                TaskResult::Done,
             ]
         );
     }

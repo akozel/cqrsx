@@ -395,6 +395,35 @@ mod tests {
         assert_eq!(*observed.0.lock().unwrap(), ["halls@node-a", "tickets@node-a"]);
     }
 
+    /// I1: the observer of every command hears a repeated command id once, as a duplicate naming the event of the first
+    /// run, and the aggregate's journal is not written again.
+    #[tokio::test]
+    async fn the_observer_of_every_command_hears_a_repeated_command_id_once_as_a_duplicate() {
+        let log = Arc::new(Log::default());
+        let feed = log.clone();
+        let observers = move |_: &Setup| -> Result<Module, SetupError> { Ok(Module::new("feed").observe_commands(feed)) };
+        let cqrsx = memory_builder().module(shows).module(observers).build().await.unwrap();
+        let command_id = CommandId::generate();
+        cqrsx
+            .execute::<Show>(&"s-1".into(), command_id, book("A1", "fox"))
+            .await
+            .unwrap();
+        assert_eq!(
+            cqrsx
+                .execute::<Show>(&"s-1".into(), command_id, book("A2", "fox"))
+                .await
+                .unwrap_err(),
+            cqrsx::command::CommandError::Duplicate { sequence: 1 }
+        );
+        assert_eq!(
+            *log.0.lock().unwrap(),
+            [
+                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
+                r#"show Book [Label { name: "fan", value: "fox" }] duplicate 1"#
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn the_observer_of_every_command_observes_the_commands_of_one_aggregate_type() {
         let log = Arc::new(Log::default());

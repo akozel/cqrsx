@@ -165,8 +165,9 @@ fan-out. A soak of up to 5 minutes is above, dependency outages are the chaos sc
 
 - `rps` is requests in the measured window divided by `DURATION`. In a closed loop it is the
   throughput at that concurrency, not an arrival rate.
-- Outcomes: `accepted` (200), `conflict` (409, retries exhausted), `rejected` (422 by code),
-  `unavailable` (503, storage or a full lock queue). A 200 means the event is in the journal; the read models follow it (D-17).
+- Outcomes: `accepted` (201), `duplicate` (200, counted as `cmd_duplicate`: the command id was applied before),
+  `conflict` (409, retries exhausted), `rejected` (422 by code), `unavailable` (503, storage or a full lock queue).
+  A 201 means the event is in the journal; the read models follow it (D-17).
   `projections` in `result.json` (from `projections.jsonl`, the status once a second) is how far they trailed:
   `lag` p50/p99/max in events over the burst, `caught_up_s` after it, the owners seen and the handovers.
 - CPU percentages are `docker stats` figures: 100 % is one core, so the back-end tops out at 200 %

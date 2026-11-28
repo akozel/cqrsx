@@ -46,6 +46,7 @@ serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 mongodb.workspace = true
+proptest.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util"] }
 tracing = { workspace = true, features = ["log"] }
 uuid.workspace = true

@@ -283,11 +283,14 @@ async fn accepted_command_writes_event_and_task_atomically_and_rejected_writes_n
 
 /// `POST /api/concerts/{concert_id}/commands` on the real graph: its answer in its shape and status, and what the
 /// activity feed says of every command, a step of the ledger issued by the composition's task handlers included.
-async fn post_command(router: &axum::Router, concert_id: &str, command: Value) -> (StatusCode, Value) {
-    let request = Request::post(format!("/api/concerts/{concert_id}/commands"))
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(command.to_string()))
-        .expect("request");
+/// The command goes with the header `Idempotency-Key` when `key` is given.
+async fn post_command(router: &axum::Router, concert_id: &str, command: Value, key: Option<&str>) -> (StatusCode, Value) {
+    let mut request =
+        Request::post(format!("/api/concerts/{concert_id}/commands")).header(header::CONTENT_TYPE, "application/json");
+    if let Some(key) = key {
+        request = request.header("Idempotency-Key", key);
+    }
+    let request = request.body(Body::from(command.to_string())).expect("request");
     let response = router.clone().oneshot(request).await.expect("response");
     let status = response.status();
     let body = response.into_body().collect().await.expect("body").to_bytes();
@@ -325,35 +328,58 @@ async fn the_command_endpoint_answers_in_its_shapes_and_the_feed_logs_every_comm
         &router,
         "http-2026",
         json!({ "type": "AnnounceConcert", "artist": "Radiohead", "city": "Tbilisi", "date": "2026-11-21" }),
+        None,
     )
     .await;
     let c1 = announced["command_id"].clone();
     assert_eq!(
         (status, &announced),
         (
-            StatusCode::OK,
-            &json!({ "outcome": "accepted", "command_id": c1, "concert_id": "http-2026", "tasks": [] })
+            StatusCode::CREATED,
+            &json!({ "outcome": "accepted", "command_id": c1, "concert_id": "http-2026",
+                     "event": { "sequence": 1, "event_type": "ConcertAnnounced" } })
         )
     );
-    let (status, booked) = post_command(
-        &router,
-        "http-2026",
-        json!({ "type": "BookSeat", "seat": "A1", "fan_id": "fox", "fan_name": "Fox" }),
-    )
-    .await;
+    let booking = json!({ "type": "BookSeat", "seat": "A1", "fan_id": "fox", "fan_name": "Fox" });
+    let key = CommandId::generate().to_string();
+    let (status, booked) = post_command(&router, "http-2026", booking.clone(), Some(&key)).await;
     let c2 = booked["command_id"].clone();
+    assert_eq!(c2, json!(key), "the answer names the command by the key");
     assert_eq!(
         (status, &booked),
         (
-            StatusCode::OK,
+            StatusCode::CREATED,
             &json!({ "outcome": "accepted", "command_id": c2, "concert_id": "http-2026",
-                     "tasks": ["encore_record_ticket v1"] })
+                     "event": { "sequence": 2, "event_type": "SeatBooked" } })
         )
+    );
+    // The same request with the same key again: applied before, so nothing more is written.
+    let (status, duplicate) = post_command(&router, "http-2026", booking, Some(&key)).await;
+    assert_eq!(
+        (status, &duplicate),
+        (
+            StatusCode::OK,
+            &json!({ "outcome": "duplicate", "command_id": c2, "concert_id": "http-2026" })
+        )
+    );
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE aggregate_id = 'http-2026'")
+        .fetch_one(&pool)
+        .await
+        .expect("events");
+    let tasks: i64 = sqlx::query_scalar("SELECT count(*) FROM transactional_outbox WHERE task_type = 'encore_record_ticket'")
+        .fetch_one(&pool)
+        .await
+        .expect("tasks");
+    assert_eq!(
+        (events, tasks),
+        (2, 1),
+        "the announcement and the booking; one task for the booking"
     );
     let (status, taken) = post_command(
         &router,
         "http-2026",
         json!({ "type": "BookSeat", "seat": "A1", "fan_id": "panda", "fan_name": "Panda" }),
+        None,
     )
     .await;
     let c3 = taken["command_id"].clone();
@@ -434,6 +460,11 @@ async fn the_command_endpoint_answers_in_its_shapes_and_the_feed_logs_every_comm
                         "tasks": ["encore_record_ticket v1"] })
             ),
             entry(
+                "command.duplicate",
+                json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c2, "correlation_id": c2,
+                        "command_type": "BookSeat", "fan_id": "fox", "sequence": 2 })
+            ),
+            entry(
                 "command.rejected",
                 json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c3, "correlation_id": c3,
                         "command_type": "BookSeat", "fan_id": "panda", "code": "seat_taken",
@@ -512,6 +543,7 @@ async fn bookings_and_cancellations_racing_on_two_nodes_publish_one_matching_tas
         match outcome.expect("command task") {
             Ok(_) | Err(CommandError::Rejected(_) | CommandError::Conflict) => {}
             Err(CommandError::Unavailable) => panic!("the store stayed reachable"),
+            Err(CommandError::Duplicate { .. }) => panic!("every command of the race has an id of its own"),
         }
     }
     let unmatched: i64 = sqlx::query_scalar(

@@ -1,4 +1,5 @@
 command.accepted = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, tasks, type
+command.duplicate = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, sequence, type
 command.failed[outcome=conflict] = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, message, outcome, type
 command.failed[outcome=unavailable] = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, message, outcome, type
 command.rejected = aggregate_id, aggregate_type, at, code, command_id, command_type, correlation_id, fan_id, id, params, type

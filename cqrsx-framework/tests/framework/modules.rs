@@ -244,3 +244,58 @@ pub(crate) fn wallets(setup: &Setup) -> Result<Module, SetupError> {
         .task(record_ticket, step)
         .task(mail_ticket, mail))
 }
+
+/// H2, H3: a repeated command id changes nothing the read side holds. Books A1 as command `booking_id` and lets the halls
+/// catch up; repeats the command, with another seat, through both entry points, and lets them catch up again: every
+/// repeat is a duplicate of the booking's event, and the document of the hall, the position of the checkpoint and the count of
+/// the events it delivered are as before. With `operation-utils` the verification of the halls finds no difference.
+pub(crate) async fn repeat_a_booking_and_find_the_halls_unchanged(cqrsx: &cqrsx_framework::Cqrsx) {
+    let booking_id = Uuid::now_v7();
+    let book = |seat: &str| BookSeat {
+        seat: seat.into(),
+        fan: "fox".into(),
+        booking_id,
+    };
+    cqrsx
+        .execute::<Show>(&"s-dup".into(), booking_id.into(), book("A1"))
+        .await
+        .unwrap();
+    cqrsx.catch_up().await.unwrap();
+    let hall = cqrsx.view::<Hall>().get(&"s-dup").await.unwrap().unwrap();
+    let checkpoints = |rows: Vec<cqrsx::projection::checkpoint::CheckpointStatus>| {
+        rows.into_iter()
+            .map(|row| (row.projection, row.position, row.delivered))
+            .collect::<Vec<_>>()
+    };
+    let before = checkpoints(cqrsx.views().status().await.unwrap());
+    assert_eq!(before.len(), 1);
+    assert_eq!(hall.last_sequence, 1);
+
+    for seat in ["A2", "A3"] {
+        assert_eq!(
+            cqrsx
+                .execute::<Show>(&"s-dup".into(), booking_id.into(), book(seat))
+                .await
+                .unwrap_err(),
+            CommandError::Duplicate { sequence: 1 }
+        );
+        assert_eq!(
+            cqrsx
+                .with_metadata([("trace_id", "t-1")])
+                .execute::<Show>(&"s-dup".into(), booking_id.into(), book(seat))
+                .await
+                .unwrap_err(),
+            CommandError::Duplicate { sequence: 1 }
+        );
+    }
+    cqrsx.catch_up().await.unwrap();
+    assert_eq!(
+        cqrsx.view::<Hall>().get(&"s-dup").await.unwrap().unwrap(),
+        hall,
+        "the document of the hall"
+    );
+    assert_eq!(checkpoints(cqrsx.views().status().await.unwrap()), before, "the checkpoint");
+    assert_eq!(cqrsx.views().lag("halls").await.unwrap(), 0);
+    #[cfg(feature = "operation-utils")]
+    assert_eq!(cqrsx.views().verify("halls").await.unwrap().differences, []);
+}

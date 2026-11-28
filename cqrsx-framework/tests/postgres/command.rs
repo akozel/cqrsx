@@ -245,6 +245,7 @@ impl CommandObserver<CommandAggregate> for Reports {
             Outcome::Accepted { tasks } => Ok(tasks.iter().map(|task| (task.id(), task.payload().clone())).collect()),
             Outcome::Rejected(error) => Err(format!("rejected: {error}")),
             Outcome::Conflict => Err("conflict".to_owned()),
+            Outcome::Duplicate { sequence } => Err(format!("duplicate of event {sequence}")),
             Outcome::Unavailable => Err("unavailable".to_owned()),
         };
         self.0.lock().unwrap().push((

@@ -174,7 +174,7 @@ impl DemoAdmin {
         let status = response.status();
         let body: Value = response.json().await.unwrap_or(Value::Null);
         match (status.as_u16(), body.get("outcome").and_then(Value::as_str)) {
-            (200, Some("accepted")) => Ok(Announced {
+            (201, Some("accepted")) => Ok(Announced {
                 concert_id: concert.concert_id,
                 outcome: "announced",
             }),

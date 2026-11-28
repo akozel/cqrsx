@@ -260,6 +260,7 @@ export default {
   },
   activity: {
     'command.accepted': 'command accepted',
+    'command.duplicate': 'command already applied',
     'command.rejected': 'command rejected',
     'command.failed': 'command failed',
     'projection.applied': 'read model updated',

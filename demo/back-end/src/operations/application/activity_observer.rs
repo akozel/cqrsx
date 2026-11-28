@@ -24,10 +24,11 @@ impl CommandActivityObserver {
 }
 
 impl observer::AnyCommandObserver for CommandActivityObserver {
-    /// `command.accepted` with the formats of the tasks committed with the event, `command.rejected` with the code and
-    /// the params of the rejection, `command.failed` with a conflict or an unavailable store. Every entry names the
-    /// aggregate, the command's id and the id of its chain, the command's type and its fan: the command's
-    /// `fan_id` label, else the fan of the aggregate's id when it is a fan's ledger, else nobody.
+    /// `command.accepted` with the formats of the tasks committed with the event, `command.duplicate` with the number of
+    /// the event the command was applied as, `command.rejected` with the code and the params of the rejection,
+    /// `command.failed` with a conflict or an unavailable store. Every entry names the aggregate, the command's id and the
+    /// id of its chain, the command's type and its fan: the command's `fan_id` label, else the fan of the aggregate's id
+    /// when it is a fan's ledger, else nobody.
     fn observe(&self, report: &AnyCommandReport<'_>) {
         let fan_id = report
             .command
@@ -58,6 +59,10 @@ impl observer::AnyCommandObserver for CommandActivityObserver {
             AnyOutcome::Accepted { tasks } => {
                 let formats: Vec<String> = tasks.iter().map(|task| task.format().to_string()).collect();
                 self.activity.publish("command.accepted", merge(json!({ "tasks": formats })));
+            }
+            AnyOutcome::Duplicate { sequence } => {
+                self.activity
+                    .publish("command.duplicate", merge(json!({ "sequence": sequence })));
             }
             AnyOutcome::Rejected(error) => {
                 self.activity.publish(
@@ -424,6 +429,7 @@ mod tests {
         let metadata = CommandMetadata::default();
         for outcome in [
             Outcome::Accepted { tasks: &[task] },
+            Outcome::Duplicate { sequence: 4 },
             Outcome::Rejected(&refused),
             Outcome::Conflict,
             Outcome::Unavailable,
@@ -450,6 +456,7 @@ mod tests {
                     "command.accepted".to_owned(),
                     with(json!({ "tasks": ["encore_record_ticket v1"] }))
                 ),
+                ("command.duplicate".to_owned(), with(json!({ "sequence": 4 }))),
                 (
                     "command.rejected".to_owned(),
                     with(json!({ "code": "seat_taken", "params": { "seat": "B4" } }))

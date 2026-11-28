@@ -255,6 +255,7 @@ export default {
   },
   activity: {
     'command.accepted': 'команда принята',
+    'command.duplicate': 'команда уже применена',
     'command.rejected': 'команда отклонена',
     'command.failed': 'команда не выполнена',
     'projection.applied': 'витрина обновлена',

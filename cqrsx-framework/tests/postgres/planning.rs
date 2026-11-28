@@ -332,11 +332,11 @@ async fn the_same_command_id_twice_on_one_aggregate_publishes_once_and_writes_th
     let command_id = CommandId::generate();
     executor.execute(&"s".into(), command_id, put("a")).await.unwrap();
     let before = database_state(&db.pool).await;
-    // The aggregate accepts the second item, but the journal holds one event of an aggregate per command: every
-    // attempt of the write conflicts on that key, the attempts run out, and neither the event nor its tasks are written.
+    // The aggregate would accept the second item, but the journal holds the command: the lookup after the load finds
+    // its event, so no attempt is spent, nothing is decided or planned, and neither an event nor a task is written.
     assert_eq!(
         executor.execute(&"s".into(), command_id, put("b")).await,
-        Err(CommandError::Conflict)
+        Err(CommandError::Duplicate { sequence: 1 })
     );
     assert_eq!(database_state(&db.pool).await, before);
     // The same command id on another aggregate is another task.

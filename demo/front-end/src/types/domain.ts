@@ -125,13 +125,14 @@ export interface CommandError {
 }
 
 /** The answer to a command. `accepted` means committed to the journal: the read models follow it a moment
- * later (D-17), the UI waits for their `projection.applied`. */
+ * later (D-17), the UI waits for their `projection.applied`. `duplicate` means the same command id was applied
+ * before: for the user the command is done. */
 export interface CommandResponse {
   status: number
-  outcome: 'accepted' | 'rejected' | 'conflict' | 'unavailable' | 'invalid' | 'error'
+  outcome: 'accepted' | 'duplicate' | 'rejected' | 'conflict' | 'unavailable' | 'invalid' | 'error'
   command_id?: string
   concert_id?: string
-  tasks?: string[]
+  event?: { sequence: number; event_type: string }
   error?: CommandError
 }
 

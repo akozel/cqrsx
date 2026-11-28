@@ -27,8 +27,10 @@ The [typical scenario](../doc/typical_scenario.md) follows a cancellation throug
   every event the command commits carries it as a field, with the id of the chain (`correlation_id`) and the time of
   the commit, apart from the application's own metadata. The core stamps the command's causation on every planned task
   and derives the task's id from the command id, the aggregate and the task's format: every attempt plans the same ids,
-  and the journal keeps one event of an aggregate per command id: the same command id run a second time on one
-  aggregate writes nothing (no event, no snapshot, no task) and is answered as a conflict.
+  and the journal keeps one event of an aggregate per command id: right after it loads the aggregate, an attempt looks
+  the command id up in the journal, and the same command id run a second time on one aggregate is answered
+  `CommandError::Duplicate` with the number of the event of the first execution; nothing is decided, planned or written
+  (no event, no snapshot, no task).
 - **An event handler never executes a command**, not even from a task it spawns: a projection writes its
   read model and nothing else, and a follow-up started there would be recorded nowhere, lost by a crash before it
   commits and repeated by every rebuild. Plan the follow-up as a task from the command's decision instead (it commits
@@ -71,15 +73,16 @@ same answer as an `Outcome`. A task handler answers a `TaskResult`.
 | `Ok(CommitReport)`, `Outcome::Accepted` | the event committed, with the tasks planned from it | nothing |
 | `CommandError::Rejected`, `Outcome::Rejected` | a business rule refused the command (`Rejection::code` and its parameters); nothing was written | do not repeat the same command; a task handler fails the task |
 | `CommandError::Conflict`, `Outcome::Conflict` | every attempt of the conflict retry (`AggregateConflictRetryPolicy`) met a concurrent change; nothing was written | repeat later; a task handler retries |
-| `CommandError::Unavailable`, `Outcome::Unavailable` | not run, or its outcome is unknown: the lock was not acquired within its limits (`LockLimits`), the store failed or timed out, the tasks could not be planned; the reason is logged | repeat later: with the same command id a repeat on the same aggregate writes nothing and is answered as a conflict |
+| `CommandError::Duplicate { sequence }`, `Outcome::Duplicate` | the aggregate's journal already holds the event of this command id (`sequence`); nothing was decided or written | nothing, the command is applied; a task handler completes the task |
+| `CommandError::Unavailable`, `Outcome::Unavailable` | not run, or its outcome is unknown: the lock was not acquired within its limits (`LockLimits`), the store failed or timed out, the tasks could not be planned; the reason is logged | repeat later: with the same command id a repeat is applied if the first execution wrote nothing and is answered as a duplicate if it did |
 | `TaskResult::done()` | the effect happened, now or by an earlier attempt | the task is completed |
 | `TaskResult::retry(reason)` | not now | another attempt after the pause of the task type's policy; the last attempt of its budget fails the task |
 | `TaskResult::fail(reason)` | no attempt will help | the task stays failed until an operator requeues it ([retrying a failed task](../cqrsx-framework/README.md#retrying-a-failed-task)) |
 
-The answer of `ctx.execute::<A>(..)` converts into a `TaskResult` with `.into()`: accepted is done, a rejection fails
-the task with its code, a conflict or unavailability retries it. A handler that panics or outlives the handler timeout
-is retried like `retry`, with the reason `handler panicked` or `handler timed out`. The errors of building and running
-a framework are in [its README](../cqrsx-framework/README.md#errors-of-building-and-serving).
+The answer of `ctx.execute::<A>(..)` converts into a `TaskResult` with `.into()`: accepted and a duplicate are done, a
+rejection fails the task with its code, a conflict or unavailability retries it. A handler that panics or outlives the
+handler timeout is retried like `retry`, with the reason `handler panicked` or `handler timed out`. The errors of
+building and running a framework are in [its README](../cqrsx-framework/README.md#errors-of-building-and-serving).
 
 ## Testing
 

@@ -215,7 +215,7 @@ mod tests {
             fn observe(&self, report: &CommandReport<'_, Show>) {
                 self.0.lock().unwrap().push(match report.outcome {
                     Outcome::Unavailable => "unavailable",
-                    Outcome::Accepted { .. } | Outcome::Rejected(_) | Outcome::Conflict => "ran",
+                    Outcome::Accepted { .. } | Outcome::Rejected(_) | Outcome::Conflict | Outcome::Duplicate { .. } => "ran",
                 });
             }
         }

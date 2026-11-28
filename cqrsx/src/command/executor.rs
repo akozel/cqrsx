@@ -29,7 +29,9 @@ use std::{error::Error, fmt, sync::Arc};
 /// aggregate type are like two processes, which meet only in the store's optimistic check. Holding the lock
 /// the command runs through an attempt with bounded conflict retry: every attempt reloads the aggregate,
 /// repeats clones of the command and of its metadata and plans its tasks again from its own decision
-/// ([`with_task_planner`](Self::with_task_planner)). A commit with events wakes the aggregate type's projection
+/// ([`with_task_planner`](Self::with_task_planner)). Every attempt looks the command's id up in the aggregate's journal
+/// after the load: a found id ends the command as [`CommandError::Duplicate`], with nothing decided, planned or
+/// written, nobody woken and no retry. A commit with events wakes the aggregate type's projection
 /// processors ([`with_commit_wakeup`](Self::with_commit_wakeup)), which read the journal themselves; then the
 /// command releases the lock, tells the executor's observer what became of it
 /// ([`with_observer`](Self::with_observer)) and answers with what it committed.
@@ -315,7 +317,9 @@ where
     /// conflict retry. The id's text (its `Display`) is formatted once, for the lock's key, and every attempt loads
     /// and plans with that text. Each attempt receives a clone of the application's metadata, so a retried command
     /// commits the command id, the chain and the metadata of its first attempt (the time is its own), and plans its
-    /// tasks from its own decision. Once the lock is released the observer, if any, hears the
+    /// tasks from its own decision. Every attempt looks the command id up in the aggregate's journal after the load; an
+    /// id found there ends the command as [`CommandError::Duplicate`]: nothing is decided, planned or written, nobody
+    /// is woken and the attempt is not retried. Once the lock is released the observer, if any, hears the
     /// command and its outcome; then the caller gets the answer.
     ///
     /// ```
@@ -478,14 +482,15 @@ fn lock_refused<D>(aggregate_type: &'static str) -> impl FnOnce(LockRefused) -> 
     }
 }
 
-/// Logs the technical failures of a load, a plan or a commit; domain rejections and conflicts are outcomes.
+/// Logs the technical failures of a load, a lookup, a plan or a commit; domain rejections, conflicts and duplicates are
+/// outcomes.
 fn log_aggregate_error<D: Error>(aggregate_type: &str, error: &AttemptError<D>) {
     let (category, source): (&'static str, &(dyn Error + 'static)) = match error {
         AttemptError::Connection(source) => ("connection", source.as_ref()),
         AttemptError::Deserialization(source) => ("deserialization", source.as_ref()),
         AttemptError::Unexpected(source) => ("unexpected", source.as_ref()),
         AttemptError::TaskPlan(source) => ("task_plan", source),
-        AttemptError::Rejected(_) | AttemptError::Conflict => return,
+        AttemptError::Rejected(_) | AttemptError::Conflict | AttemptError::Duplicate { .. } => return,
     };
     crate::diagnostics::log_command_failure(aggregate_type, category, source);
 }
@@ -513,6 +518,7 @@ pub(super) fn map_aggregate_error<D: Error>(error: AttemptError<D>) -> CommandEr
     match error {
         AttemptError::Rejected(error) => CommandError::Rejected(error),
         AttemptError::Conflict => CommandError::Conflict,
+        AttemptError::Duplicate { sequence } => CommandError::Duplicate { sequence },
         AttemptError::Connection(_)
         | AttemptError::Deserialization(_)
         | AttemptError::Unexpected(_)
@@ -523,7 +529,7 @@ pub(super) fn map_aggregate_error<D: Error>(error: AttemptError<D>) -> CommandEr
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::HashMap,
+        collections::{HashMap, VecDeque},
         io,
         sync::{
             Arc, Mutex,
@@ -610,10 +616,22 @@ mod tests {
         }
     }
 
-    /// Conflicts on its first `conflicts` commits and records the tasks every commit carried.
+    /// What a lookup of a command id answers.
+    #[derive(Clone, Copy)]
+    enum Lookup {
+        Absent,
+        Found(usize),
+        Fail(fn() -> PersistenceError),
+    }
+
+    /// Conflicts on its first `conflicts` commits and records the tasks every commit carried; counts its loads and
+    /// lookups, and answers the lookups of command ids from `lookup_script` in order, then `Absent`.
     #[derive(Clone)]
     struct DummyStore {
         commits: Arc<AtomicUsize>,
+        loads: Arc<AtomicUsize>,
+        lookups: Arc<AtomicUsize>,
+        lookup_script: Arc<Mutex<VecDeque<Lookup>>>,
         conflicts: usize,
         load_error: Option<fn() -> PersistenceError>,
         tasks: Arc<Mutex<Vec<Vec<NewTask>>>>,
@@ -623,9 +641,20 @@ mod tests {
         fn new(conflicts: usize) -> Self {
             Self {
                 commits: Arc::default(),
+                loads: Arc::default(),
+                lookups: Arc::default(),
+                lookup_script: Arc::default(),
                 conflicts,
                 load_error: None,
                 tasks: Arc::default(),
+            }
+        }
+
+        /// A store whose lookups of command ids answer `script` in order.
+        fn looking_up(conflicts: usize, script: impl IntoIterator<Item = Lookup>) -> Self {
+            Self {
+                lookup_script: Arc::new(Mutex::new(script.into_iter().collect())),
+                ..Self::new(conflicts)
             }
         }
 
@@ -645,6 +674,7 @@ mod tests {
         }
 
         async fn load_aggregate(&self, _: &str) -> Result<Self::Context, PersistenceError> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
             if let Some(error) = self.load_error {
                 return Err(error());
             }
@@ -652,7 +682,13 @@ mod tests {
         }
 
         async fn sequence_of_command(&self, _: &str, _: CommandId) -> Result<Option<usize>, PersistenceError> {
-            Ok(None)
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            let answer = self.lookup_script.lock().unwrap().pop_front().unwrap_or(Lookup::Absent);
+            match answer {
+                Lookup::Absent => Ok(None),
+                Lookup::Found(sequence) => Ok(Some(sequence)),
+                Lookup::Fail(error) => Err(error()),
+            }
         }
 
         async fn commit(
@@ -1077,6 +1113,18 @@ mod tests {
         );
         assert_eq!(store.commits.load(Ordering::SeqCst), 3);
 
+        let duplicate_executor = dummy_executor(DummyStore::looking_up(0, [Lookup::Found(5)]), 3);
+        assert_eq!(
+            CommandExecutor::execute(
+                &duplicate_executor,
+                &"aggregate".into(),
+                CommandId::generate(),
+                DummyCommand::Record("value".to_owned())
+            )
+            .await,
+            Err(CommandError::Duplicate { sequence: 5 })
+        );
+
         for error in [
             || PersistenceError::Connection(Box::new(io::Error::other("connection"))),
             || PersistenceError::Deserialization(Box::new(io::Error::other("json"))),
@@ -1199,6 +1247,17 @@ mod tests {
                 Err(CommandError::Conflict)
             );
             assert_eq!(store.commits.load(Ordering::SeqCst), 3);
+            let duplicating = dummy_executor(DummyStore::looking_up(0, [Lookup::Found(2)]), 3);
+            assert_eq!(
+                duplicating
+                    .execute(
+                        &"private_id".into(),
+                        CommandId::generate(),
+                        DummyCommand::Record("private_command".into())
+                    )
+                    .await,
+                Err(CommandError::Duplicate { sequence: 2 })
+            );
         })
         .await;
         assert_eq!(log.matches("command execution failed").count(), 3);
@@ -1207,6 +1266,130 @@ mod tests {
             assert!(log.contains(category));
         }
         assert!(!log.contains("private_"));
+    }
+
+    /// The state a duplicate leaves: the store was loaded once and asked once, however many attempts were allowed, and
+    /// nothing was decided, planned or committed.
+    #[tokio::test]
+    async fn a_duplicate_from_the_first_attempt_spends_no_retry_and_decides_plans_commits_and_wakes_nothing() {
+        use std::{future::Future, pin::pin, task::Context, task::Waker};
+        let (_, log) = crate::diagnostics::test_support::capture(async {
+            let store = DummyStore::looking_up(0, [Lookup::Found(7)]);
+            let planner = ValuePlanner::default();
+            let wakeup = CommitWakeup::new();
+            let observer = Arc::new(Heard::default());
+            let rules = Arc::<Mutex<Vec<DummyCommand>>>::default();
+            let executor = StoreCommandExecutor::new(store.clone(), rules.clone(), no_delay_policy(3), LockLimits::default())
+                .with_task_planner(planner.clone())
+                .with_commit_wakeup(wakeup.clone())
+                .with_observer(observer.clone());
+            let mut woken = pin!(wakeup.wait());
+            let command_id = CommandId::generate();
+            assert_eq!(
+                executor.execute(&"private_id".into(), command_id, record("value")).await,
+                Err(CommandError::Duplicate { sequence: 7 })
+            );
+            assert_eq!(
+                (store.loads.load(Ordering::SeqCst), store.lookups.load(Ordering::SeqCst)),
+                (1, 1)
+            );
+            assert!(rules.lock().unwrap().is_empty(), "nothing was decided");
+            assert_eq!(planner.calls.load(Ordering::SeqCst), 0, "nothing was planned");
+            assert_eq!(store.commits.load(Ordering::SeqCst), 0, "nothing was committed");
+            assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            assert_eq!(
+                observer.taken(),
+                [heard("private_id", command_id, record("value"), None, "duplicate 7")]
+            );
+        })
+        .await;
+        assert!(log.is_empty(), "a duplicate is not a failure: {log}");
+    }
+
+    /// The model of scenario B4: the first attempt loses the race, and the winner was this very command id.
+    #[tokio::test]
+    async fn a_conflict_followed_by_a_duplicate_ends_as_the_duplicate_after_one_decision() {
+        use std::{future::Future, pin::pin, task::Context, task::Waker};
+        let store = DummyStore::looking_up(1, [Lookup::Absent, Lookup::Found(3)]);
+        let wakeup = CommitWakeup::new();
+        let observer = Arc::new(Heard::default());
+        let rules = Arc::<Mutex<Vec<DummyCommand>>>::default();
+        let executor = StoreCommandExecutor::new(store.clone(), rules.clone(), no_delay_policy(3), LockLimits::default())
+            .with_commit_wakeup(wakeup.clone())
+            .with_observer(observer.clone());
+        let mut woken = pin!(wakeup.wait());
+        let command_id = CommandId::generate();
+        assert_eq!(
+            executor.execute(&"a-1".into(), command_id, record("value")).await,
+            Err(CommandError::Duplicate { sequence: 3 })
+        );
+        assert_eq!(store.loads.load(Ordering::SeqCst), 2);
+        assert_eq!(rules.lock().unwrap().len(), 1, "only the first attempt decided");
+        assert_eq!(
+            store.commits.load(Ordering::SeqCst),
+            1,
+            "only the first attempt committed, and lost"
+        );
+        assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+        assert_eq!(
+            observer.taken(),
+            [heard("a-1", command_id, record("value"), None, "duplicate 3")],
+            "one report"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_unavailable_decides_and_commits_nothing_and_is_logged_once() {
+        let (_, log) = crate::diagnostics::test_support::capture(async {
+            let store = DummyStore::looking_up(
+                0,
+                [Lookup::Fail(|| {
+                    PersistenceError::Connection(Box::new(io::Error::other("private_lookup")))
+                })],
+            );
+            let rules = Arc::<Mutex<Vec<DummyCommand>>>::default();
+            let executor = StoreCommandExecutor::new(store.clone(), rules.clone(), no_delay_policy(3), LockLimits::default());
+            assert_eq!(
+                executor
+                    .execute(&"private_id".into(), CommandId::generate(), record("value"))
+                    .await,
+                Err(CommandError::Unavailable)
+            );
+            assert!(rules.lock().unwrap().is_empty(), "nothing was decided");
+            assert_eq!(store.commits.load(Ordering::SeqCst), 0);
+            assert_eq!(store.lookups.load(Ordering::SeqCst), 1, "a technical failure is not retried");
+        })
+        .await;
+        assert_eq!(log.matches("command execution failed").count(), 1, "{log}");
+        assert!(log.contains("category=\"connection\""), "{log}");
+        assert!(!log.contains("private_"), "{log}");
+    }
+
+    /// Scenario A12: the id decides, whichever door the command came through.
+    #[tokio::test]
+    async fn a_command_id_is_a_duplicate_whether_the_first_run_came_from_a_caller_or_from_a_task() {
+        let store = EventSourcedStore::<_, DummyAggregate>::new(MemoryEventRepository::default());
+        let executor = StoreCommandExecutor::new(store.clone(), Arc::default(), no_delay_policy(3), LockLimits::default());
+        let from_task = || CommandMetadata::from_task(&task_attempt(CommandId::generate()));
+
+        let (caller, task) = (CommandId::generate(), CommandId::generate());
+        executor.execute(&"a-1".into(), caller, record("x")).await.unwrap();
+        assert_eq!(
+            executor
+                .execute_with_metadata(&"a-1".into(), caller, record("x"), from_task())
+                .await,
+            Err(CommandError::Duplicate { sequence: 1 })
+        );
+        executor
+            .execute_with_metadata(&"a-2".into(), task, record("x"), from_task())
+            .await
+            .unwrap();
+        assert_eq!(
+            executor.execute(&"a-2".into(), task, record("x")).await,
+            Err(CommandError::Duplicate { sequence: 1 })
+        );
+        assert_eq!(store.load_events("a-1").await.unwrap().len(), 1);
+        assert_eq!(store.load_events("a-2").await.unwrap().len(), 1);
     }
 
     /// A journal with an optimistic check that yields between load and commit, so concurrent commands
@@ -1623,6 +1806,10 @@ mod tests {
             map_aggregate_error::<DummyError>(AttemptError::Conflict),
             CommandError::Conflict
         );
+        assert_eq!(
+            map_aggregate_error::<DummyError>(AttemptError::Duplicate { sequence: 4 }),
+            CommandError::Duplicate { sequence: 4 }
+        );
         for error in [
             AttemptError::Connection(Box::new(io::Error::other("db"))),
             AttemptError::Deserialization(Box::new(io::Error::other("json"))),
@@ -2023,6 +2210,7 @@ mod tests {
                 ),
                 Outcome::Rejected(error) => format!("rejected: {error}"),
                 Outcome::Conflict => "conflict".to_owned(),
+                Outcome::Duplicate { sequence } => format!("duplicate {sequence}"),
                 Outcome::Unavailable => "unavailable".to_owned(),
             };
             self.0.lock().unwrap().push((
@@ -2052,7 +2240,7 @@ mod tests {
             .with_task_planner(ValuePlanner::default())
             .with_observer(observer.clone());
         let metadata = || CommandMetadata::default().with_entries([("channel", "test")]);
-        let ids: Vec<CommandId> = (0..4).map(|_| CommandId::generate()).collect();
+        let ids: Vec<CommandId> = (0..5).map(|_| CommandId::generate()).collect();
         let report = accepting
             .execute_with_metadata(&"a-1".into(), ids[0], record("x"), metadata())
             .await
@@ -2078,6 +2266,11 @@ mod tests {
                 .await,
             Err(CommandError::Unavailable)
         );
+        let duplicating = dummy_executor(DummyStore::looking_up(0, [Lookup::Found(6)]), 1).with_observer(observer.clone());
+        assert_eq!(
+            duplicating.execute(&"a-5".into(), ids[4], record("w")).await,
+            Err(CommandError::Duplicate { sequence: 6 })
+        );
         assert_eq!(
             observer.taken(),
             [
@@ -2085,6 +2278,7 @@ mod tests {
                 heard("a-2", ids[1], DummyCommand::Reject, None, "rejected: rejected"),
                 heard("a-3", ids[2], record("y"), None, "conflict"),
                 heard("a-4", ids[3], record("z"), Some("test"), "unavailable"),
+                heard("a-5", ids[4], record("w"), None, "duplicate 6"),
             ],
             "one report per command, after its last attempt"
         );

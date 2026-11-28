@@ -11,8 +11,8 @@ pub use cancel_booking::CancelBooking;
 
 use cqrsx::domain::command::{Command, Decide};
 
-/// Internal command shape; the HTTP DTO is a separate type that fills the generated identifiers
-/// (`booking_id` / `cancellation_id` = `command_id`).
+/// Internal command shape; the HTTP DTO is a separate type that fills the generated identifiers of the facts
+/// (`booking_id` / `cancellation_id`: data of the command, not its id).
 #[derive(Debug, Clone, PartialEq, Eq, Command, Decide)]
 pub enum ConcertCommand {
     AnnounceConcert(AnnounceConcert),
