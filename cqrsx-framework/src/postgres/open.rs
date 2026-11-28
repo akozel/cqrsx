@@ -3,7 +3,7 @@
 
 use super::{HISTORY_POOL, MAIN_POOL, PROJECTION_POOL, PostgresPools, settings::DATABASE_URL};
 use crate::{process::FailureCause, settings::Settings, stores::ProjectionStoreKind};
-use sqlx::{PgPool, postgres::PgConnectOptions};
+use sqlx::{PgConnection, PgPool, postgres::PgConnectOptions};
 use thiserror::Error;
 
 /// The tables a framework over PostgreSQL asks for at start, with their columns: those of the journal and the outbox,
@@ -132,7 +132,8 @@ pub(super) async fn open_pools(settings: &Settings) -> Result<PostgresPools, Pos
 pub(crate) const JOURNAL_TABLES: [(&str, &str); 3] = [
     (
         "events",
-        "aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata, tx",
+        "aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, \
+         metadata, tx",
     ),
     ("snapshots", "aggregate_type, aggregate_id, last_sequence, revision, payload"),
     (
@@ -160,9 +161,43 @@ pub(crate) const CHECKPOINT_TABLES: [(&str, &str); 2] = [
 #[cfg(feature = "projections-postgres")]
 pub(crate) const VIEW_COLUMNS: &str = "view_id, revision, last_sequence, payload";
 
+/// The unique key of the journal `events` must hold: one event of an aggregate per command.
+const COMMAND_KEY_COLUMNS: &str = "aggregate_type, aggregate_id, command_id";
+
+/// Whether `events` has a valid unique index over exactly the columns `aggregate_type`, `aggregate_id` and
+/// `command_id` (in any order, no more, no predicate, no expression), found by its columns and not by its name.
+const COMMAND_KEY_QUERY: &str = "SELECT EXISTS (
+  SELECT 1
+    FROM pg_index AS i
+    WHERE i.indrelid = 'events'::regclass
+      AND i.indisunique AND i.indisvalid
+      AND i.indpred IS NULL AND i.indexprs IS NULL
+      AND i.indnatts = 3 AND i.indnkeyatts = 3
+      AND (SELECT array_agg(a.attname::text ORDER BY a.attname)
+             FROM pg_attribute AS a
+             WHERE a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey::int2[]))
+          = ARRAY['aggregate_id', 'aggregate_type', 'command_id']::text[]
+)";
+
+/// Asks for the unique index over the columns of [`COMMAND_KEY_COLUMNS`] on `events`, which the journal's guarantee of one
+/// event of an aggregate per command stands on.
+async fn probe_command_key(connection: &mut PgConnection) -> Result<(), PostgresOpenError> {
+    let schema = |source| PostgresOpenError::Schema { table: "events", source };
+    let found: bool = sqlx::query_scalar(COMMAND_KEY_QUERY)
+        .fetch_one(connection)
+        .await
+        .map_err(schema)?;
+    if found {
+        return Ok(());
+    }
+    Err(schema(sqlx::Error::Configuration(
+        format!("no unique index on ({COMMAND_KEY_COLUMNS})").into(),
+    )))
+}
+
 /// Asks the database at start for every table of `tables` with its columns, reading no row: a schema not applied, a
 /// table of a view not created or a column missing fails the build ([`PostgresOpenError::Schema`]) instead of every command,
-/// task and processor after the start.
+/// task and processor after the start. Of `events` it asks also for the unique index over a command of an aggregate.
 pub(super) async fn probe(pool: &PgPool, tables: &[(&'static str, &'static str)]) -> Result<(), PostgresOpenError> {
     // One connection for every table: a pool gives a connection back in the background, so a query per acquire could
     // open more connections than the plan's one.
@@ -175,6 +210,9 @@ pub(super) async fn probe(pool: &PgPool, tables: &[(&'static str, &'static str)]
             .execute(&mut *connection)
             .await
             .map_err(|source| PostgresOpenError::Schema { table, source })?;
+        if table == "events" {
+            probe_command_key(&mut connection).await?;
+        }
     }
     Ok(())
 }
@@ -267,6 +305,178 @@ mod tests {
             "{missing}"
         );
         assert_eq!(missing.cause(), FailureCause::Configuration);
+        database.close().await;
+    }
+
+    /// A journal whose `events` table lacks the command id, the correlation id or the time of the write is refused,
+    /// naming the column, as the configuration.
+    #[tokio::test]
+    async fn an_events_table_without_a_column_of_the_command_is_refused_naming_it() {
+        use crate::process::FailureCause;
+        let database = journal_database().await;
+        for column in ["command_id", "correlation_id", "recorded_at"] {
+            sqlx::raw_sql(&format!("ALTER TABLE events DROP COLUMN {column}"))
+                .execute(&database.pool)
+                .await
+                .unwrap();
+            let lacking = probe(&database.pool, &JOURNAL_TABLES).await.unwrap_err();
+            assert!(
+                matches!(lacking, PostgresOpenError::Schema { table: "events", .. }),
+                "{lacking:?}"
+            );
+            assert!(lacking.to_string().contains(column), "{lacking}");
+            assert_eq!(lacking.cause(), FailureCause::Configuration);
+            let restored = match column {
+                "recorded_at" => "timestamptz",
+                _ => "uuid",
+            };
+            sqlx::raw_sql(&format!("ALTER TABLE events ADD COLUMN {column} {restored}"))
+                .execute(&database.pool)
+                .await
+                .unwrap();
+            if column == "command_id" {
+                // Dropping the column dropped the unique index over it.
+                sqlx::raw_sql(COMMAND_INDEX).execute(&database.pool).await.unwrap();
+            }
+            probe(&database.pool, &JOURNAL_TABLES).await.unwrap();
+        }
+        database.close().await;
+    }
+
+    /// The canonical unique index of the commands of an aggregate, as `sql/001` creates it.
+    const COMMAND_INDEX: &str = "CREATE UNIQUE INDEX events_command_idx ON events (aggregate_type, aggregate_id, command_id)";
+
+    /// The check of the unique index of the commands, over a connection of `pool`.
+    async fn command_key(pool: &PgPool) -> Result<(), PostgresOpenError> {
+        let mut connection = pool.acquire().await.unwrap();
+        probe_command_key(&mut connection).await
+    }
+
+    /// The canonical schema creates the unique index of the commands, and the probe finds it.
+    #[tokio::test]
+    async fn the_canonical_schema_has_the_unique_index_of_the_commands_and_the_probe_finds_it() {
+        let database = journal_database().await;
+        let (unique, columns): (bool, Vec<String>) = sqlx::query_as(
+            "SELECT i.indisunique, array_agg(a.attname::text ORDER BY a.attnum)
+               FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey::int2[])
+               WHERE i.indexrelid = 'events_command_idx'::regclass
+               GROUP BY i.indisunique",
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert!(unique);
+        assert_eq!(columns, ["aggregate_type", "aggregate_id", "command_id"]);
+        command_key(&database.pool).await.unwrap();
+        database.close().await;
+    }
+
+    /// A database without the index is refused naming the three columns, as the configuration; the index is found by its
+    /// columns, so any name and any order of them is accepted, and nothing that only looks like it is.
+    #[tokio::test]
+    async fn the_unique_index_of_the_commands_is_found_by_its_columns_and_nothing_else_stands_in_for_it() {
+        use crate::process::FailureCause;
+        let database = journal_database().await;
+        let pool = &database.pool;
+        let drop_all = || async {
+            sqlx::raw_sql("DROP INDEX IF EXISTS events_command_idx; DROP INDEX IF EXISTS other_idx")
+                .execute(pool)
+                .await
+                .unwrap();
+        };
+        let refused = |result: Result<(), PostgresOpenError>, why: &str| {
+            let error = result.expect_err(why);
+            assert!(
+                matches!(error, PostgresOpenError::Schema { table: "events", .. }),
+                "{why}: {error:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("no unique index on (aggregate_type, aggregate_id, command_id)"),
+                "{why}: {error}"
+            );
+            assert_eq!(error.cause(), FailureCause::Configuration, "{why}");
+        };
+
+        drop_all().await;
+        refused(command_key(pool).await, "no index");
+        for (why, index) in [
+            (
+                "not unique",
+                "CREATE INDEX other_idx ON events (aggregate_type, aggregate_id, command_id)",
+            ),
+            (
+                "another set of columns",
+                "CREATE UNIQUE INDEX other_idx ON events (aggregate_type, aggregate_id, event_type)",
+            ),
+            (
+                "more columns",
+                "CREATE UNIQUE INDEX other_idx ON events (aggregate_type, aggregate_id, command_id, sequence)",
+            ),
+            (
+                "fewer columns",
+                "CREATE UNIQUE INDEX other_idx ON events (aggregate_id, command_id)",
+            ),
+            (
+                "partial",
+                "CREATE UNIQUE INDEX other_idx ON events (aggregate_type, aggregate_id, command_id) WHERE sequence > 0",
+            ),
+            (
+                "an expression",
+                "CREATE UNIQUE INDEX other_idx ON events (aggregate_type, aggregate_id, (command_id::text))",
+            ),
+            (
+                "an included column",
+                "CREATE UNIQUE INDEX other_idx ON events (aggregate_type, aggregate_id, command_id) INCLUDE (sequence)",
+            ),
+        ] {
+            sqlx::raw_sql(index).execute(pool).await.unwrap();
+            refused(command_key(pool).await, why);
+            drop_all().await;
+        }
+
+        sqlx::raw_sql(COMMAND_INDEX).execute(pool).await.unwrap();
+        command_key(pool).await.unwrap();
+        sqlx::raw_sql("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'events_command_idx'::regclass")
+            .execute(pool)
+            .await
+            .unwrap();
+        refused(command_key(pool).await, "an index that is not valid");
+        drop_all().await;
+
+        sqlx::raw_sql("CREATE UNIQUE INDEX other_idx ON events (command_id, aggregate_id, aggregate_type)")
+            .execute(pool)
+            .await
+            .unwrap();
+        command_key(pool).await.unwrap();
+        database.close().await;
+    }
+
+    /// A probe that asks for `events` asks for its unique index too; the check of the index on a database without `events`
+    /// fails with the driver's error.
+    #[tokio::test]
+    async fn the_probe_of_the_journal_fails_without_the_unique_index_and_a_missing_events_table_is_a_schema_error() {
+        use crate::process::FailureCause;
+        let database = journal_database().await;
+        sqlx::raw_sql("DROP INDEX events_command_idx")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let missing = probe(&database.pool, &JOURNAL_TABLES).await.unwrap_err();
+        assert!(
+            matches!(missing, PostgresOpenError::Schema { table: "events", .. }),
+            "{missing:?}"
+        );
+        // Without `events` the question of the index is the driver's error, still the configuration.
+        sqlx::raw_sql("DROP TABLE events").execute(&database.pool).await.unwrap();
+        let no_table = command_key(&database.pool).await.unwrap_err();
+        assert!(
+            matches!(no_table, PostgresOpenError::Schema { table: "events", .. }),
+            "{no_table:?}"
+        );
+        assert!(!no_table.to_string().contains("no unique index"), "{no_table}");
+        assert_eq!(no_table.cause(), FailureCause::Configuration);
         database.close().await;
     }
 

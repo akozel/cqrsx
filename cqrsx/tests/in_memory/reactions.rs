@@ -3,10 +3,14 @@
 //! metadata, and a redelivered step that publishes nothing twice.
 use cqrsx::{
     command::{
-        CommandError, causation::Causation, executor::StoreCommandExecutor, locks::LockLimits,
+        CommandError, causation::Causation, executor::StoreCommandExecutor, locks::LockLimits, metadata::CommandMetadata,
         retry::AggregateConflictRetryPolicy,
     },
-    domain::{aggregate::Aggregate, command::Decide, event::Events},
+    domain::{
+        aggregate::Aggregate,
+        command::{CommandId, Decide},
+        event::Events,
+    },
     journal::store::EventSourcedStore,
     memory::event_repository::MemoryEventRepository,
     reactions::{Decided, Reactions, ReactionsPlanner, Then},
@@ -209,9 +213,14 @@ async fn record_in_wallet(
     attempt: &TaskAttempt,
 ) -> Result<(Causation, Vec<NewTask>), CommandError<AlreadyRecorded>> {
     let step: RecordInWallet = serde_json::from_value(attempt.payload().clone()).unwrap();
-    let causation = Causation::from_task(attempt);
+    let (command_id, metadata) = (CommandId::generate(), CommandMetadata::from_task(attempt));
+    let causation = Causation {
+        command_id,
+        correlation_id: metadata.correlation_id().unwrap(),
+        causation_id: attempt.task_id(),
+    };
     let report = wallets
-        .execute_with_metadata(&step.fan, step.ticket, causation.event_metadata())
+        .execute_with_metadata(&step.fan, command_id, step.ticket, metadata)
         .await?;
     Ok((causation, report.tasks))
 }
@@ -234,15 +243,17 @@ async fn reactions_plan_across_two_aggregates_with_the_policy_of_each_task_type(
     )
     .with_task_planner(ReactionsPlanner::<Wallet>::new(policies()));
 
-    let root = Causation::root("ui");
+    let command_id = CommandId::generate();
+    let root = Causation {
+        command_id,
+        correlation_id: command_id,
+        causation_id: command_id.into(),
+    };
     let book = Book {
         seat: "A1".into(),
         fan: "fox".into(),
     };
-    let booking = shows
-        .execute_with_metadata(&"gig-1".into(), book, root.event_metadata())
-        .await
-        .unwrap();
+    let booking = shows.execute(&"gig-1".into(), command_id, book).await.unwrap();
     let [step] = &booking.tasks[..] else {
         panic!("one step per booking: {:?}", booking.tasks);
     };

@@ -6,11 +6,16 @@ use super::{
     retry::retry_on_aggregate_conflict,
 };
 use crate::{
-    command::{AttemptError, CommitReport, attempt::CommandAttempt, retry::AggregateConflictRetryPolicy},
-    domain::aggregate::{Aggregate, AggregateKey},
+    command::{
+        AttemptError, CommitReport, attempt::CommandAttempt, metadata::CommandMetadata, retry::AggregateConflictRetryPolicy,
+    },
+    domain::{
+        aggregate::{Aggregate, AggregateKey},
+        command::CommandId,
+    },
     journal::{AggregateStore, wakeup::CommitWakeup},
 };
-use std::{collections::HashMap, error::Error, fmt, sync::Arc};
+use std::{error::Error, fmt, sync::Arc};
 
 /// The executor of the commands of one aggregate type over an [`AggregateStore`]: the attempt it owns
 /// for its life holds the store, the rules and the task planner. The framework, the tests and the test executor
@@ -198,7 +203,8 @@ where
     S: AggregateStore<A> + 'static,
     S::Context: Send,
 {
-    /// Executes without event metadata; see [`execute_with_metadata`](Self::execute_with_metadata).
+    /// Executes the command `command_id`, which the caller gives, without metadata of the application, as a command
+    /// that starts a chain; see [`execute_with_metadata`](Self::execute_with_metadata).
     ///
     /// ```
     /// # mod example {
@@ -283,23 +289,33 @@ where
     /// # use example::MyCommands;
     /// # use example::MyUserError;
     /// # use cqrsx::command::{CommandError, executor::StoreCommandExecutor};
+    /// # use cqrsx::domain::command::CommandId;
     /// # use cqrsx::{journal::store::EventSourcedStore, memory::event_repository::MemoryEventRepository};
     /// type MyExecutor = StoreCommandExecutor<MyAggregate, EventSourcedStore<MemoryEventRepository, MyAggregate>>;
     ///
     /// async fn do_something(executor: MyExecutor) -> Result<(), CommandError<MyUserError>> {
-    ///     let committed = executor.execute(&"agg-id-F39A0C".into(), MyCommands::DoSomething).await?;
+    ///     let committed = executor
+    ///         .execute(&"agg-id-F39A0C".into(), CommandId::generate(), MyCommands::DoSomething)
+    ///         .await?;
     ///     assert_eq!(committed.events.len(), 1);
     ///     Ok(())
     /// }
     /// ```
-    pub async fn execute(&self, id: &A::Id, command: A::Command) -> Result<CommitReport<A>, CommandError<A::Rejection>> {
-        self.execute_with_metadata(id, command, HashMap::new()).await
+    pub async fn execute(
+        &self,
+        id: &A::Id,
+        command_id: CommandId,
+        command: A::Command,
+    ) -> Result<CommitReport<A>, CommandError<A::Rejection>> {
+        self.execute_with_metadata(id, command_id, command, CommandMetadata::default())
+            .await
     }
 
-    /// Waits for the aggregate's lock, then runs the command with bounded conflict retry. The id's text (its
-    /// `Display`) is formatted once, for the lock's key, and every attempt loads and plans with that text. Each
-    /// attempt receives a clone of `metadata`, so a retried command commits exactly the metadata of its first
-    /// attempt, and plans its tasks from its own decision. Once the lock is released the observer, if any, hears the
+    /// Waits for the aggregate's lock, then runs the command `command_id`, which the caller gives, with bounded
+    /// conflict retry. The id's text (its `Display`) is formatted once, for the lock's key, and every attempt loads
+    /// and plans with that text. Each attempt receives a clone of the application's metadata, so a retried command
+    /// commits the command id, the chain and the metadata of its first attempt (the time is its own), and plans its
+    /// tasks from its own decision. Once the lock is released the observer, if any, hears the
     /// command and its outcome; then the caller gets the answer.
     ///
     /// ```
@@ -386,14 +402,15 @@ where
     /// # use example::MyUserError;
     /// # use cqrsx::command::{CommandError, executor::StoreCommandExecutor};
     /// # use cqrsx::{journal::store::EventSourcedStore, memory::event_repository::MemoryEventRepository};
-    /// # use std::collections::HashMap;
+    /// # use cqrsx::command::metadata::CommandMetadata;
+    /// # use cqrsx::domain::command::CommandId;
     /// # use chrono;
     /// type MyExecutor = StoreCommandExecutor<MyAggregate, EventSourcedStore<MemoryEventRepository, MyAggregate>>;
     ///
     /// async fn do_something(executor: MyExecutor) -> Result<(), CommandError<MyUserError>> {
-    ///     let metadata = HashMap::from([("time".to_string(), chrono::Utc::now().to_rfc3339())]);
+    ///     let metadata = CommandMetadata::default().with_entries([("time", chrono::Utc::now().to_rfc3339())]);
     ///     let committed = executor
-    ///         .execute_with_metadata(&"agg-id-F39A0C".into(), MyCommands::DoSomething, metadata)
+    ///         .execute_with_metadata(&"agg-id-F39A0C".into(), CommandId::generate(), MyCommands::DoSomething, metadata)
     ///         .await?;
     ///     assert_eq!(committed.events.len(), 1);
     ///     Ok(())
@@ -402,13 +419,15 @@ where
     pub async fn execute_with_metadata(
         &self,
         id: &A::Id,
+        command_id: CommandId,
         mut command: A::Command,
-        metadata: HashMap<String, String>,
+        metadata: CommandMetadata,
     ) -> Result<CommitReport<A>, CommandError<A::Rejection>> {
-        let answer = self.run(id, &mut command, &metadata).await;
+        let answer = self.run(id, command_id, &mut command, &metadata).await;
         if let Some(observer) = &self.observer {
             observer.observe(&CommandReport {
                 aggregate_id: id,
+                command_id,
                 command: &command,
                 metadata: &metadata,
                 outcome: Outcome::of(&answer),
@@ -423,8 +442,9 @@ where
     async fn run(
         &self,
         id: &A::Id,
+        command_id: CommandId,
         command: &mut A::Command,
-        metadata: &HashMap<String, String>,
+        metadata: &CommandMetadata,
     ) -> Result<CommitReport<A>, CommandError<A::Rejection>> {
         // Held through every attempt and the wake-up.
         let lock = self
@@ -433,9 +453,11 @@ where
             .await
             .map_err(lock_refused::<A::Rejection>(A::TYPE))?;
         let key = lock.key().aggregate_id(); // the id's text, formatted once: every attempt borrows it
+        let causation = metadata.causation(command_id);
+        let causation = &causation;
         let attempt = &self.attempt;
         let report = retry_on_aggregate_conflict(self.retry_policy, move || {
-            attempt.run(id, key, command.clone(), metadata.clone())
+            attempt.run(id, key, command.clone(), causation, metadata.entries().clone())
         })
         .await
         .inspect_err(|error| log_aggregate_error(A::TYPE, error))
@@ -479,10 +501,11 @@ where
     async fn execute_with_metadata(
         &self,
         id: &A::Id,
+        command_id: CommandId,
         command: A::Command,
-        metadata: HashMap<String, String>,
+        metadata: CommandMetadata,
     ) -> Result<CommitReport<A>, CommandError<A::Rejection>> {
-        StoreCommandExecutor::execute_with_metadata(self, id, command, metadata).await
+        StoreCommandExecutor::execute_with_metadata(self, id, command_id, command, metadata).await
     }
 }
 
@@ -519,14 +542,16 @@ mod tests {
     use crate::command::{
         causation::Causation,
         locks::LockLimits,
+        metadata::CommandMetadata,
         planner::{Decision, TaskPlanError},
     };
     use crate::domain::aggregate::Aggregate;
-    use crate::journal::{AggregateStore, PersistenceError};
-    use crate::task::{NewTask, Task};
+    use crate::journal::{AggregateStore, EventStamp, PersistenceError};
+    use crate::task::{NewTask, Task, attempt::TaskAttempt, format::TaskFormat};
     use crate::{journal::store::EventSourcedStore, memory::event_repository::MemoryEventRepository};
     use std::time::Duration;
     use thiserror::Error;
+    use uuid::Uuid;
 
     #[derive(Clone, Debug, Error, Eq, PartialEq)]
     #[error("rejected")]
@@ -626,11 +651,15 @@ mod tests {
             Ok(DummyContext(DummyAggregate))
         }
 
+        async fn sequence_of_command(&self, _: &str, _: CommandId) -> Result<Option<usize>, PersistenceError> {
+            Ok(None)
+        }
+
         async fn commit(
             &self,
             _: Vec<DummyEvent>,
             _: Self::Context,
-            _: HashMap<String, String>,
+            _: EventStamp,
             tasks: &[NewTask],
         ) -> Result<Vec<EventEnvelope<DummyAggregate>>, PersistenceError> {
             self.tasks.lock().unwrap().push(tasks.to_vec());
@@ -725,7 +754,13 @@ mod tests {
         ));
         let observed = Arc::clone(&executor);
         let report = tokio::spawn(async move {
-            CommandExecutor::execute(executor.as_ref(), &"send-only".into(), std::cell::Cell::new(7)).await
+            CommandExecutor::execute(
+                executor.as_ref(),
+                &"send-only".into(),
+                CommandId::generate(),
+                std::cell::Cell::new(7),
+            )
+            .await
         })
         .await
         .unwrap()
@@ -748,7 +783,13 @@ mod tests {
             .with_task_planner(CommandPlanner),
         );
         let report = tokio::spawn(async move {
-            CommandExecutor::execute(executor.as_ref(), &"send-only".into(), std::cell::Cell::new(7)).await
+            CommandExecutor::execute(
+                executor.as_ref(),
+                &"send-only".into(),
+                CommandId::generate(),
+                std::cell::Cell::new(7),
+            )
+            .await
         })
         .await
         .unwrap()
@@ -763,8 +804,9 @@ mod tests {
         async fn execute_with_metadata(
             &self,
             aggregate_id: &String,
+            _: CommandId,
             command: std::cell::Cell<u32>,
-            metadata: HashMap<String, String>,
+            metadata: CommandMetadata,
         ) -> Result<CommitReport<SendOnlyAggregate>, CommandError<DummyError>> {
             let address = aggregate_id.as_ptr() as usize;
             command.set(command.get() + 1);
@@ -772,7 +814,11 @@ mod tests {
             assert_eq!(aggregate_id, "borrowed-id");
             assert_eq!(aggregate_id.as_ptr() as usize, address);
             assert_eq!(command.get(), 8);
-            assert!(metadata.is_empty(), "the default execute must pass an empty map");
+            assert_eq!(
+                (metadata.correlation_id(), metadata.entries().is_empty()),
+                (None, true),
+                "the default execute passes the default metadata"
+            );
             Ok(CommitReport::default())
         }
     }
@@ -782,17 +828,17 @@ mod tests {
         fn require_send<F: std::future::Future + Send>(_: &F) {}
         let executor = BorrowingExecutor;
         let aggregate_id = String::from("borrowed-id");
-        let future = CommandExecutor::execute(&executor, &aggregate_id, std::cell::Cell::new(7));
+        let future = CommandExecutor::execute(&executor, &aggregate_id, CommandId::generate(), std::cell::Cell::new(7));
         require_send(&future);
         assert_eq!(future.await, Ok(CommitReport::default()));
         assert_eq!(aggregate_id, "borrowed-id");
     }
 
-    /// Records the metadata of every commit and conflicts a configured number of times first.
+    /// Records the stamp of every commit and conflicts a configured number of times first.
     #[derive(Clone)]
     struct MetadataStore {
         conflicts: usize,
-        commits: Arc<Mutex<Vec<HashMap<String, String>>>>,
+        commits: Arc<Mutex<Vec<EventStamp>>>,
     }
 
     impl AggregateStore<DummyAggregate> for MetadataStore {
@@ -806,15 +852,19 @@ mod tests {
             Ok(DummyContext(DummyAggregate))
         }
 
+        async fn sequence_of_command(&self, _: &str, _: CommandId) -> Result<Option<usize>, PersistenceError> {
+            Ok(None)
+        }
+
         async fn commit(
             &self,
             _: Vec<DummyEvent>,
             _: Self::Context,
-            metadata: HashMap<String, String>,
+            stamp: EventStamp,
             _: &[NewTask],
         ) -> Result<Vec<EventEnvelope<DummyAggregate>>, PersistenceError> {
             let mut commits = self.commits.lock().unwrap();
-            commits.push(metadata);
+            commits.push(stamp);
             if commits.len() <= self.conflicts {
                 Err(PersistenceError::Conflict)
             } else {
@@ -823,10 +873,7 @@ mod tests {
         }
     }
 
-    fn metadata_executor(
-        conflicts: usize,
-        commits: &Arc<Mutex<Vec<HashMap<String, String>>>>,
-    ) -> impl CommandExecutor<DummyAggregate> {
+    fn metadata_executor(conflicts: usize, commits: &Arc<Mutex<Vec<EventStamp>>>) -> impl CommandExecutor<DummyAggregate> {
         StoreCommandExecutor::new(
             MetadataStore {
                 conflicts,
@@ -838,32 +885,64 @@ mod tests {
         )
     }
 
+    fn task_attempt(correlation_id: CommandId) -> TaskAttempt {
+        let metadata = serde_json::json!({ "correlation_id": correlation_id.to_string() });
+        TaskAttempt::try_new(
+            Uuid::new_v4(),
+            TaskFormat::of::<DummyTask>(),
+            serde_json::json!({}),
+            metadata,
+            1,
+        )
+        .unwrap()
+    }
+
     #[tokio::test]
-    async fn metadata_reaches_the_commit_and_stays_identical_across_conflict_retries() {
+    async fn the_ids_and_the_metadata_reach_the_commit_and_stay_identical_across_conflict_retries() {
         let commits = Arc::new(Mutex::new(Vec::new()));
         let executor = metadata_executor(2, &commits);
-        let metadata = HashMap::from([
-            ("command_id".to_owned(), "cmd-1".to_owned()),
-            ("source".to_owned(), "ui".to_owned()),
+        let command_id = CommandId::generate();
+        let entries = HashMap::from([
+            ("trace".to_owned(), "t-1".to_owned()),
+            ("channel".to_owned(), "ui".to_owned()),
         ]);
         executor
             .execute_with_metadata(
                 &"aggregate".into(),
+                command_id,
                 DummyCommand::Record("value".to_owned()),
-                metadata.clone(),
+                CommandMetadata::default().with_entries(entries.clone()),
             )
             .await
             .unwrap();
-        assert_eq!(*commits.lock().unwrap(), vec![metadata.clone(), metadata.clone(), metadata]);
+        let commits = commits.lock().unwrap();
+        assert_eq!(commits.len(), 3);
+        for stamp in commits.iter() {
+            assert_eq!(
+                (stamp.command_id, stamp.correlation_id, &stamp.metadata),
+                (command_id, command_id, &entries)
+            );
+            assert_eq!(stamp.recorded_at.timestamp_subsec_nanos() % 1_000, 0, "whole microseconds");
+        }
+        assert!(
+            commits.windows(2).all(|pair| pair[0].recorded_at <= pair[1].recorded_at),
+            "every attempt takes its own time, later than the one before"
+        );
     }
 
     #[tokio::test]
-    async fn execute_without_metadata_commits_an_empty_map_through_both_entry_points() {
+    async fn execute_commits_the_given_command_id_and_no_metadata_through_both_entry_points() {
         let commits = Arc::new(Mutex::new(Vec::new()));
         let executor = metadata_executor(0, &commits);
-        CommandExecutor::execute(&executor, &"aggregate".into(), DummyCommand::Record("trait".to_owned()))
-            .await
-            .unwrap();
+        let (trait_id, inherent_id) = (CommandId::generate(), CommandId::generate());
+        CommandExecutor::execute(
+            &executor,
+            &"aggregate".into(),
+            trait_id,
+            DummyCommand::Record("trait".to_owned()),
+        )
+        .await
+        .unwrap();
         let commits_inherent = Arc::new(Mutex::new(Vec::new()));
         let inherent = StoreCommandExecutor::new(
             MetadataStore {
@@ -875,11 +954,61 @@ mod tests {
             LockLimits::default(),
         );
         inherent
-            .execute(&"aggregate".into(), DummyCommand::Record("inherent".to_owned()))
+            .execute(&"aggregate".into(), inherent_id, DummyCommand::Record("inherent".to_owned()))
             .await
             .unwrap();
-        assert_eq!(*commits.lock().unwrap(), vec![HashMap::new()]);
-        assert_eq!(*commits_inherent.lock().unwrap(), vec![HashMap::new()]);
+        for (commits, id) in [(commits.clone(), trait_id), (commits_inherent, inherent_id)] {
+            let recorded = commits.lock().unwrap();
+            let [stamp] = &recorded[..] else {
+                panic!("one commit: {recorded:?}");
+            };
+            assert_eq!((stamp.command_id, stamp.correlation_id), (id, id));
+            assert!(stamp.metadata.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_from_a_task_commits_the_chain_of_the_task_and_its_tasks_name_the_task_as_their_cause() {
+        let (store, correlation_id) = (DummyStore::new(0), CommandId::generate());
+        let attempt = task_attempt(correlation_id);
+        let executor = dummy_executor(store.clone(), 1).with_task_planner(ValuePlanner::default());
+        let command_id = CommandId::generate();
+        let report = executor
+            .execute_with_metadata(
+                &"aggregate".into(),
+                command_id,
+                DummyCommand::Record("value".to_owned()),
+                CommandMetadata::from_task(&attempt),
+            )
+            .await
+            .unwrap();
+        assert_ne!(command_id, correlation_id);
+        let metadata = report.tasks[0].metadata();
+        assert_eq!(metadata["command_id"], command_id.to_string());
+        assert_eq!(metadata["correlation_id"], correlation_id.to_string());
+        assert_eq!(metadata["causation_id"], attempt.task_id().to_string());
+    }
+
+    #[tokio::test]
+    async fn a_command_from_a_task_stamps_its_event_with_the_chain_of_the_task() {
+        let commits = Arc::new(Mutex::new(Vec::new()));
+        let executor = metadata_executor(0, &commits);
+        let (command_id, correlation_id) = (CommandId::generate(), CommandId::generate());
+        executor
+            .execute_with_metadata(
+                &"aggregate".into(),
+                command_id,
+                DummyCommand::Record("value".to_owned()),
+                CommandMetadata::from_task(&task_attempt(correlation_id)),
+            )
+            .await
+            .unwrap();
+        let commits = commits.lock().unwrap();
+        assert_eq!(
+            (commits[0].command_id, commits[0].correlation_id),
+            (command_id, correlation_id)
+        );
+        assert_ne!(commits[0].command_id, commits[0].correlation_id);
     }
 
     #[tokio::test]
@@ -889,11 +1018,12 @@ mod tests {
         let planner = ValuePlanner::default();
         let executor = StoreCommandExecutor::new(store.clone(), commands.clone(), no_delay_policy(3), LockLimits::default())
             .with_task_planner(planner.clone());
-        let metadata = Causation::root("test").event_metadata();
+        let metadata = CommandMetadata::default().with_entries([("channel", "test")]);
 
         let report = CommandExecutor::execute_with_metadata(
             &executor,
             &"aggregate".into(),
+            CommandId::generate(),
             DummyCommand::Record("same".to_owned()),
             metadata,
         )
@@ -923,7 +1053,13 @@ mod tests {
     async fn executor_maps_domain_conflict_and_technical_errors_without_wrong_retries() {
         let domain_executor = dummy_executor(DummyStore::new(0), 3);
         assert_eq!(
-            CommandExecutor::execute(&domain_executor, &"aggregate".into(), DummyCommand::Reject).await,
+            CommandExecutor::execute(
+                &domain_executor,
+                &"aggregate".into(),
+                CommandId::generate(),
+                DummyCommand::Reject
+            )
+            .await,
             Err(CommandError::Rejected(DummyError))
         );
 
@@ -933,6 +1069,7 @@ mod tests {
             CommandExecutor::execute(
                 &conflict_executor,
                 &"aggregate".into(),
+                CommandId::generate(),
                 DummyCommand::Record("value".to_owned())
             )
             .await,
@@ -947,7 +1084,13 @@ mod tests {
         ] {
             let executor = dummy_executor(DummyStore::failing(error), 3);
             assert_eq!(
-                CommandExecutor::execute(&executor, &"aggregate".into(), DummyCommand::Record("value".to_owned())).await,
+                CommandExecutor::execute(
+                    &executor,
+                    &"aggregate".into(),
+                    CommandId::generate(),
+                    DummyCommand::Record("value".to_owned())
+                )
+                .await,
                 Err(CommandError::Unavailable)
             );
         }
@@ -960,7 +1103,11 @@ mod tests {
         let executor = dummy_executor(store.clone(), 3).with_task_planner(planner.clone());
         assert_eq!(
             executor
-                .execute(&"aggregate".into(), DummyCommand::Record("value".to_owned()))
+                .execute(
+                    &"aggregate".into(),
+                    CommandId::generate(),
+                    DummyCommand::Record("value".to_owned())
+                )
                 .await,
             Err(CommandError::Conflict)
         );
@@ -980,7 +1127,11 @@ mod tests {
             let executor = dummy_executor(store.clone(), 3).with_task_planner(planner.clone());
             assert_eq!(
                 executor
-                    .execute(&"private_id".into(), DummyCommand::Record("refuse".to_owned()))
+                    .execute(
+                        &"private_id".into(),
+                        CommandId::generate(),
+                        DummyCommand::Record("refuse".to_owned())
+                    )
                     .await,
                 Err(CommandError::Unavailable)
             );
@@ -998,7 +1149,10 @@ mod tests {
         let store = TallyStore::new(1);
         let executor = StoreCommandExecutor::new(store.clone(), (), no_delay_policy(3), LockLimits::default())
             .with_task_planner(TallyPlanner { refuse_above: Some(0) });
-        assert_eq!(executor.execute(&"tally".into(), 5).await, Err(CommandError::Unavailable));
+        assert_eq!(
+            executor.execute(&"tally".into(), CommandId::generate(), 5).await,
+            Err(CommandError::Unavailable)
+        );
         assert_eq!(
             store.attempts.lock().unwrap().len(),
             1,
@@ -1019,6 +1173,7 @@ mod tests {
                     executor
                         .execute(
                             &"private_id@example.com".into(),
+                            CommandId::generate(),
                             DummyCommand::Record("private_command".into())
                         )
                         .await,
@@ -1028,12 +1183,18 @@ mod tests {
             let store = DummyStore::new(usize::MAX);
             let executor = dummy_executor(store.clone(), 3);
             assert_eq!(
-                executor.execute(&"private_id".into(), DummyCommand::Reject).await,
+                executor
+                    .execute(&"private_id".into(), CommandId::generate(), DummyCommand::Reject)
+                    .await,
                 Err(CommandError::Rejected(DummyError))
             );
             assert_eq!(
                 executor
-                    .execute(&"private_id".into(), DummyCommand::Record("private_command".into()))
+                    .execute(
+                        &"private_id".into(),
+                        CommandId::generate(),
+                        DummyCommand::Record("private_command".into())
+                    )
                     .await,
                 Err(CommandError::Conflict)
             );
@@ -1089,11 +1250,15 @@ mod tests {
             Ok(VersionedContext(DummyAggregate, sequence))
         }
 
+        async fn sequence_of_command(&self, _: &str, _: CommandId) -> Result<Option<usize>, PersistenceError> {
+            Ok(None)
+        }
+
         async fn commit(
             &self,
             events: Vec<DummyEvent>,
             context: Self::Context,
-            _: HashMap<String, String>,
+            stamp: EventStamp,
             tasks: &[NewTask],
         ) -> Result<Vec<EventEnvelope<DummyAggregate>>, PersistenceError> {
             let [DummyEvent::Recorded(value)] = &events[..] else {
@@ -1118,8 +1283,11 @@ mod tests {
             Ok(vec![EventEnvelope {
                 aggregate_id: "aggregate".to_owned(),
                 sequence,
+                command_id: stamp.command_id,
+                correlation_id: stamp.correlation_id,
+                recorded_at: stamp.recorded_at,
                 payload: events[0].clone(),
-                metadata: HashMap::new(),
+                metadata: stamp.metadata,
             }])
         }
     }
@@ -1153,7 +1321,11 @@ mod tests {
                 } else {
                     Arc::new(versioned_executor(&store, 1))
                 };
-                commands.spawn(async move { executor.execute(&"aggregate".into(), record(&index.to_string())).await });
+                commands.spawn(async move {
+                    executor
+                        .execute(&"aggregate".into(), CommandId::generate(), record(&index.to_string()))
+                        .await
+                });
             }
             let mut conflicts = 0;
             while let Some(result) = commands.join_next().await {
@@ -1189,9 +1361,17 @@ mod tests {
             };
             let first = tokio::spawn({
                 let executor = executor.clone();
-                async move { executor.execute(&"aggregate".into(), record("a")).await }
+                async move {
+                    executor
+                        .execute(&"aggregate".into(), CommandId::generate(), record("a"))
+                        .await
+                }
             });
-            let second = tokio::spawn(async move { second_executor.execute(&"aggregate".into(), record("b")).await });
+            let second = tokio::spawn(async move {
+                second_executor
+                    .execute(&"aggregate".into(), CommandId::generate(), record("b"))
+                    .await
+            });
             assert!(first.await.unwrap().is_ok() && second.await.unwrap().is_ok());
             let calls = store.calls.lock().unwrap().clone();
             if shared {
@@ -1217,7 +1397,11 @@ mod tests {
         let mut commands = tokio::task::JoinSet::new();
         for index in 0..20 {
             let executor = executor.clone();
-            commands.spawn(async move { executor.execute(&"aggregate".into(), record(&index.to_string())).await });
+            commands.spawn(async move {
+                executor
+                    .execute(&"aggregate".into(), CommandId::generate(), record(&index.to_string()))
+                    .await
+            });
         }
         while let Some(result) = commands.join_next().await {
             assert_eq!(result.unwrap().unwrap().tasks.len(), 1);
@@ -1255,7 +1439,13 @@ mod tests {
         let mut commands = tokio::task::JoinSet::new();
         for index in 0..20 {
             let node = nodes[index % 2].clone();
-            commands.spawn(async move { (index, node.execute(&"aggregate".into(), record(&index.to_string())).await) });
+            commands.spawn(async move {
+                (
+                    index,
+                    node.execute(&"aggregate".into(), CommandId::generate(), record(&index.to_string()))
+                        .await,
+                )
+            });
         }
         let mut reports = Vec::new();
         while let Some(result) = commands.join_next().await {
@@ -1296,10 +1486,17 @@ mod tests {
         );
         let panicking = tokio::spawn({
             let executor = executor.clone();
-            async move { executor.execute(&"aggregate".into(), record("panic")).await }
+            async move {
+                executor
+                    .execute(&"aggregate".into(), CommandId::generate(), record("panic"))
+                    .await
+            }
         });
         assert!(panicking.await.unwrap_err().is_panic());
-        let report = executor.execute(&"aggregate".into(), record("after")).await.unwrap();
+        let report = executor
+            .execute(&"aggregate".into(), CommandId::generate(), record("after"))
+            .await
+            .unwrap();
         assert_eq!(report.tasks.len(), 1, "the lock was released and the next command ran");
         assert_eq!(
             *store.journal.lock().unwrap(),
@@ -1323,15 +1520,21 @@ mod tests {
         // The holder keeps the key's lock while its load waits at the gate.
         let holder = tokio::spawn({
             let executor = executor.clone();
-            async move { executor.execute(&"private_id".into(), record("private_holder")).await }
+            async move {
+                executor
+                    .execute(&"private_id".into(), CommandId::generate(), record("private_holder"))
+                    .await
+            }
         });
         until(|| store.loads.load(Ordering::SeqCst) == 1).await;
         let (_, log) = crate::diagnostics::test_support::capture_at(tracing::Level::WARN, async {
             let private_id = String::from("private_id");
-            let mut waiting = Box::pin(executor.execute(&private_id, record("private_waiting")));
+            let mut waiting = Box::pin(executor.execute(&private_id, CommandId::generate(), record("private_waiting")));
             assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(waiting.as_mut().poll(cx).is_pending())).await);
             assert_eq!(
-                executor.execute(&"private_id".into(), record("private_refused")).await,
+                executor
+                    .execute(&"private_id".into(), CommandId::generate(), record("private_refused"))
+                    .await,
                 Err(CommandError::Unavailable),
                 "the line is full"
             );
@@ -1363,7 +1566,7 @@ mod tests {
     fn the_command_future_holding_a_lock_is_send() {
         fn require_send<F: std::future::Future + Send>(_: F) {}
         let executor = versioned_executor(&VersionedStore::default(), 1).with_task_planner(ValuePlanner::default());
-        require_send(executor.execute(&"aggregate".into(), record("a")));
+        require_send(executor.execute(&"aggregate".into(), CommandId::generate(), record("a")));
     }
 
     fn closed_gate() -> Arc<tokio::sync::Semaphore> {
@@ -1388,18 +1591,23 @@ mod tests {
         let executor = versioned_executor(&store, 1).with_commit_wakeup(wakeup.clone());
         let mut woken = pin!(wakeup.wait());
         assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
-        executor.execute(&"aggregate".into(), record("a")).await.unwrap();
+        executor
+            .execute(&"aggregate".into(), CommandId::generate(), record("a"))
+            .await
+            .unwrap();
         assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
         // Neither a rejected command nor one without events wakes anybody.
         let quiet = dummy_executor(DummyStore::new(0), 1).with_commit_wakeup(wakeup.clone());
         let mut silent = pin!(wakeup.wait());
         assert!(silent.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
         assert_eq!(
-            quiet.execute(&"aggregate".into(), DummyCommand::Reject).await,
+            quiet
+                .execute(&"aggregate".into(), CommandId::generate(), DummyCommand::Reject)
+                .await,
             Err(CommandError::Rejected(DummyError))
         );
         assert_eq!(
-            quiet.execute(&"aggregate".into(), record("a")).await,
+            quiet.execute(&"aggregate".into(), CommandId::generate(), record("a")).await,
             Ok(CommitReport::default())
         );
         assert!(silent.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
@@ -1500,11 +1708,15 @@ mod tests {
             Ok(TallyContext(Tally(10 * loads as u32)))
         }
 
+        async fn sequence_of_command(&self, _: &str, _: CommandId) -> Result<Option<usize>, PersistenceError> {
+            Ok(None)
+        }
+
         async fn commit(
             &self,
             events: Vec<Added>,
             _: Self::Context,
-            metadata: HashMap<String, String>,
+            stamp: EventStamp,
             tasks: &[NewTask],
         ) -> Result<Vec<EventEnvelope<Tally>>, PersistenceError> {
             let mut attempts = self.attempts.lock().unwrap();
@@ -1517,8 +1729,11 @@ mod tests {
                 .map(|payload| EventEnvelope {
                     aggregate_id: "tally".to_owned(),
                     sequence: attempts.len(),
+                    command_id: stamp.command_id,
+                    correlation_id: stamp.correlation_id,
+                    recorded_at: stamp.recorded_at,
                     payload,
-                    metadata: metadata.clone(),
+                    metadata: stamp.metadata.clone(),
                 })
                 .collect())
         }
@@ -1557,10 +1772,7 @@ mod tests {
         let store = TallyStore::new(2);
         let executor = StoreCommandExecutor::new(store.clone(), (), no_delay_policy(3), LockLimits::default())
             .with_task_planner(TallyPlanner { refuse_above: None });
-        let report = executor
-            .execute_with_metadata(&"tally".into(), 5, Causation::root("test").event_metadata())
-            .await
-            .unwrap();
+        let report = executor.execute(&"tally".into(), CommandId::generate(), 5).await.unwrap();
         let attempts = store.attempts.lock().unwrap().clone();
         let totals: Vec<_> = attempts
             .iter()
@@ -1664,11 +1876,15 @@ mod tests {
             Ok(RoomContext(Room, key.to_owned()))
         }
 
+        async fn sequence_of_command(&self, _: &str, _: CommandId) -> Result<Option<usize>, PersistenceError> {
+            Ok(None)
+        }
+
         async fn commit(
             &self,
             events: Vec<DummyEvent>,
             context: Self::Context,
-            metadata: HashMap<String, String>,
+            stamp: EventStamp,
             _: &[NewTask],
         ) -> Result<Vec<EventEnvelope<Room>>, PersistenceError> {
             if self.commits.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -1679,8 +1895,11 @@ mod tests {
                 .map(|payload| EventEnvelope {
                     aggregate_id: context.1.clone(),
                     sequence: 1,
+                    command_id: stamp.command_id,
+                    correlation_id: stamp.correlation_id,
+                    recorded_at: stamp.recorded_at,
                     payload,
-                    metadata: metadata.clone(),
+                    metadata: stamp.metadata.clone(),
                 })
                 .collect())
         }
@@ -1720,8 +1939,13 @@ mod tests {
         )
         .with_task_planner(planner.clone());
         let id = RoomId { floor: 3, number: 7 };
-        let causation = Causation::root("test");
-        let mut command = std::pin::pin!(executor.execute_with_metadata(&id, (), causation.event_metadata()));
+        let command_id = CommandId::generate();
+        let causation = Causation {
+            command_id,
+            correlation_id: command_id,
+            causation_id: command_id.into(),
+        };
+        let mut command = std::pin::pin!(executor.execute(&id, command_id, ()));
         // One poll: the command takes its lock and waits at the gate of its first load.
         assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(command.as_mut().poll(cx).is_pending())).await);
         assert_eq!(
@@ -1766,16 +1990,16 @@ mod tests {
         );
         // The framework on its own runs one attempt and formats the id once for it.
         store.gate.add_permits(1);
-        executor.attempt.execute_with_metadata(&id, (), HashMap::new()).await.unwrap();
+        executor.attempt.execute(&id, ()).await.unwrap();
         assert_eq!(ROOM_IDS_FORMATTED.load(Ordering::SeqCst), 2);
         assert_eq!(store.loads.lock().unwrap().last().map(String::as_str), Some("3-07"));
         assert_eq!("3".parse::<RoomId>(), Err("no room id: 3".to_owned()));
         assert_eq!("3-x".parse::<RoomId>(), Err("no room id: 3-x".to_owned()));
     }
 
-    /// What a report says: the id, the command, the `source` of the metadata and the outcome (the values of an accepted
-    /// command's tasks).
-    type Report = (String, DummyCommand, Option<String>, String);
+    /// What a report says: the id, the command's id, the command, the `channel` of the metadata and the outcome (the
+    /// values of an accepted command's tasks).
+    type Report = (String, CommandId, DummyCommand, Option<String>, String);
 
     /// Notes every report.
     #[derive(Default)]
@@ -1803,15 +2027,22 @@ mod tests {
             };
             self.0.lock().unwrap().push((
                 report.aggregate_id.clone(),
+                report.command_id,
                 report.command.clone(),
-                report.metadata.get("source").cloned(),
+                report.metadata.entries().get("channel").cloned(),
                 outcome,
             ));
         }
     }
 
-    fn heard(id: &str, command: DummyCommand, source: Option<&str>, outcome: &str) -> Report {
-        (id.to_owned(), command, source.map(str::to_owned), outcome.to_owned())
+    fn heard(id: &str, command_id: CommandId, command: DummyCommand, channel: Option<&str>, outcome: &str) -> Report {
+        (
+            id.to_owned(),
+            command_id,
+            command,
+            channel.map(str::to_owned),
+            outcome.to_owned(),
+        )
     }
 
     #[tokio::test]
@@ -1820,19 +2051,20 @@ mod tests {
         let accepting = dummy_executor(DummyStore::new(0), 1)
             .with_task_planner(ValuePlanner::default())
             .with_observer(observer.clone());
-        let source = HashMap::from([("source".to_owned(), "test".to_owned())]);
+        let metadata = || CommandMetadata::default().with_entries([("channel", "test")]);
+        let ids: Vec<CommandId> = (0..4).map(|_| CommandId::generate()).collect();
         let report = accepting
-            .execute_with_metadata(&"a-1".into(), record("x"), source.clone())
+            .execute_with_metadata(&"a-1".into(), ids[0], record("x"), metadata())
             .await
             .unwrap();
         assert_eq!(report.tasks.len(), 1);
         assert_eq!(
-            accepting.execute(&"a-2".into(), DummyCommand::Reject).await,
+            accepting.execute(&"a-2".into(), ids[1], DummyCommand::Reject).await,
             Err(CommandError::Rejected(DummyError))
         );
         let conflicting = dummy_executor(DummyStore::new(5), 2).with_observer(observer.clone());
         assert_eq!(
-            conflicting.execute(&"a-3".into(), record("y")).await,
+            conflicting.execute(&"a-3".into(), ids[2], record("y")).await,
             Err(CommandError::Conflict)
         );
         let failing = dummy_executor(
@@ -1841,19 +2073,51 @@ mod tests {
         )
         .with_observer(observer.clone());
         assert_eq!(
-            failing.execute_with_metadata(&"a-4".into(), record("z"), source).await,
+            failing
+                .execute_with_metadata(&"a-4".into(), ids[3], record("z"), metadata())
+                .await,
             Err(CommandError::Unavailable)
         );
         assert_eq!(
             observer.taken(),
             [
-                heard("a-1", record("x"), Some("test"), r#"accepted ["x"]"#),
-                heard("a-2", DummyCommand::Reject, None, "rejected: rejected"),
-                heard("a-3", record("y"), None, "conflict"),
-                heard("a-4", record("z"), Some("test"), "unavailable"),
+                heard("a-1", ids[0], record("x"), Some("test"), r#"accepted ["x"]"#),
+                heard("a-2", ids[1], DummyCommand::Reject, None, "rejected: rejected"),
+                heard("a-3", ids[2], record("y"), None, "conflict"),
+                heard("a-4", ids[3], record("z"), Some("test"), "unavailable"),
             ],
             "one report per command, after its last attempt"
         );
+    }
+
+    /// Notes the chain every command continues.
+    struct Chains(Mutex<Vec<Option<CommandId>>>);
+
+    impl CommandObserver<DummyAggregate> for Chains {
+        fn observe(&self, report: &CommandReport<'_, DummyAggregate>) {
+            self.0.lock().unwrap().push(report.metadata.correlation_id());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_observer_hears_the_chain_a_command_continues() {
+        let chains = Arc::new(Chains(Mutex::default()));
+        let executor = dummy_executor(DummyStore::new(0), 1).with_observer(chains.clone());
+        let correlation_id = CommandId::generate();
+        executor
+            .execute_with_metadata(
+                &"a-1".into(),
+                CommandId::generate(),
+                record("x"),
+                CommandMetadata::from_task(&task_attempt(correlation_id)),
+            )
+            .await
+            .unwrap();
+        executor
+            .execute(&"a-2".into(), CommandId::generate(), record("y"))
+            .await
+            .unwrap();
+        assert_eq!(*chains.0.lock().unwrap(), [Some(correlation_id), None]);
     }
 
     /// Notes the state before every decision whose tasks a report names.
@@ -1878,7 +2142,7 @@ mod tests {
             .with_task_planner(TallyPlanner { refuse_above: None })
             .with_observer(replaced.clone())
             .with_observer(observer.clone());
-        let report = executor.execute(&"tally".into(), 5).await.unwrap();
+        let report = executor.execute(&"tally".into(), CommandId::generate(), 5).await.unwrap();
         let attempts = store.attempts.lock().unwrap().clone();
         assert_eq!(attempts.len(), 3, "two conflicts, then the commit");
         assert_eq!(report.tasks, attempts[2]);
@@ -1903,24 +2167,29 @@ mod tests {
                 .with_observer(observer.clone()),
         );
         // The holder keeps the key's lock while its load waits at the gate.
+        let holder_id = CommandId::generate();
         let holder = tokio::spawn({
             let executor = executor.clone();
-            async move { executor.execute(&"aggregate".into(), record("holder")).await }
+            async move { executor.execute(&"aggregate".into(), holder_id, record("holder")).await }
         });
         until(|| store.loads.load(Ordering::SeqCst) == 1).await;
         // The clock is paused: the idle runtime advances it to the waiter's deadline.
+        let refused_id = CommandId::generate();
         assert_eq!(
-            executor.execute(&"aggregate".into(), record("refused")).await,
+            executor.execute(&"aggregate".into(), refused_id, record("refused")).await,
             Err(CommandError::Unavailable)
         );
         assert_eq!(
             observer.taken(),
-            [heard("aggregate", record("refused"), None, "unavailable")],
+            [heard("aggregate", refused_id, record("refused"), None, "unavailable")],
             "the refusal is reported while the holder still waits"
         );
         load_gate.add_permits(1);
         assert!(holder.await.unwrap().is_ok());
-        assert_eq!(observer.taken(), [heard("aggregate", record("holder"), None, "accepted []")]);
+        assert_eq!(
+            observer.taken(),
+            [heard("aggregate", holder_id, record("holder"), None, "accepted []")]
+        );
         assert_eq!(store.loads.load(Ordering::SeqCst), 1, "the refused command loaded nothing");
     }
 
@@ -1991,7 +2260,11 @@ mod tests {
         );
         let first = tokio::spawn({
             let executor = executor.clone();
-            async move { executor.execute(&"aggregate".into(), record("first")).await }
+            async move {
+                executor
+                    .execute(&"aggregate".into(), CommandId::generate(), record("first"))
+                    .await
+            }
         });
         // A blocking wait: the observer blocks a worker, and a worker blocked outside the driver stalls the timers.
         assert!(
@@ -2000,7 +2273,10 @@ mod tests {
         );
         // The default lock limits: a lock still held would refuse the second command after a second.
         assert!(
-            executor.execute(&"aggregate".into(), record("second")).await.is_ok(),
+            executor
+                .execute(&"aggregate".into(), CommandId::generate(), record("second"))
+                .await
+                .is_ok(),
             "the next command of the key does not wait for the observer"
         );
         assert!(first.await.unwrap().is_ok());
@@ -2019,7 +2295,11 @@ mod tests {
         let mut commands = tokio::task::JoinSet::new();
         for index in 0..12 {
             let executor = executor.clone();
-            commands.spawn(async move { executor.execute(&"aggregate".into(), record(&index.to_string())).await });
+            commands.spawn(async move {
+                executor
+                    .execute(&"aggregate".into(), CommandId::generate(), record(&index.to_string()))
+                    .await
+            });
         }
         while let Some(result) = commands.join_next().await {
             assert!(result.unwrap().is_ok());
@@ -2027,7 +2307,7 @@ mod tests {
         let reported: Vec<String> = observer
             .taken()
             .into_iter()
-            .map(|(_, command, _, _)| match command {
+            .map(|(_, _, command, _, _)| match command {
                 DummyCommand::Record(value) => value,
                 DummyCommand::Reject => panic!("no rejection was sent"),
             })
@@ -2052,12 +2332,19 @@ mod tests {
         let executor = Arc::new(versioned_executor(&store, 1).with_observer(Arc::new(Panicking)));
         let boom = tokio::spawn({
             let executor = executor.clone();
-            async move { executor.execute(&"aggregate".into(), record("boom")).await }
+            async move {
+                executor
+                    .execute(&"aggregate".into(), CommandId::generate(), record("boom"))
+                    .await
+            }
         });
         assert!(boom.await.unwrap_err().is_panic());
         assert_eq!(*store.journal.lock().unwrap(), ["boom"], "the commit stays");
         assert!(
-            executor.execute(&"aggregate".into(), record("next")).await.is_ok(),
+            executor
+                .execute(&"aggregate".into(), CommandId::generate(), record("next"))
+                .await
+                .is_ok(),
             "the lock was released before the observer"
         );
         assert_eq!(*store.journal.lock().unwrap(), ["boom", "next"]);

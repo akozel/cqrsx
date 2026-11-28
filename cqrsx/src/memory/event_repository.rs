@@ -1,7 +1,7 @@
 //! An in-memory `EventRepository` with the write rules of the PostgreSQL one, its outbox and a
 //! position per commit: for tests of everything that reads a journal, without a database.
 use crate::{
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
@@ -63,7 +63,8 @@ struct Journal {
 }
 
 /// Events and snapshots in memory with the rules of `postgres::event_repository::PostgresEventRepository`
-/// by meaning, not byte for byte: a taken `(aggregate id, sequence)` is an
+/// by meaning, not byte for byte: a taken `(aggregate id, sequence)` or a taken `(aggregate id, command id)` (the
+/// journal holds at most one event of an aggregate per command, also within one write) is a
 /// [`PersistenceError::Conflict`] and nothing of the batch is written; a first snapshot
 /// inserts and a later one replaces exactly the previous version, otherwise the same conflict; every
 /// non-empty `persist` takes the next [`Position`], shared by all its events, so `feed_after`, `head`
@@ -105,12 +106,15 @@ struct Journal {
 /// # }
 /// # use example::{Counted, Counter};
 /// # use cqrsx::domain::event::EventEnvelope;
+/// # use cqrsx::domain::command::CommandId;
 /// use cqrsx::journal::{feed::Position, repository::EventRepository, serialized_event::SerializedEvent};
 /// use cqrsx::memory::event_repository::MemoryEventRepository;
 ///
 /// # async fn example() -> Result<(), cqrsx::journal::PersistenceError> {
 /// # let event = |id: &str, sequence| SerializedEvent::try_from(&EventEnvelope::<Counter> {
-/// #     aggregate_id: id.into(), sequence, payload: Counted, metadata: Default::default() }).unwrap();
+/// #     aggregate_id: id.into(), sequence, command_id: CommandId::generate(),
+/// #     correlation_id: CommandId::generate(), recorded_at: chrono::DateTime::UNIX_EPOCH, payload: Counted,
+/// #     metadata: Default::default() }).unwrap();
 /// let journal = MemoryEventRepository::default();
 /// journal.persist::<Counter>(&[event("a", 1), event("a", 2)], None).await?; // position 1
 /// journal.persist::<Counter>(&[event("b", 1)], None).await?;                // position 2
@@ -246,6 +250,23 @@ impl EventRepository for MemoryEventRepository {
             }))
     }
 
+    async fn sequence_of_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        Ok(self
+            .journal()
+            .rows
+            .iter()
+            .find(|row| {
+                row.event.aggregate_type == A::TYPE
+                    && row.event.aggregate_id == aggregate_id
+                    && row.event.command_id == command_id
+            })
+            .map(|row| row.event.sequence))
+    }
+
     async fn persist<A: Aggregate>(
         &self,
         events: &[SerializedEvent],
@@ -274,23 +295,30 @@ impl EventRepository for MemoryEventRepository {
             }
             (last, _) => last,
         };
+        // The two unique keys of the journal: `(aggregate id, sequence)` and `(aggregate id, command id)`. An event
+        // that breaks either, among the stored rows or within this write, fails the write before the task ids are
+        // looked at, as PostgreSQL writes no task of an event it did not write.
+        let mut sequences: HashSet<(&str, usize)> = HashSet::new();
+        let mut commands: HashSet<(&str, CommandId)> = HashSet::new();
+        for event in events {
+            let taken = journal.rows.iter().any(|row| {
+                row.event.aggregate_type == A::TYPE
+                    && row.event.aggregate_id == event.aggregate_id
+                    && (row.event.sequence == event.sequence || row.event.command_id == event.command_id)
+            });
+            if taken
+                || !sequences.insert((event.aggregate_id.as_str(), event.sequence))
+                || !commands.insert((event.aggregate_id.as_str(), event.command_id))
+            {
+                return Err(PersistenceError::Conflict);
+            }
+        }
         let mut ids = HashSet::new();
         for task in tasks {
             if !ids.insert(task.id()) || journal.outbox.iter().any(|row| row.entry.task.id() == task.id()) {
                 return Err(PersistenceError::Unexpected(
                     "duplicate task id: the outbox already holds it".into(),
                 ));
-            }
-        }
-        let mut batch: HashSet<(&str, usize)> = HashSet::new();
-        for event in events {
-            let taken = journal.rows.iter().any(|row| {
-                row.event.aggregate_type == A::TYPE
-                    && row.event.aggregate_id == event.aggregate_id
-                    && row.event.sequence == event.sequence
-            });
-            if taken || !batch.insert((event.aggregate_id.as_str(), event.sequence)) {
-                return Err(PersistenceError::Conflict);
             }
         }
         if let Some(snapshot) = &snapshot_update {
@@ -392,6 +420,7 @@ impl EventRepository for MemoryEventRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::command::CommandId;
     use crate::{
         domain::{
             aggregate::tests::{Delta, Ledger},
@@ -399,19 +428,62 @@ mod tests {
         },
         journal::{
             AggregateStore,
-            store::{EventSourcedStore, tests::TestAggregate},
+            store::{
+                EventSourcedStore,
+                tests::{TestAggregate, test_stamp},
+            },
         },
     };
+    use chrono::{SubsecRound, Utc};
     use std::{collections::HashMap, future::Future};
 
     fn delta(id: &str, sequence: usize, value: i32) -> SerializedEvent {
         SerializedEvent::try_from(&EventEnvelope::<Ledger> {
             aggregate_id: id.into(),
             sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: Delta(value),
             metadata: HashMap::new(),
         })
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_framework_data_and_the_metadata_of_an_event_come_back_as_stored_from_every_read() {
+        let (command_id, correlation_id) = (CommandId::generate(), CommandId::generate());
+        let recorded_at = Utc::now().trunc_subsecs(6);
+        let metadata = HashMap::from([("trace".to_owned(), "t-1".to_owned())]);
+        let event = SerializedEvent::try_from(&EventEnvelope::<Ledger> {
+            aggregate_id: "a".into(),
+            sequence: 1,
+            command_id,
+            correlation_id,
+            recorded_at,
+            payload: Delta(1),
+            metadata: metadata.clone(),
+        })
+        .unwrap();
+        let journal = MemoryEventRepository::default();
+        journal.persist::<Ledger>(std::slice::from_ref(&event), None).await.unwrap();
+        let from_feed = journal.feed_after::<Ledger>(Position::START, 10).await.unwrap();
+        let reads = [
+            journal.events::<Ledger>("a").await.unwrap(),
+            journal.events_after::<Ledger>("a", 0).await.unwrap(),
+            from_feed.into_iter().map(|entry| entry.event).collect(),
+        ];
+        for read in reads {
+            let [stored] = &read[..] else {
+                panic!("one event: {read:?}");
+            };
+            assert_eq!(
+                (stored.command_id, stored.correlation_id, stored.recorded_at),
+                (command_id, correlation_id, recorded_at)
+            );
+            assert_eq!(stored.metadata, serde_json::json!(metadata));
+            assert_eq!(stored, &event);
+        }
     }
 
     fn keys(page: &[FeedEntry]) -> Vec<(u64, &str, usize)> {
@@ -587,17 +659,185 @@ mod tests {
     async fn clones_share_the_journal_and_a_store_commits_into_it() {
         let journal = MemoryEventRepository::default();
         let store = EventSourcedStore::<_, Ledger>::new(journal.clone());
-        let context = store.load_aggregate("x").await.unwrap();
-        store
-            .commit(vec![Delta(5), Delta(-2)], context, HashMap::new(), &[])
-            .await
-            .unwrap();
+        for value in [5, -2] {
+            let context = store.load_aggregate("x").await.unwrap();
+            store
+                .commit(vec![Delta(value)], context, test_stamp(HashMap::new()), &[])
+                .await
+                .unwrap();
+        }
         let context = store.load_aggregate("x").await.unwrap();
         assert_eq!(context.aggregate.balance, 3);
-        store.commit(vec![Delta(1)], context, HashMap::new(), &[]).await.unwrap();
+        store
+            .commit(vec![Delta(1)], context, test_stamp(HashMap::new()), &[])
+            .await
+            .unwrap();
         let page = journal.feed_after::<Ledger>(Position::START, 10).await.unwrap();
-        assert_eq!(keys(&page), [(1, "x", 1), (1, "x", 2), (2, "x", 3)]);
+        assert_eq!(keys(&page), [(1, "x", 1), (2, "x", 2), (3, "x", 3)]);
         assert_eq!(journal.events_after::<Ledger>("x", 2).await.unwrap().len(), 1);
+    }
+
+    /// An event with the given command id.
+    fn by(command_id: CommandId, id: &str, sequence: usize) -> SerializedEvent {
+        SerializedEvent {
+            command_id,
+            ..delta(id, sequence, 1)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_id_taken_on_an_aggregate_conflicts_and_leaves_nothing_behind() {
+        let journal = MemoryEventRepository::default();
+        let command_id = CommandId::generate();
+        journal
+            .persist::<Ledger>(&[by(command_id, "a", 1)], Some(snapshot("a", 1, 1)))
+            .await
+            .unwrap();
+        let task = task(1);
+        for (events, snapshot_update) in [
+            (vec![by(command_id, "a", 2)], None),
+            (vec![by(command_id, "a", 2)], Some(snapshot("a", 2, 2))),
+        ] {
+            assert!(matches!(
+                journal
+                    .persist_with_tasks::<Ledger>(&events, snapshot_update, std::slice::from_ref(&task))
+                    .await,
+                Err(PersistenceError::Conflict)
+            ));
+        }
+        assert_eq!(
+            keys(&journal.feed_after::<Ledger>(Position::START, 10).await.unwrap()),
+            [(1, "a", 1)]
+        );
+        assert_eq!(journal.snapshot::<Ledger>("a").await.unwrap().unwrap().revision, 1);
+        assert!(
+            journal.outbox::<Ledger>().is_empty(),
+            "the tasks of a refused write are not published"
+        );
+        assert_eq!(journal.head::<Ledger>().await.unwrap(), Position::new(1));
+    }
+
+    #[tokio::test]
+    async fn the_same_command_id_is_free_on_another_aggregate_and_on_another_type() {
+        let journal = MemoryEventRepository::default();
+        let command_id = CommandId::generate();
+        journal.persist::<Ledger>(&[by(command_id, "a", 1)], None).await.unwrap();
+        journal.persist::<Ledger>(&[by(command_id, "b", 1)], None).await.unwrap();
+        journal
+            .persist::<TestAggregate>(&[by(command_id, "a", 1)], None)
+            .await
+            .unwrap();
+        assert_eq!(journal.feed_after::<Ledger>(Position::START, 10).await.unwrap().len(), 2);
+        assert_eq!(
+            journal.feed_after::<TestAggregate>(Position::START, 10).await.unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn two_events_of_one_command_in_one_write_conflict_and_nothing_is_written() {
+        let journal = MemoryEventRepository::default();
+        let command_id = CommandId::generate();
+        assert!(matches!(
+            journal
+                .persist::<Ledger>(&[by(command_id, "a", 1), by(command_id, "a", 2)], None)
+                .await,
+            Err(PersistenceError::Conflict)
+        ));
+        assert!(journal.events::<Ledger>("a").await.unwrap().is_empty());
+        assert_eq!(journal.head::<Ledger>().await.unwrap(), Position::START);
+        // Two commands, or two aggregates, in one write are fine.
+        journal
+            .persist::<Ledger>(&[by(command_id, "a", 1), by(command_id, "b", 1)], None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_taken_key_of_an_event_is_reported_before_a_repeated_task_id() {
+        let journal = MemoryEventRepository::default();
+        let command_id = CommandId::generate();
+        let task = task(1);
+        journal
+            .persist_with_tasks::<Ledger>(&[by(command_id, "a", 1)], None, std::slice::from_ref(&task))
+            .await
+            .unwrap();
+        assert!(matches!(
+            journal
+                .persist_with_tasks::<Ledger>(&[by(command_id, "a", 2)], None, std::slice::from_ref(&task))
+                .await,
+            Err(PersistenceError::Conflict)
+        ));
+        assert!(matches!(
+            journal
+                .persist_with_tasks::<Ledger>(&[by(CommandId::generate(), "a", 2)], None, std::slice::from_ref(&task))
+                .await,
+            Err(PersistenceError::Unexpected(_))
+        ));
+        assert_eq!(journal.outbox::<Ledger>().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_sequence_of_a_command_is_found_on_its_own_aggregate_only() {
+        let journal = MemoryEventRepository::default();
+        let (first, second) = (CommandId::generate(), CommandId::generate());
+        journal.persist::<Ledger>(&[by(first, "a", 1)], None).await.unwrap();
+        journal.persist::<Ledger>(&[by(second, "a", 2)], None).await.unwrap();
+        assert_eq!(journal.sequence_of_command::<Ledger>("a", first).await.unwrap(), Some(1));
+        assert_eq!(journal.sequence_of_command::<Ledger>("a", second).await.unwrap(), Some(2));
+        assert_eq!(
+            journal
+                .sequence_of_command::<Ledger>("a", CommandId::generate())
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(journal.sequence_of_command::<Ledger>("b", first).await.unwrap(), None);
+        assert_eq!(journal.sequence_of_command::<TestAggregate>("a", first).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_store_finds_the_event_of_a_command_written_before_its_snapshot() {
+        let journal = MemoryEventRepository::default();
+        let store = EventSourcedStore::<_, Ledger>::new(journal.clone()).with_snapshots(crate::journal::store::tests::every(2));
+        let mut stamps = Vec::new();
+        for value in [1, 2, 3] {
+            let context = store.load_aggregate("x").await.unwrap();
+            let stamp = test_stamp(HashMap::new());
+            stamps.push(stamp.command_id);
+            store.commit(vec![Delta(value)], context, stamp, &[]).await.unwrap();
+        }
+        let snapshot = journal.snapshot::<Ledger>("x").await.unwrap().unwrap();
+        assert_eq!(snapshot.last_sequence, 2, "the snapshot is past the first event");
+        for (index, command_id) in stamps.into_iter().enumerate() {
+            assert_eq!(
+                AggregateStore::<Ledger>::sequence_of_command(&store, "x", command_id)
+                    .await
+                    .unwrap(),
+                Some(index + 1)
+            );
+        }
+        assert_eq!(
+            AggregateStore::<Ledger>::sequence_of_command(&store, "x", CommandId::generate())
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_store_commit_of_two_events_by_one_command_conflicts_and_writes_nothing() {
+        let journal = MemoryEventRepository::default();
+        let store = EventSourcedStore::<_, Ledger>::new(journal.clone()).with_snapshots(crate::journal::store::tests::every(1));
+        let context = store.load_aggregate("x").await.unwrap();
+        assert!(matches!(
+            store
+                .commit(vec![Delta(1), Delta(2)], context, test_stamp(HashMap::new()), &[])
+                .await,
+            Err(PersistenceError::Conflict)
+        ));
+        assert!(journal.events::<Ledger>("x").await.unwrap().is_empty());
+        assert!(journal.snapshot::<Ledger>("x").await.unwrap().is_none());
     }
 
     #[tokio::test]

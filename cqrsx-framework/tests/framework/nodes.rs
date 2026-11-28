@@ -37,11 +37,7 @@ async fn book(cqrsx: &Cqrsx, show: &str, seat: &str, fan: &str) {
         fan: fan.into(),
         booking_id,
     };
-    cqrsx
-        .source("ui")
-        .execute_with_id::<Show>(booking_id, &show.into(), book)
-        .await
-        .unwrap();
+    cqrsx.execute::<Show>(&show.into(), booking_id.into(), book).await.unwrap();
 }
 
 /// The only row of the halls' checkpoint, as this node sees it.

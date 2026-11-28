@@ -80,7 +80,7 @@ export default {
     title: 'Command → Concert',
     lead: 'A request, not a fact: AnnounceConcert, BookSeat or CancelBooking.',
     points: [
-      'Carries metadata: command_id, correlation_id (follows the whole chain), causation_id and source = ui.',
+      'Carries its own command_id and starts a chain (correlation_id = command_id); the event it commits stores command_id, correlation_id and recorded_at as columns, and each task carries command_id, correlation_id (follows the whole chain) and causation_id.',
       'Accepted → 200 with the outbox tasks it produced, as soon as the event is in the journal (the read models follow a moment later); rejected → 422 with the rule code.',
       'Try the 🧪 rule breakers: a deliberately wrong command and the exact rule that stops it.',
     ],
@@ -118,7 +118,7 @@ export default {
     title: 'Command → Fan',
     lead: 'RecordTicket or RecordCancellation: internal commands that only the Concert outbox worker sends.',
     points: [
-      'source = task:encore_record_ticket, causation_id = the task id, correlation_id = the original click.',
+      'Continues the chain of its task: the same correlation_id as the original click, a command_id of its own.',
       'Never exposed over HTTP: the UI cannot write to a fan wallet directly.',
     ],
   },

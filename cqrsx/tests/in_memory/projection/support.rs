@@ -3,9 +3,12 @@
 //! that can be stopped or crashed. A crash is `JoinHandle::abort`: the key lanes of the crashed node
 //! finish their current job, like a slow owner that lost its lease, so every check holds for both outcomes.
 use crate::support::ledger::{Command, Delta, Ledger, Services};
+use chrono::{SubsecRound, Utc};
 use cqrsx::{
-    command::{executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy},
-    domain::{aggregate::Aggregate, event::EventEnvelope},
+    command::{
+        executor::StoreCommandExecutor, locks::LockLimits, metadata::CommandMetadata, retry::AggregateConflictRetryPolicy,
+    },
+    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     journal::{
         AggregateStore, PersistenceError,
         feed::{FeedEntry, Position},
@@ -516,6 +519,14 @@ impl EventRepository for Journal {
         self.inner.snapshot::<A>(aggregate_id).await
     }
 
+    async fn sequence_of_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        self.inner.sequence_of_command::<A>(aggregate_id, command_id).await
+    }
+
     async fn persist<A: Aggregate>(
         &self,
         events: &[SerializedEvent],
@@ -734,24 +745,51 @@ impl Harness {
         self.executor_execute(key, Command::Adjust(delta)).await;
     }
 
-    /// Commits the events of `deltas` of `key` in one transaction, past the command path (a command decides one
-    /// event), and wakes the processors as a commit of the executor does.
+    /// Writes the events of `deltas` of `key` in one transaction, past the command path (a command decides one event
+    /// and the journal keeps one event of an aggregate per command, so each event gets a command of its own), and
+    /// wakes the processors as a commit of the executor does.
     pub(crate) async fn commit_together(&self, key: &str, deltas: &[i32]) {
-        let store = Store::new(self.journal.inner.clone());
-        let context = store.load_aggregate(key).await.unwrap();
-        let events = deltas.iter().map(|delta| Delta(*delta)).collect();
-        store.commit(events, context, HashMap::new(), &[]).await.unwrap();
+        let last = Store::new(self.journal.inner.clone())
+            .load_aggregate(key)
+            .await
+            .unwrap()
+            .last_sequence;
+        let events: Vec<SerializedEvent> = deltas
+            .iter()
+            .enumerate()
+            .map(|(offset, delta)| {
+                SerializedEvent::try_from(&EventEnvelope::<Ledger> {
+                    aggregate_id: key.to_owned(),
+                    sequence: last + offset + 1,
+                    command_id: CommandId::generate(),
+                    correlation_id: CommandId::generate(),
+                    recorded_at: Utc::now().trunc_subsecs(6),
+                    payload: Delta(*delta),
+                    metadata: HashMap::new(),
+                })
+                .unwrap()
+            })
+            .collect();
+        self.journal.persist::<Ledger>(&events, None).await.unwrap();
         self.wakeup.wake();
     }
 
     pub(crate) async fn executor_execute(&self, key: &str, command: Command) {
-        self.executor.execute(&key.to_owned(), command).await.unwrap();
+        self.executor
+            .execute(&key.to_owned(), CommandId::generate(), command)
+            .await
+            .unwrap();
     }
 
     /// Commits `command` of `key` with `metadata` on every event, through the command path.
     pub(crate) async fn execute_with_metadata(&self, key: &str, command: Command, metadata: HashMap<String, String>) {
         self.executor
-            .execute_with_metadata(&key.to_owned(), command, metadata)
+            .execute_with_metadata(
+                &key.to_owned(),
+                CommandId::generate(),
+                command,
+                CommandMetadata::default().with_entries(metadata),
+            )
             .await
             .unwrap();
     }
@@ -860,6 +898,9 @@ pub(crate) fn delta(key: &str, sequence: usize, value: i32) -> SerializedEvent {
     SerializedEvent::try_from(&EventEnvelope::<Ledger> {
         aggregate_id: key.into(),
         sequence,
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
         payload: Delta(value),
         metadata: HashMap::new(),
     })

@@ -10,10 +10,23 @@ pub mod wakeup;
 // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
-    domain::{aggregate::Aggregate, event::EventEnvelope},
+    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     task::NewTask,
 };
+use chrono::{DateTime, Utc};
 use std::{collections::HashMap, future::Future};
+
+/// What a command gives every event it commits besides the event itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventStamp {
+    pub command_id: CommandId,
+    /// The id of the first command of the chain; equal to `command_id` for a command that starts one.
+    pub correlation_id: CommandId,
+    /// When the attempt that committed wrote it, in whole microseconds (what PostgreSQL keeps).
+    pub recorded_at: DateTime<Utc>,
+    /// The application's metadata: the framework neither reads it nor names its keys.
+    pub metadata: HashMap<String, String>,
+}
 
 /// The aggregate store: the port through which a command executor loads an aggregate from the journal and commits
 /// its new events.
@@ -30,14 +43,21 @@ where
     fn load_events(&self, aggregate_id: &str) -> impl Future<Output = Result<Vec<EventEnvelope<A>>, PersistenceError>> + Send;
     /// Load aggregate at current state
     fn load_aggregate(&self, aggregate_id: &str) -> impl Future<Output = Result<Self::Context, PersistenceError>> + Send;
+    /// The sequence of the event the command `command_id` committed on the aggregate, if it committed one.
+    fn sequence_of_command(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> impl Future<Output = Result<Option<usize>, PersistenceError>> + Send;
     /// Commit new events and the tasks planned from them using the last committed aggregate context.
     /// The tasks commit atomically with the events or the commit fails before writing anything; a task
-    /// never commits without an event. A store without an outbox refuses non-empty `tasks`.
+    /// never commits without an event. A store without an outbox refuses non-empty `tasks`. Every event of the commit gets
+    /// `stamp`.
     fn commit(
         &self,
         events: Vec<A::Event>,
         context: Self::Context,
-        metadata: HashMap<String, String>,
+        stamp: EventStamp,
         tasks: &[NewTask],
     ) -> impl Future<Output = Result<Vec<EventEnvelope<A>>, PersistenceError>> + Send;
 }

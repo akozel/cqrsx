@@ -13,6 +13,7 @@ use crate::{
     testing::test_app,
 };
 use cqrsx::{
+    domain::command::CommandId,
     journal::{AggregateStore, store::EventSourcedStore},
     memory::task_queue::TaskStatus,
     task::format::TaskFormat,
@@ -39,12 +40,16 @@ fn done(task_type: &str, attempts: i32) -> (String, TaskStatus, i32) {
 #[tokio::test]
 async fn a_cancellation_refunds_the_fan() {
     let (cqrsx, mail) = test_app().await;
-    let ui = cqrsx.source("ui");
-    ui.execute::<Concert>(&concert_id(), announce()).await.unwrap();
-    ui.execute::<Concert>(&concert_id(), book("A1", "fox", Uuid::now_v7()))
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), announce())
         .await
         .unwrap();
-    ui.execute::<Concert>(&concert_id(), cancel("A1", "fox", Uuid::now_v7()))
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), book("A1", "fox", Uuid::now_v7()))
+        .await
+        .unwrap();
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), cancel("A1", "fox", Uuid::now_v7()))
         .await
         .unwrap();
     assert_eq!(cqrsx.run_tasks().await.unwrap(), 4, "two steps of the ledger, two e-mails");
@@ -67,10 +72,13 @@ async fn a_cancellation_refunds_the_fan() {
 #[tokio::test(start_paused = true)]
 async fn a_delivery_repeated_after_a_lost_acknowledgement_records_one_ticket_and_one_letter() {
     let (cqrsx, mail) = test_app().await;
-    let ui = cqrsx.source("ui");
     let booking_id = Uuid::now_v7();
-    ui.execute::<Concert>(&concert_id(), announce()).await.unwrap();
-    ui.execute::<Concert>(&concert_id(), book("A1", "fox", booking_id))
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), announce())
+        .await
+        .unwrap();
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), book("A1", "fox", booking_id))
         .await
         .unwrap();
     cqrsx.outbox().unwrap().lose_settlements(true);
@@ -104,12 +112,16 @@ async fn a_delivery_repeated_after_a_lost_acknowledgement_records_one_ticket_and
 #[tokio::test(start_paused = true)]
 async fn a_cancellation_that_overtook_its_ticket_is_retried_and_refunds_after_the_ticket() {
     let (cqrsx, mail) = test_app().await;
-    let ui = cqrsx.source("ui");
-    ui.execute::<Concert>(&concert_id(), announce()).await.unwrap();
-    ui.execute::<Concert>(&concert_id(), book("A1", "fox", Uuid::now_v7()))
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), announce())
         .await
         .unwrap();
-    ui.execute::<Concert>(&concert_id(), cancel("A1", "fox", Uuid::now_v7()))
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), book("A1", "fox", Uuid::now_v7()))
+        .await
+        .unwrap();
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), cancel("A1", "fox", Uuid::now_v7()))
         .await
         .unwrap();
     let record_ticket = TaskFormat::of::<RecordTicketV1>();
@@ -152,15 +164,20 @@ async fn a_cancellation_that_overtook_its_ticket_is_retried_and_refunds_after_th
 #[tokio::test]
 async fn the_concert_halls_catch_up_with_the_journal() {
     let (cqrsx, _) = test_app().await;
-    let ui = cqrsx.source("ui");
-    ui.execute::<Concert>(&concert_id(), announce()).await.unwrap();
-    ui.execute::<Concert>(&concert_id(), book("A1", "fox", Uuid::now_v7()))
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), announce())
         .await
         .unwrap();
-    ui.execute::<Concert>(&concert_id(), book("B2", "panda", Uuid::now_v7()))
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), book("A1", "fox", Uuid::now_v7()))
         .await
         .unwrap();
-    ui.execute::<Concert>(&concert_id(), cancel("A1", "fox", Uuid::now_v7()))
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), book("B2", "panda", Uuid::now_v7()))
+        .await
+        .unwrap();
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), cancel("A1", "fox", Uuid::now_v7()))
         .await
         .unwrap();
     cqrsx.catch_up().await.unwrap();
@@ -182,19 +199,26 @@ async fn the_concert_halls_catch_up_with_the_journal() {
 #[tokio::test]
 async fn a_cancellation_queued_behind_a_rebooking_refunds_the_booking_it_cancels() {
     let (cqrsx, _) = test_app().await;
-    let ui = cqrsx.source("ui");
-    ui.execute::<Concert>(&concert_id(), announce()).await.unwrap();
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), announce())
+        .await
+        .unwrap();
     let first = Uuid::now_v7();
-    ui.execute::<Concert>(&concert_id(), book("A1", "fox", first)).await.unwrap();
+    cqrsx
+        .execute::<Concert>(&concert_id(), CommandId::generate(), book("A1", "fox", first))
+        .await
+        .unwrap();
     // The first cancellation holds the lock while its load waits at the gate; the rebooking and the
     // second cancellation queue behind it in this order.
     let gate = cqrsx.journal().unwrap().hold_loads();
     let (id, cancel_first, second, cancel_second) = (concert_id(), Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
-    let mut first_cancellation = Box::pin(ui.execute::<Concert>(&id, cancel("A1", "fox", cancel_first)));
+    let mut first_cancellation =
+        Box::pin(cqrsx.execute::<Concert>(&id, CommandId::generate(), cancel("A1", "fox", cancel_first)));
     assert!(poll_once(first_cancellation.as_mut()).await.is_none());
-    let mut rebooking = Box::pin(ui.execute::<Concert>(&id, book("A1", "fox", second)));
+    let mut rebooking = Box::pin(cqrsx.execute::<Concert>(&id, CommandId::generate(), book("A1", "fox", second)));
     assert!(poll_once(rebooking.as_mut()).await.is_none());
-    let mut second_cancellation = Box::pin(ui.execute::<Concert>(&id, cancel("A1", "fox", cancel_second)));
+    let mut second_cancellation =
+        Box::pin(cqrsx.execute::<Concert>(&id, CommandId::generate(), cancel("A1", "fox", cancel_second)));
     assert!(poll_once(second_cancellation.as_mut()).await.is_none());
     gate.add_permits(3);
     let (one, two, three) = tokio::join!(first_cancellation, rebooking, second_cancellation);
@@ -227,19 +251,21 @@ async fn racing_cancellations_and_rebookings_publish_tasks_that_match_their_even
     let (cqrsx, _) = test_app().await;
     let cqrsx = Arc::new(cqrsx);
     cqrsx
-        .source("ui")
-        .execute::<Concert>(&concert_id(), announce())
+        .execute::<Concert>(&concert_id(), CommandId::generate(), announce())
         .await
         .unwrap();
     let mut commands = tokio::task::JoinSet::new();
     for round in 0..24 {
         let cqrsx = cqrsx.clone();
         commands.spawn(async move {
-            let (ui, id) = (cqrsx.source("ui"), Uuid::now_v7());
+            let id = CommandId::generate();
             if round % 2 == 0 {
-                ui.execute_with_id::<Concert>(id, &concert_id(), book("A1", "fox", id)).await
+                cqrsx
+                    .execute::<Concert>(&concert_id(), id, book("A1", "fox", id.into()))
+                    .await
             } else {
-                ui.execute_with_id::<Concert>(id, &concert_id(), cancel("A1", "fox", id))
+                cqrsx
+                    .execute::<Concert>(&concert_id(), id, cancel("A1", "fox", id.into()))
                     .await
             }
         });
@@ -249,13 +275,13 @@ async fn racing_cancellations_and_rebookings_publish_tasks_that_match_their_even
         let _ = result.unwrap();
     }
     let store = EventSourcedStore::<_, Concert>::new(cqrsx.journal().unwrap().clone());
-    let cancelled: HashMap<String, Uuid> = store
+    let cancelled: HashMap<Uuid, Uuid> = store
         .load_events(concert_id().as_str())
         .await
         .unwrap()
         .into_iter()
         .filter_map(|event| match event.payload {
-            ConcertEvent::BookingCancelled(cancelled) => Some((event.metadata["command_id"].clone(), cancelled.booking_id)),
+            ConcertEvent::BookingCancelled(cancelled) => Some((event.command_id.into(), cancelled.booking_id)),
             _ => None,
         })
         .collect();
@@ -269,7 +295,7 @@ async fn racing_cancellations_and_rebookings_publish_tasks_that_match_their_even
         .collect();
     assert_eq!(tasks.len(), cancelled.len(), "one task per committed cancellation");
     for task in tasks {
-        let command_id = task.metadata()["command_id"].as_str().unwrap().to_owned();
+        let command_id: Uuid = task.metadata()["command_id"].as_str().unwrap().parse().unwrap();
         assert_eq!(task.payload()["booking_id"], json!(cancelled[&command_id]));
     }
 }

@@ -61,8 +61,8 @@ enum OpenedProjectionStore {
 impl PostgresStores {
     /// The stores `choice` names, over the pools and the client the application handed over or opened now, in the order of
     /// the plan (main, projection, history). What the framework opens it asks at once for what it will use: the tables of
-    /// the journal, of the checkpoints and of each view of `views`, the database of MongoDB; what the application hands
-    /// over is its own and is not asked.
+    /// the journal and the unique index of its commands, of the checkpoints and of each view of `views`, the database of
+    /// MongoDB; what the application hands over is its own and is not asked.
     pub(crate) async fn open(choice: StoreChoice, settings: &Settings, views: &[&'static str]) -> Result<Self, BuildError> {
         let pools = match choice.pools {
             Some(pools) => pools,
@@ -186,6 +186,7 @@ impl PostgresStores {
 mod tests {
     use super::*;
     use crate::{postgres::Postgres, settings::Settings};
+    use cqrsx::domain::command::CommandId;
     use sqlx::postgres::PgPoolOptions;
     use std::time::Duration;
 
@@ -245,7 +246,10 @@ mod tests {
             fan: "fox".into(),
         };
         assert_eq!(
-            executor.execute(&"show".into(), book).await.map(|report| report.events.len()),
+            executor
+                .execute(&"show".into(), CommandId::generate(), book)
+                .await
+                .map(|report| report.events.len()),
             Err(CommandError::Unavailable)
         );
         assert_eq!(*heard.0.lock().unwrap(), ["unavailable"]);

@@ -1,10 +1,11 @@
 //! The fixtures of the MongoDB suite: a ledger with its balance view, processors whose views and checkpoint
 //! live in MongoDB, commands over any journal, and the waits for the read side to catch up.
+use chrono::{SubsecRound, Utc};
 use cqrsx::{
     command::{executor::StoreCommandExecutor, locks::LockLimits},
     domain::{
         aggregate::Aggregate,
-        command::Decide,
+        command::{CommandId, Decide},
         event::{EventEnvelope, Events},
     },
     journal::{repository::EventRepository, store::EventSourcedStore, wakeup::CommitWakeup},
@@ -99,6 +100,9 @@ pub(crate) fn history(id: &str, values: usize) -> Vec<EventEnvelope<Ledger>> {
         .map(|sequence| EventEnvelope {
             aggregate_id: id.to_owned(),
             sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: Delta(sequence as i32),
             metadata: Default::default(),
         })

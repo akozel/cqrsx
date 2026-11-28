@@ -138,8 +138,11 @@ impl TaskHandlers {
 mod tests {
     use super::*;
     use crate::{
-        command::{CommandError, CommitReport},
-        domain::{command::Decide, event::Events},
+        command::{CommandError, CommitReport, metadata::CommandMetadata},
+        domain::{
+            command::{CommandId, Decide},
+            event::Events,
+        },
         task::{attempt::TaskAttempt, format::TaskFormat},
         worker::{
             TaskResult,
@@ -149,7 +152,7 @@ mod tests {
     };
     use serde::{Deserialize, Serialize};
     use serde_json::json;
-    use std::{collections::HashMap, time::Duration};
+    use std::time::Duration;
 
     #[derive(Default, Serialize, Deserialize)]
     struct Ledger;
@@ -194,8 +197,9 @@ mod tests {
         async fn execute_with_metadata(
             &self,
             _: &String,
+            _: CommandId,
             _: (),
-            _: HashMap<String, String>,
+            _: CommandMetadata,
         ) -> Result<CommitReport<Ledger>, CommandError<Refused>> {
             Err(CommandError::Conflict)
         }

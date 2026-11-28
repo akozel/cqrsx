@@ -31,7 +31,7 @@ use std::{
 
 impl Cqrsx {
     /// Installs the executor of `A` over the framework's journal, with the rules its module registered: one per aggregate
-    /// type, shared by the entry points (`source(..).execute`) and the task handlers (`ctx.execute`).
+    /// type, shared by the entry points (`execute`) and the task handlers (`ctx.execute`).
     pub(crate) fn install_aggregate<A>(&mut self, rules: A::Rules) -> Result<(), BuildError>
     where
         A: Reactions + Clone + 'static,
@@ -221,7 +221,7 @@ mod tests {
         test_support::*,
     };
     use cqrsx::{
-        command::observer::Outcome,
+        command::{metadata::CommandMetadata, observer::Outcome},
         memory::view_repository::MemoryViewRepository,
         projection::processor::{
             config::{DeliveryLimits, ProcessorConfig},
@@ -334,8 +334,7 @@ mod tests {
         // The reactions plan with the budget of each task type's policy.
         let (cqrsx, _) = framework().await;
         let booked = cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         assert_eq!(booked.tasks[0].max_attempts().get(), 3, "the step's budget");
@@ -371,11 +370,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cqrsx.settings().node_name(), Some("node-a"));
-        let ui = cqrsx.source("ui");
-        ui.execute::<Show>(&"s-1".into(), book("A1", "fox")).await.unwrap();
-        ui.execute::<Show>(&"s-1".into(), book("A1", "panda")).await.unwrap_err();
+        cqrsx
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
+            .await
+            .unwrap();
+        cqrsx
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "panda"))
+            .await
+            .unwrap_err();
         cqrsx.run_tasks().await.unwrap();
-        let again = ui.execute::<Wallet>(&"fox".into(), Record { seat: "A1".into() }).await;
+        let again = cqrsx
+            .execute::<Wallet>(&"fox".into(), CommandId::generate(), Record { seat: "A1".into() })
+            .await;
         assert_eq!(again.unwrap_err(), cqrsx::command::CommandError::Rejected(AlreadyRecorded));
         assert_eq!(
             *log.0.lock().unwrap(),
@@ -400,15 +406,17 @@ mod tests {
         };
         let cqrsx = memory_builder().module(shows).module(observers).build().await.unwrap();
         let observer = cqrsx.command_observer::<Show>().unwrap();
-        let metadata = std::collections::HashMap::new();
+        let metadata = CommandMetadata::default();
         observer.observe(&CommandReport {
             aggregate_id: &"s-1".to_owned(),
+            command_id: CommandId::generate(),
             command: &book("A1", "fox"),
             metadata: &metadata,
             outcome: Outcome::Accepted { tasks: &[] },
         });
         observer.observe(&CommandReport {
             aggregate_id: &"s-1".to_owned(),
+            command_id: CommandId::generate(),
             command: &book("A2", "fox"),
             metadata: &metadata,
             outcome: Outcome::Unavailable,

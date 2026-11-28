@@ -29,7 +29,7 @@ hold the read side), Tokio runs background tasks. No binary: `cargo run` is unav
   stores, `StoreChoice`, and the opened stores, `OpenedStores`, one line per store for the executor, the task queue and
   the installation of a view), `settings.rs` with
   `settings/{variables,read}.rs` (the settings; the reading of their variables; the bounds of the values read),
-  `module.rs`, `setup.rs`, `source.rs`,
+  `command.rs`, `module.rs`, `setup.rs`,
   `views.rs`, `memory.rs` (feature `test-utils`: the marker `InMemory` and `MemoryStores`, which opens and installs
   the stores in memory over `cqrsx::memory`),
   `diagnostics.rs` (the framework's own log line);
@@ -100,8 +100,8 @@ checks code against it. The rules apply to new and changed code: old code is not
 defects are fixed wherever found.
 
 Application code on cqrsx (the demo) follows `.claude/rules/cqrsx-application.md`: modules, aggregates, tasks, command
-ids and entry points. It is the one place of these rules: a decision about how an application uses cqrsx becomes a rule
-there in the same change, a changed decision edits its rule, and the code follows the file.
+ids, events and metadata, and entry points. It is the one place of these rules: a decision about how an application uses
+cqrsx becomes a rule there in the same change, a changed decision edits its rule, and the code follows the file.
 
 ## Tests and coverage
 

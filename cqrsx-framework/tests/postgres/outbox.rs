@@ -55,8 +55,11 @@ fn serialized_event(sequence: usize, value: &str) -> SerializedEvent {
         aggregate_type: StreamAggregate::TYPE.to_owned(),
         event_type: event.event_type().to_owned(),
         event_version: event.event_version().to_owned(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
         payload: serde_json::to_value(event).expect("test event must serialize"),
-        metadata: json!({ "correlation_id": format!("correlation-{sequence}") }),
+        metadata: json!({ "tenant": format!("tenant-{sequence}") }),
     }
 }
 

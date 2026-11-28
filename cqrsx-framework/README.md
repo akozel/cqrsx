@@ -37,7 +37,7 @@ in the fan's wallet, a second task mails it, and the hall view catches up. It ru
 ```rust
 use cqrsx::{
     command::CommandError,
-    domain::{aggregate::Aggregate, command::{Command, Decide}, event::{Event, EventEnvelope, Events}, rejection::Rejection},
+    domain::{aggregate::Aggregate, command::{Command, CommandId, Decide}, event::{Event, EventEnvelope, Events}, rejection::Rejection},
     reactions::{Decided, Reactions, Then},
     task::{Task, policy::{RetryPause, TaskPolicy}},
     view::View,
@@ -277,7 +277,7 @@ async fn main() {
         .module(box_office).module(wallets)
         .provide(mail).build().await.unwrap();
     let booking_id = Uuid::now_v7();
-    cqrsx.source("ui").execute::<Show>(&"show-1".into(), BookSeat {
+    cqrsx.execute::<Show>(&"show-1".into(), CommandId::generate(), BookSeat {
         seat: "A1".into(), fan: "fox".into(), booking_id,
     }).await.unwrap();
     assert_eq!(cqrsx.run_tasks().await.unwrap(), 2); // record the ticket, then mail it
@@ -288,6 +288,12 @@ async fn main() {
     assert_eq!(hall.view.seats.get("A1").map(String::as_str), Some("fox"));
 }
 ```
+
+A command enters through `Cqrsx::execute::<A>(&id, command_id, command)`: the entry point of the application gives the
+id of the command (from a header, the body of a request or its own generator, `CommandId::generate()`). The command
+starts a chain, so its correlation id is its own id, and every event it commits stores the command id, the correlation
+id and the time it was written. `cqrsx.with_metadata([("trace_id", trace_id)]).execute::<A>(..)` also stores the
+application's metadata with each of those events; the framework neither reads it nor names its keys.
 
 ## Running on PostgreSQL
 
@@ -469,9 +475,17 @@ gives. MongoDB needs nothing: a collection appears with its first document. At s
 opened for every table it will use with its columns, and MongoDB for the collections of its database: a schema not
 applied, a table of a view not created or a store that refuses fails the build instead of every command after the
 start. Pools and a client the application hands over (`postgres_pools`, `mongodb_client`) are its own and are not asked.
-`events` and `snapshots` carry no unique key but their primary keys, whatever these are named: a unique violation on
-either table is the race of two writers, and the command is retried; a unique index of one's own there would turn its
-violations into retries and a conflict.
+`events` keeps the id of the committing command (`command_id`), the id of the first command of its chain
+(`correlation_id`) and the time of the write (`recorded_at`) in columns of their own; its `metadata` is the
+application's map alone. `events` has two unique keys: its primary key `(aggregate_type, aggregate_id, sequence)`,
+which two writers of one aggregate race for (the second finds its sequence taken), and the unique index
+`events_command_idx` over `(aggregate_type, aggregate_id, command_id)`, which keeps one event of an aggregate per
+command. A write that breaks either key (or a unique key of `snapshots`) writes nothing and is a conflict: the command
+is retried, and when its attempts are used up it is answered as a conflict. At start the framework looks for a valid
+unique index over exactly the columns `aggregate_type`, `aggregate_id` and `command_id`, by its columns and not by its
+name (in any order; not partial, without an expression or included columns); without it the build fails as the
+configuration, with the text `no unique index on (aggregate_type, aggregate_id, command_id)`. A unique index of one's
+own on `events` or `snapshots` turns its violations into the same retries and conflict.
 
 ### Retrying a failed task
 

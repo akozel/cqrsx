@@ -1,9 +1,9 @@
 //! The modules of `modules.rs` on the framework over PostgreSQL 18.6, with their views in MongoDB 8.2 or in PostgreSQL:
 //! a command, the task its reaction published, the command of the task's chain, the view; the pools the framework opens.
 use crate::{database::Database, modules::*};
-use cqrsx::view::repository::StoredView;
 #[cfg(feature = "operation-utils")]
-use cqrsx::{command::causation::CORRELATION_ID, journal::feed::Position};
+use cqrsx::journal::feed::Position;
+use cqrsx::{domain::command::CommandId, view::repository::StoredView};
 use cqrsx_fixtures::mongo::Mongo;
 #[cfg(feature = "operation-utils")]
 use cqrsx_framework::views::JournalTotals;
@@ -58,10 +58,9 @@ pub(crate) fn variables(url: String, read_db: String) -> impl Fn(&str) -> Option
 async fn book_and_follow_the_chain(cqrsx: &Cqrsx, outbox: &Outbox) {
     let booking_id = Uuid::now_v7();
     let booked = cqrsx
-        .source("ui")
-        .execute_with_id::<Show>(
-            booking_id,
+        .execute::<Show>(
             &"s-1".into(),
+            booking_id.into(),
             BookSeat {
                 seat: "A1".into(),
                 fan: "fox".into(),
@@ -84,7 +83,21 @@ async fn book_and_follow_the_chain(cqrsx: &Cqrsx, outbox: &Outbox) {
     #[cfg(feature = "operation-utils")]
     {
         let recorded = cqrsx.history::<Wallet>(&"fox".into()).await.unwrap();
-        assert_eq!(recorded[0].metadata[CORRELATION_ID], booking_id.to_string(), "one chain");
+        assert_eq!(recorded[0].correlation_id, CommandId::from(booking_id), "one chain");
+        assert_ne!(
+            recorded[0].command_id, recorded[0].correlation_id,
+            "the step is a command of its own"
+        );
+        let booking = cqrsx.history::<Show>(&"s-1".into()).await.unwrap();
+        assert_eq!(
+            (booking[0].command_id, booking[0].correlation_id),
+            (CommandId::from(booking_id), CommandId::from(booking_id)),
+            "the booking starts the chain"
+        );
+        assert!(
+            booking[0].recorded_at <= recorded[0].recorded_at,
+            "the step is written after the booking"
+        );
     }
     assert_eq!(cqrsx.run_tasks().await.unwrap(), 0, "nothing more is due");
     cqrsx.catch_up().await.unwrap();
@@ -114,10 +127,9 @@ async fn book_and_follow_the_chain(cqrsx: &Cqrsx, outbox: &Outbox) {
 
     let booking_id = Uuid::now_v7();
     cqrsx
-        .source("ui")
-        .execute_with_id::<Show>(
-            booking_id,
+        .execute::<Show>(
             &"s-2".into(),
+            booking_id.into(),
             BookSeat {
                 seat: "B1".into(),
                 fan: "owl".into(),
@@ -253,8 +265,7 @@ async fn a_view_added_later_applies_the_journal_from_its_start() {
             booking_id,
         };
         without_views
-            .source("ui")
-            .execute_with_id::<Show>(booking_id, &"s-1".into(), book)
+            .execute::<Show>(&"s-1".into(), booking_id.into(), book)
             .await
             .unwrap();
     }
@@ -425,6 +436,44 @@ async fn a_schema_not_applied_fails_the_build_as_the_configuration() {
     database.close().await;
 }
 
+/// G1: a database without the unique index of the commands of an aggregate fails the build as the configuration, naming
+/// the three columns; with the index under another name the build goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_database_without_the_unique_index_of_the_commands_fails_the_build_as_the_configuration() {
+    let database = Database::new().await;
+    let outbox = Arc::new(Outbox::default());
+    let build = || {
+        framework(url(&database), "unused".into(), &outbox)
+            .projections(InMemory)
+            .build()
+    };
+    sqlx::raw_sql("DROP INDEX events_command_idx")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let refused = build().await.err().unwrap();
+    assert!(
+        matches!(
+            refused,
+            BuildError::Postgres(PostgresOpenError::Schema { table: "events", .. })
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .to_string()
+            .contains("no unique index on (aggregate_type, aggregate_id, command_id)"),
+        "{refused}"
+    );
+    assert_eq!(refused.cause(), FailureCause::Configuration);
+    sqlx::raw_sql("CREATE UNIQUE INDEX commands_of_aggregates ON events (aggregate_type, aggregate_id, command_id)")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    drop(build().await.unwrap());
+    database.close().await;
+}
+
 /// A database that refuses the password or does not exist, and a MongoDB that refuses the credentials, are the
 /// configuration, which a new start does not mend; a database that does not answer in time is a failure of the moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -513,9 +562,9 @@ async fn the_process_runs_the_tasks_on_postgres_until_the_signal() {
             .unwrap(),
     );
     cqrsx
-        .source("ui")
         .execute::<Show>(
             &"s-1".into(),
+            CommandId::generate(),
             BookSeat {
                 seat: "A1".into(),
                 fan: "fox".into(),

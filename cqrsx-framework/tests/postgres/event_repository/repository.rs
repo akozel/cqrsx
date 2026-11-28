@@ -3,7 +3,7 @@ use cqrsx::journal::snapshot::SerializedSnapshot;
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 use super::support::Database;
 use super::support::repository::*;
-use crate::event;
+use crate::{CommandId, SubsecRound, Utc, event, stamp};
 use cqrsx::journal::{PersistenceError, serialized_event::SerializedEvent};
 use sqlx::postgres::PgPoolOptions;
 
@@ -49,7 +49,7 @@ impl cqrsx::domain::command::Decide<History> for i32 {
 async fn snapshot_command_applies_one_event_once() {
     let db = Database::new().await;
     let executor = crate::support::executor::<History>(&db.pool, 1, ());
-    executor.execute(&"history".into(), 7).await.unwrap();
+    executor.execute(&"history".into(), CommandId::generate(), 7).await.unwrap();
     let store = EventSourcedStore::<_, History>::new(PostgresEventRepository::new(db.pool.clone()))
         .with_snapshots(std::num::NonZeroUsize::MIN);
     assert_eq!(store.load_events("history").await.unwrap().len(), 1);
@@ -295,7 +295,6 @@ use cqrsx::journal::AggregateStore;
 use cqrsx::journal::store::EventSourcedStore;
 use cqrsx::journal::upcaster::NumericVersionUpcaster;
 use serde_json::Value;
-use std::collections::HashMap;
 async fn simple_commit_and_load_test(aggregate_store: EventSourcedStore<PostgresEventRepository, Customer>) {
     let id = uuid::Uuid::new_v4().to_string();
     assert_eq!(0, aggregate_store.load_events(id.as_str()).await.unwrap().len());
@@ -303,16 +302,25 @@ async fn simple_commit_and_load_test(aggregate_store: EventSourcedStore<Postgres
 
     aggregate_store
         .commit(
-            vec![
-                CustomerEvent::NameAdded {
-                    name: "test_event_A".to_string(),
-                },
-                CustomerEvent::EmailUpdated {
-                    new_email: "email A".to_string(),
-                },
-            ],
+            vec![CustomerEvent::NameAdded {
+                name: "test_event_A".to_string(),
+            }],
             context,
-            HashMap::default(),
+            stamp(),
+            &[],
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(1, aggregate_store.load_events(id.as_str()).await.unwrap().len());
+    let context = aggregate_store.load_aggregate(id.as_str()).await.unwrap();
+    aggregate_store
+        .commit(
+            vec![CustomerEvent::EmailUpdated {
+                new_email: "email A".to_string(),
+            }],
+            context,
+            stamp(),
             &[],
         )
         .await
@@ -327,7 +335,7 @@ async fn simple_commit_and_load_test(aggregate_store: EventSourcedStore<Postgres
                 new_email: "email B".to_string(),
             }],
             context,
-            HashMap::default(),
+            stamp(),
             &[],
         )
         .await
@@ -355,13 +363,17 @@ async fn commit_and_load_events() {
 async fn upcasted_event() {
     let db = Database::new().await;
     let pool = db.pool.clone();
-    sqlx::query("INSERT INTO events VALUES ($1, $2, 1, 'NameAdded', '0.1.0', $3, '{}')")
-        .bind("Customer")
-        .bind("previous_event_in_need_of_upcast")
-        .bind(serde_json::json!({"NameAdded": {"legacy_name": "original"}}))
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, \
+         recorded_at, payload, metadata) \
+         VALUES ($1, $2, 1, 'NameAdded', '0.1.0', gen_random_uuid(), gen_random_uuid(), now(), $3, '{}')",
+    )
+    .bind("Customer")
+    .bind("previous_event_in_need_of_upcast")
+    .bind(serde_json::json!({"NameAdded": {"legacy_name": "original"}}))
+    .execute(&pool)
+    .await
+    .unwrap();
     let upcaster = NumericVersionUpcaster::try_new(
         "NameAdded",
         "1.0.1",
@@ -395,6 +407,9 @@ async fn a_repository_without_an_outbox_refuses_tasks_before_any_statement() {
         aggregate_type: "history".into(),
         event_type: "delta".into(),
         event_version: "1".into(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
         payload: serde_json::json!(1),
         metadata: serde_json::json!({}),
     };

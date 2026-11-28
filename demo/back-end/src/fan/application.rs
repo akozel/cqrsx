@@ -23,10 +23,11 @@ mod tests {
     };
     use crate::fan::domain::{Fan, FanCommand, FanError};
     use cqrsx::{
-        command::{CommandError, CommandExecutor, CommitReport},
+        command::{CommandError, CommandExecutor, CommitReport, metadata::CommandMetadata},
+        domain::command::CommandId,
         worker::TaskResult,
     };
-    use std::{collections::HashMap, sync::Arc};
+    use std::sync::Arc;
     use uuid::Uuid;
 
     type Answer = Result<CommitReport<Fan>, CommandError<FanError>>;
@@ -41,8 +42,9 @@ mod tests {
         async fn execute_with_metadata(
             &self,
             _: &crate::shared::domain::FanLedgerId,
+            _: CommandId,
             _: FanCommand,
-            _: HashMap<String, String>,
+            _: CommandMetadata,
         ) -> Answer {
             (self.0)()
         }

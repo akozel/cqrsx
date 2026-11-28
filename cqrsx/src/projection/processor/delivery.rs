@@ -430,8 +430,10 @@ impl<A: Aggregate> Drop for KeyLane<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::command::CommandId;
     use crate::journal::store::tests::{TestAggregate, TestEvents};
     use async_trait::async_trait;
+    use chrono::{SubsecRound, Utc};
     use std::{
         collections::HashSet,
         future::Future,
@@ -448,6 +450,9 @@ mod tests {
             .map(|sequence| EventEnvelope {
                 aggregate_id: aggregate_id.to_owned(),
                 sequence,
+                command_id: CommandId::generate(),
+                correlation_id: CommandId::generate(),
+                recorded_at: Utc::now().trunc_subsecs(6),
                 payload: TestEvents::SomethingWasDone,
                 metadata: HashMap::new(),
             })

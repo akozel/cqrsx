@@ -11,15 +11,15 @@ use axum::{
     Json,
     extract::{Path, State, rejection::JsonRejection},
 };
+use cqrsx::domain::command::CommandId;
 use cqrsx_framework::Cqrsx;
 use request::ConcertCommandRequest;
 use response::ConcertCommandResponse;
 use serde_json::Value;
 use std::sync::Arc;
-use uuid::Uuid;
 
-/// The command goes to the framework from the source `ui`: its id is chosen here, so that every answer names it, and is
-/// the id of a booking and a cancellation.
+/// The command goes to the framework with an id chosen here, so that every answer names it; the same id is the id of a
+/// booking and a cancellation.
 pub async fn handle(
     State(cqrsx): State<Arc<Cqrsx>>,
     Path(concert_id): Path<String>,
@@ -27,12 +27,11 @@ pub async fn handle(
 ) -> Result<ConcertCommandResponse, ApiError> {
     let concert_id = parse_concert_id(&concert_id)?;
     let request = ConcertCommandRequest::from_body(body)?;
-    let command_id = Uuid::now_v7();
-    let command = request.into_command(command_id)?;
+    let command_id = CommandId::generate();
+    let command = request.into_command(command_id.into())?;
     let outcome = cqrsx
-        .source("ui")
-        .execute_with_id::<Concert>(command_id, &concert_id, command)
+        .execute::<Concert>(&concert_id, command_id, command)
         .await
         .map(|report| report.tasks.iter().map(|task| task.format().to_string()).collect());
-    Ok(ConcertCommandResponse::new(command_id, concert_id, outcome))
+    Ok(ConcertCommandResponse::new(command_id.into(), concert_id, outcome))
 }

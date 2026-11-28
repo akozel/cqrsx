@@ -4,12 +4,13 @@ use crate::{
     concert::domain::{Concert, ConcertEvent},
     shared::{application::StorageError, domain::ConcertId},
 };
+use chrono::{DateTime, Utc};
 use cqrsx::domain::{
     aggregate::Aggregate,
+    command::CommandId,
     event::{EventEnvelope, Events},
 };
 use cqrsx_framework::Cqrsx;
-use std::collections::HashMap;
 
 /// One event of a concert's history: its place in it, what it was and when it was recorded.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,8 +19,12 @@ pub struct RecordedEvent {
     /// The name of the event's kind, as the journal stores it.
     pub event_type: &'static str,
     pub payload: ConcertEvent,
-    /// What the framework recorded with the event: the command, the correlation, the source, the instant.
-    pub metadata: HashMap<String, String>,
+    /// The command that committed the event.
+    pub command_id: CommandId,
+    /// The first command of the chain the command belongs to.
+    pub correlation_id: CommandId,
+    /// The instant the attempt that committed the event wrote it.
+    pub recorded_at: DateTime<Utc>,
 }
 
 impl RecordedEvent {
@@ -28,13 +33,10 @@ impl RecordedEvent {
             sequence: envelope.sequence,
             event_type: envelope.payload.event_type(),
             payload: envelope.payload,
-            metadata: envelope.metadata,
+            command_id: envelope.command_id,
+            correlation_id: envelope.correlation_id,
+            recorded_at: envelope.recorded_at,
         }
-    }
-
-    /// The instant the framework recorded the event at, as it wrote it.
-    pub fn recorded_at(&self) -> Option<&str> {
-        self.metadata.get("recorded_at").map(String::as_str)
     }
 }
 
@@ -95,19 +97,22 @@ mod tests {
         testing::test_app,
     };
     use chrono::NaiveDate;
+    use cqrsx::domain::command::CommandId;
     use uuid::Uuid;
 
-    /// A concert with three events: the announcement and two bookings.
-    async fn booked_concert() -> (Cqrsx, ConcertId) {
+    /// A concert with three events: the announcement and two bookings, with the ids of the commands that made them.
+    async fn booked_concert() -> (Cqrsx, ConcertId, Vec<CommandId>) {
         let (cqrsx, _) = test_app().await;
         let concert_id = ConcertId::parse("c-1").unwrap();
-        let ui = cqrsx.source("ui");
+        let mut command_ids = Vec::new();
         let announce = AnnounceConcert {
             artist: "A".into(),
             city: "C".into(),
             date: NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
         };
-        ui.execute::<Concert>(&concert_id, ConcertCommand::AnnounceConcert(announce))
+        command_ids.push(CommandId::generate());
+        cqrsx
+            .execute::<Concert>(&concert_id, command_ids[0], ConcertCommand::AnnounceConcert(announce))
             .await
             .unwrap();
         for (seat, fan) in [("A1", "fox"), ("A2", "panda")] {
@@ -117,32 +122,37 @@ mod tests {
                 fan_name: fan.into(),
                 booking_id: Uuid::now_v7(),
             };
-            ui.execute::<Concert>(&concert_id, ConcertCommand::BookSeat(book))
+            let command_id = CommandId::generate();
+            command_ids.push(command_id);
+            cqrsx
+                .execute::<Concert>(&concert_id, command_id, ConcertCommand::BookSeat(book))
                 .await
                 .unwrap();
         }
-        (cqrsx, concert_id)
+        (cqrsx, concert_id, command_ids)
     }
 
     #[tokio::test]
     async fn the_timeline_lists_every_event_with_its_place_and_kind() {
-        let (cqrsx, concert_id) = booked_concert().await;
+        let (cqrsx, concert_id, command_ids) = booked_concert().await;
         let timeline = timeline(&cqrsx, &concert_id).await.unwrap();
         let rows: Vec<(usize, &str)> = timeline.iter().map(|event| (event.sequence, event.event_type)).collect();
         assert_eq!(rows, [(1, "ConcertAnnounced"), (2, "SeatBooked"), (3, "SeatBooked")]);
         assert!(matches!(timeline[0].payload, ConcertEvent::ConcertAnnounced(_)));
-        assert!(timeline.iter().all(|event| event.metadata.contains_key("command_id")));
-        assert_eq!(
-            timeline[1].recorded_at(),
-            timeline[1].metadata.get("recorded_at").map(String::as_str)
+        let recorded: Vec<CommandId> = timeline.iter().map(|event| event.command_id).collect();
+        assert_eq!(recorded, command_ids, "every event names the command that committed it");
+        assert!(
+            timeline.iter().all(|event| event.correlation_id == event.command_id),
+            "a command of a user starts its chain"
         );
+        assert!(timeline.windows(2).all(|pair| pair[0].recorded_at <= pair[1].recorded_at));
         let unknown = ConcertId::parse("c-9").unwrap();
         assert!(super::timeline(&cqrsx, &unknown).await.unwrap().is_empty());
     }
 
     #[tokio::test]
     async fn the_state_after_an_event_holds_the_events_up_to_it_and_no_more() {
-        let (cqrsx, concert_id) = booked_concert().await;
+        let (cqrsx, concert_id, _) = booked_concert().await;
         let at = state_at(&cqrsx, &concert_id, 2).await.unwrap().unwrap();
         assert_eq!((at.concert_id.as_str(), at.event.sequence, at.last_sequence), ("c-1", 2, 3));
         assert_eq!(at.concert.bookings().len(), 1);
@@ -155,7 +165,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_state_exists_before_the_first_event_after_the_last_or_for_an_unknown_concert() {
-        let (cqrsx, concert_id) = booked_concert().await;
+        let (cqrsx, concert_id, _) = booked_concert().await;
         for sequence in [0, 4] {
             assert_eq!(state_at(&cqrsx, &concert_id, sequence).await.unwrap(), None, "{sequence}");
         }

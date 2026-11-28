@@ -597,8 +597,7 @@ mod tests {
             "the dependency `alloc::string::String` is not provided"
         );
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         cqrsx.run_tasks().await.unwrap();

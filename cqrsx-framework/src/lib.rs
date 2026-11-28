@@ -6,6 +6,7 @@ compile_error!("cqrsx-framework needs a store: the feature `event-store-postgres
 #[cfg(feature = "axum")]
 pub mod axum;
 pub mod build;
+pub mod command;
 mod diagnostics;
 // The stores in memory and their marker `InMemory`: the feature `test-utils` only.
 #[cfg(feature = "test-utils")]
@@ -20,7 +21,6 @@ pub mod postgres;
 pub mod process;
 pub mod settings;
 pub mod setup;
-pub mod source;
 mod stores;
 #[cfg(test)]
 mod test_support;
@@ -194,7 +194,10 @@ mod tests {
         assert!(printed.starts_with(&head), "{printed}");
         assert!(printed.contains("dispatcher: Some(TaskDispatcher {"), "{printed}");
         assert!(!printed.contains("://"), "no URL of a store: {printed}");
-        assert_eq!(format!("{:?}", cqrsx.source("ui")), r#"Source { source: "ui", .. }"#);
+        assert_eq!(
+            format!("{:?}", cqrsx.with_metadata([("trace_id", "t-1")])),
+            r#"CommandMetadataScope { keys: ["trace_id"], .. }"#
+        );
         assert_eq!(format!("{:?}", cqrsx.view::<Hall>()), "ViewQuery { registered: true, .. }");
         assert_eq!(format!("{:?}", cqrsx.view::<String>()), "ViewQuery { registered: false, .. }");
         assert_eq!(
@@ -208,8 +211,7 @@ mod tests {
         let (cqrsx, _) = framework().await;
         for seat in ["A1", "A2"] {
             cqrsx
-                .source("ui")
-                .execute::<Show>(&"s-1".into(), book(seat, "fox"))
+                .execute::<Show>(&"s-1".into(), CommandId::generate(), book(seat, "fox"))
                 .await
                 .unwrap();
         }

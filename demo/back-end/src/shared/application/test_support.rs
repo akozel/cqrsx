@@ -6,12 +6,16 @@ use crate::shared::application::{
 };
 use async_trait::async_trait;
 use cqrsx::{
-    command::planner::{Decision, TaskPlanError, TaskPlanner},
-    domain::aggregate::Aggregate,
+    command::{
+        causation::Causation,
+        planner::{Decision, TaskPlanError, TaskPlanner},
+    },
+    domain::{aggregate::Aggregate, command::CommandId},
     task::NewTask,
     worker::{TaskResult, context::TaskContext},
 };
 use std::{collections::HashMap, sync::Mutex};
+use uuid::Uuid;
 
 /// A mail service that records every letter, with the id of the task that sent it, and answers `answer`.
 pub struct RecordingMailer {
@@ -67,6 +71,12 @@ pub fn plan<A: Aggregate, P: TaskPlanner<A>>(
     event: &A::Event,
 ) -> Result<Vec<NewTask>, TaskPlanError> {
     let state = A::default();
+    let command_id = CommandId::from(Uuid::nil());
+    let causation = Causation {
+        command_id,
+        correlation_id: command_id,
+        causation_id: Uuid::nil(),
+    };
     planner.plan(&Decision {
         aggregate_id,
         before: &state,
@@ -74,7 +84,7 @@ pub fn plan<A: Aggregate, P: TaskPlanner<A>>(
         command,
         event,
         metadata: &HashMap::new(),
-        causation: None,
+        causation: &causation,
     })
 }
 

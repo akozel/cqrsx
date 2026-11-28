@@ -5,8 +5,11 @@ use std::collections::HashMap;
 use cqrsx::command::CommandError;
 use cqrsx::command::executor::StoreCommandExecutor;
 use cqrsx::command::locks::LockLimits;
+use cqrsx::command::metadata::CommandMetadata;
 use cqrsx::command::retry::AggregateConflictRetryPolicy;
+use cqrsx::domain::command::CommandId;
 use cqrsx::journal::AggregateStore;
+use cqrsx::journal::EventStamp;
 use cqrsx::journal::store::EventSourcedStore;
 use cqrsx::memory::event_repository::MemoryEventRepository;
 
@@ -24,15 +27,22 @@ async fn framework_test() {
     );
     let uuid = uuid::Uuid::new_v4().to_string();
     let id = uuid.clone();
-    let metadata = metadata();
+    let metadata = CommandMetadata::default().with_entries(entries());
+    let command_id = CommandId::generate();
     let committed = cqrsx
         .execute_with_metadata(
             &id,
+            command_id,
             TestCommand::ConfirmTest(ConfirmTest { test_name: uuid.clone() }),
             metadata,
         )
         .await
         .unwrap();
+    assert_eq!(
+        (committed.events[0].command_id, committed.events[0].correlation_id),
+        (command_id, command_id)
+    );
+    assert_eq!(committed.events[0].metadata, entries());
 
     assert_eq!(1, aggregate_store.load_events(&id).await.unwrap().len());
     assert_eq!(committed.events.iter().map(|e| e.sequence).collect::<Vec<_>>(), [1]);
@@ -42,6 +52,7 @@ async fn framework_test() {
     let committed = cqrsx
         .execute(
             &id,
+            CommandId::generate(),
             TestCommand::ConfirmTest(ConfirmTest {
                 test_name: test.to_string(),
             }),
@@ -57,6 +68,7 @@ async fn framework_test() {
     let err = cqrsx
         .execute(
             &id,
+            CommandId::generate(),
             TestCommand::ConfirmTest(ConfirmTest {
                 test_name: test.to_string(),
             }),
@@ -117,11 +129,19 @@ mod contracts {
             }
             self.inner.load_aggregate(id).await
         }
+        async fn sequence_of_command(
+            &self,
+            id: &str,
+            command_id: CommandId,
+        ) -> Result<Option<usize>, cqrsx::journal::PersistenceError> {
+            self.inner.sequence_of_command(id, command_id).await
+        }
+
         async fn commit(
             &self,
             events: Vec<Delta>,
             context: Self::Context,
-            metadata: HashMap<String, String>,
+            stamp: EventStamp,
             tasks: &[NewTask],
         ) -> Result<Vec<EventEnvelope<Ledger>>, cqrsx::journal::PersistenceError> {
             self.calls.lock().unwrap().push("commit");
@@ -130,7 +150,7 @@ mod contracts {
             if self.failure == Some("commit") {
                 return Err(cqrsx::journal::PersistenceError::Conflict);
             }
-            self.inner.commit(events, context, metadata, tasks).await
+            self.inner.commit(events, context, stamp, tasks).await
         }
     }
     /// An executor over `store` with one attempt per command that wakes `wakeup` after a commit with an event.
@@ -157,9 +177,15 @@ mod contracts {
             AggregateConflictRetryPolicy::default(),
             LockLimits::default(),
         );
-        let metadata = HashMap::from([("trace".into(), "данные 🦀".into())]);
+        let entries = HashMap::from([("trace".to_owned(), "данные 🦀".to_owned())]);
+        let command_id = CommandId::generate();
         let events = framework
-            .execute_with_metadata(&"account".into(), Command::Adjust(5), metadata.clone())
+            .execute_with_metadata(
+                &"account".into(),
+                command_id,
+                Command::Adjust(5),
+                CommandMetadata::default().with_entries(entries.clone()),
+            )
             .await
             .unwrap()
             .events;
@@ -169,7 +195,8 @@ mod contracts {
             assert_eq!(event.aggregate_id, "account");
             assert_eq!(event.sequence, i + 1);
             assert_eq!(event.payload, Delta([5][i]));
-            assert_eq!(event.metadata, metadata);
+            assert_eq!((event.command_id, event.correlation_id), (command_id, command_id));
+            assert_eq!(event.metadata, entries);
         }
     }
     #[tokio::test]
@@ -191,7 +218,7 @@ mod contracts {
             // A processor waiting for the next commit, as it would be at its poll.
             let mut woken = pin!(wakeup.wait());
             assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
-            let result = executor.execute(&"account".into(), command).await;
+            let result = executor.execute(&"account".into(), CommandId::generate(), command).await;
             match failure {
                 Some("load") => assert_eq!(result, Err(CommandError::Unavailable)),
                 Some("commit") => assert_eq!(result, Err(CommandError::Conflict)),

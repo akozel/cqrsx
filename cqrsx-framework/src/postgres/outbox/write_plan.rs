@@ -111,7 +111,7 @@ fn invalid_write(reason: WriteValidationError) -> PersistenceError {
     PersistenceError::Unexpected(Box::new(reason))
 }
 fn validate_bind_count(tasks: usize, snapshot_binds: usize) -> Result<(), PersistenceError> {
-    const EVENT_BINDS: usize = 7;
+    const EVENT_BINDS: usize = 10;
     const TASK_BINDS: usize = 11;
     let count = tasks
         .checked_mul(TASK_BINDS)
@@ -130,6 +130,8 @@ fn checked_bigint(sequence: usize) -> Result<i64, PersistenceError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Utc;
+    use cqrsx::domain::command::CommandId;
     use serde_json::json;
 
     fn event(sequence: usize) -> SerializedEvent {
@@ -139,6 +141,9 @@ mod tests {
             aggregate_type: "test".into(),
             event_type: "recorded".into(),
             event_version: "1".into(),
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now(),
             payload: json!({}),
             metadata: json!({}),
         }
@@ -258,8 +263,8 @@ mod tests {
     #[test]
     fn rejects_batches_over_the_postgres_bind_limit() {
         assert!(validate_bind_count(1, 6).is_ok());
-        assert!(validate_bind_count(5_957, 0).is_ok());
-        assert!(matches!(validate_bind_count(5_958, 0), Err(PersistenceError::Unexpected(_))));
+        assert!(validate_bind_count(5_956, 0).is_ok());
+        assert!(matches!(validate_bind_count(5_957, 0), Err(PersistenceError::Unexpected(_))));
         assert!(validate_bind_count(usize::MAX, 0).is_err());
         // Snapshot binds count toward the same statement limit as the tasks.
         for snapshot_binds in [5, 6] {
@@ -270,7 +275,7 @@ mod tests {
 
     #[test]
     fn postgres_bind_limit_has_no_exact_boundary_for_supported_snapshot_shapes() {
-        // SQL binds seven event fields and eleven fields per task. The only
+        // SQL binds ten event fields and eleven fields per task. The only
         // caller supplies these three snapshot shapes; none can total 65535.
         let limit = usize::from(u16::MAX);
         let task = NewTask::from_payload(cqrsx::task::format::TaskFormat::try_new("test", 1).unwrap(), json!({})).unwrap();
@@ -298,7 +303,7 @@ mod tests {
         ] {
             let snapshot = SnapshotWrite::try_new(update.clone()).unwrap();
             assert_eq!(snapshot.bind_count(), expected_binds);
-            let fixed_binds = 7 + expected_binds;
+            let fixed_binds = 10 + expected_binds;
             assert_ne!((limit - fixed_binds) % 11, 0);
             let largest_valid_tasks = (limit - fixed_binds) / 11;
             assert!(validate_bind_count(largest_valid_tasks, snapshot.bind_count()).is_ok());

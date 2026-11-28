@@ -28,9 +28,12 @@ use cqrsx::{
         metadata::CommandMetadata,
         observer::{CommandObserver, CommandReport, Outcome},
     },
-    domain::event::{EventEnvelope, Events},
+    domain::{
+        command::CommandId,
+        event::{EventEnvelope, Events},
+    },
     journal::{
-        AggregateStore, PersistenceError,
+        AggregateStore, EventStamp, PersistenceError,
         feed::Position,
         store::{CommittedAggregate, EventSourcedStore},
     },
@@ -104,7 +107,7 @@ use encore_backend::{
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -456,10 +459,10 @@ async fn the_activity_feed_has_thirteen_kinds_with_the_golden_fields() {
         city: "Tbilisi".into(),
         date: NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
     });
-    let booking = CommandMetadata::root("ui");
-    let book = book("B4", "fox", &booking);
+    let booking = CommandId::generate();
+    let book = book("B4", "fox", booking);
     let concert_id = concert();
-    let metadata = booking.to_map();
+    let metadata = CommandMetadata::default();
     for (command, outcome) in [
         (&book, Outcome::Accepted { tasks: &[task] }),
         (&announce, Outcome::Accepted { tasks: &[] }),
@@ -470,6 +473,7 @@ async fn the_activity_feed_has_thirteen_kinds_with_the_golden_fields() {
         commands.observe(&CommandReport::<Concert> {
             aggregate_id: &concert_id,
             command,
+            command_id: booking,
             metadata: &metadata,
             outcome,
         });
@@ -628,17 +632,21 @@ impl AggregateStore<Concert> for Switched {
         self.inner.load_aggregate(id).await
     }
 
+    async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
+        self.inner.sequence_of_command(id, command_id).await
+    }
+
     async fn commit(
         &self,
         events: Vec<ConcertEvent>,
         context: Self::Context,
-        metadata: HashMap<String, String>,
+        stamp: EventStamp,
         tasks: &[NewTask],
     ) -> Result<Vec<EventEnvelope<Concert>>, PersistenceError> {
         if self.conflict.load(Ordering::SeqCst) {
             return Err(PersistenceError::Conflict);
         }
-        self.inner.commit(events, context, metadata, tasks).await
+        self.inner.commit(events, context, stamp, tasks).await
     }
 }
 
@@ -671,16 +679,16 @@ impl Feed {
     }
 
     /// Runs `command` on the concert.
-    async fn concert(&self, command: ConcertCommand, metadata: CommandMetadata) {
-        let _ = self
-            .concerts
-            .execute_with_metadata(&concert(), command, metadata.to_map())
-            .await;
+    async fn concert(&self, command_id: CommandId, command: ConcertCommand) {
+        let _ = self.concerts.execute(&concert(), command_id, command).await;
     }
 
     /// Runs `command` on Fox's ledger for the concert.
-    async fn fan(&self, command: FanCommand, metadata: CommandMetadata) {
-        let _ = self.fans.execute_with_metadata(&ledger(), command, metadata.to_map()).await;
+    async fn fan(&self, command_id: CommandId, command: FanCommand, metadata: CommandMetadata) {
+        let _ = self
+            .fans
+            .execute_with_metadata(&ledger(), command_id, command, metadata)
+            .await;
     }
 }
 
@@ -693,51 +701,50 @@ fn ledger() -> FanLedgerId {
     FanLedgerId::new(&fan(), &concert())
 }
 
-fn book(seat: &str, fan_id: &str, metadata: &CommandMetadata) -> ConcertCommand {
+fn book(seat: &str, fan_id: &str, command_id: CommandId) -> ConcertCommand {
     ConcertCommand::BookSeat(BookSeat {
         seat: seat.into(),
         fan_id: FanId::parse(fan_id).unwrap(),
         fan_name: fan_id.to_uppercase(),
-        booking_id: metadata.causation.command_id,
+        booking_id: command_id.into(),
     })
 }
 
-fn cancel(seat: &str, fan_id: &str, metadata: &CommandMetadata) -> ConcertCommand {
+fn cancel(seat: &str, fan_id: &str, command_id: CommandId) -> ConcertCommand {
     ConcertCommand::CancelBooking(CancelBooking {
         seat: seat.into(),
         fan_id: FanId::parse(fan_id).unwrap(),
-        cancellation_id: metadata.causation.command_id,
+        cancellation_id: command_id.into(),
     })
 }
 
-/// The metadata of the command a task of `payload` issues, in the causation chain of `cause`.
-fn step<P: Task + Serialize>(payload: &P, cause: &CommandMetadata) -> CommandMetadata {
+/// The metadata of the command a task of `payload` issues, in the chain of the command `cause`.
+fn step<P: Task + Serialize>(payload: &P, cause: CommandId) -> CommandMetadata {
     let attempt = TaskAttempt::try_new(
         Uuid::now_v7(),
         TaskFormat::of::<P>(),
         serde_json::to_value(payload).unwrap(),
-        json!({ "correlation_id": cause.causation.correlation_id }),
+        json!({ "correlation_id": cause }),
         1,
     )
     .unwrap();
     CommandMetadata::from_task(&attempt)
 }
 
-/// A `command.*` entry as the feed shows it: `kind`, the aggregate (type and id), the ids and the source of `metadata`,
+/// A `command.*` entry as the feed shows it: `kind`, the aggregate (type and id), the ids of the command and of its chain,
 /// the command (type and fan) and the fields of its outcome.
 fn command_entry(
     kind: &str,
     aggregate: (&str, &str),
-    metadata: &CommandMetadata,
+    ids: (CommandId, CommandId),
     command: (&str, Value),
     outcome: Value,
 ) -> (String, Value) {
     let mut fields = json!({
         "aggregate_type": aggregate.0,
         "aggregate_id": aggregate.1,
-        "command_id": metadata.causation.command_id,
-        "correlation_id": metadata.causation.correlation_id,
-        "source": metadata.causation.source,
+        "command_id": ids.0,
+        "correlation_id": ids.1,
         "command_type": command.0,
         "fan_id": command.1,
     });
@@ -758,44 +765,44 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
     let concert_id = concert();
     let box_office = ("Concert", concert_id.as_str());
 
-    let seed = CommandMetadata::root("seed");
+    let seed = CommandId::generate();
     let announce = ConcertCommand::AnnounceConcert(AnnounceConcert {
         artist: "Radiohead".into(),
         city: "Tbilisi".into(),
         date: NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
     });
-    feed.concert(announce, seed.clone()).await;
-    let booking = CommandMetadata::root("ui");
-    feed.concert(book("A1", "fox", &booking), booking.clone()).await;
-    let taken = CommandMetadata::root("ui");
-    feed.concert(book("A1", "panda", &taken), taken.clone()).await;
-    let cancellation = CommandMetadata::root("ui");
-    feed.concert(cancel("A1", "fox", &cancellation), cancellation.clone()).await;
-    let not_booked = CommandMetadata::root("ui");
-    feed.concert(cancel("A1", "panda", &not_booked), not_booked.clone()).await;
+    feed.concert(seed, announce).await;
+    let booking = CommandId::generate();
+    feed.concert(booking, book("A1", "fox", booking)).await;
+    let taken = CommandId::generate();
+    feed.concert(taken, book("A1", "panda", taken)).await;
+    let cancellation = CommandId::generate();
+    feed.concert(cancellation, cancel("A1", "fox", cancellation)).await;
+    let not_booked = CommandId::generate();
+    feed.concert(not_booked, cancel("A1", "panda", not_booked)).await;
     // Every attempt meets a concurrent change; the clock is paused, the backoff passes at once.
     store.conflict.store(true, Ordering::SeqCst);
-    let conflict = CommandMetadata::root("ui");
-    feed.concert(book("B4", "fox", &conflict), conflict.clone()).await;
+    let conflict = CommandId::generate();
+    feed.concert(conflict, book("B4", "fox", conflict)).await;
     store.conflict.store(false, Ordering::SeqCst);
     store.unavailable.store(true, Ordering::SeqCst);
-    let unreachable = CommandMetadata::root("ui");
-    feed.concert(cancel("A1", "owl", &unreachable), unreachable.clone()).await;
+    let unreachable = CommandId::generate();
+    feed.concert(unreachable, cancel("A1", "owl", unreachable)).await;
     store.unavailable.store(false, Ordering::SeqCst);
     // The holder keeps the concert's lock while its load waits at the gate; the next command waits for the lock as
     // long as it may (the idle runtime advances the paused clock) and is refused.
     let gate = store.close_gate();
-    let holding = CommandMetadata::root("ui");
-    let mut holder = Box::pin(feed.concert(book("C1", "cat", &holding), holding.clone()));
+    let holding = CommandId::generate();
+    let mut holder = Box::pin(feed.concert(holding, book("C1", "cat", holding)));
     assert!(futures::poll!(holder.as_mut()).is_pending(), "the holder waits at the gate");
-    let refused = CommandMetadata::root("ui");
-    feed.concert(book("C2", "dog", &refused), refused.clone()).await;
+    let refused = CommandId::generate();
+    feed.concert(refused, book("C2", "dog", refused)).await;
     gate.add_permits(1);
     holder.await;
 
     // The ledger: the steps of the chain, as the task handlers issue them.
     let ticket = RecordTicketV1 {
-        booking_id: booking.causation.command_id,
+        booking_id: booking.into(),
         concert_id: concert(),
         seat: SeatId::parse("A1").unwrap(),
         zone: Zone::Vip,
@@ -813,25 +820,24 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
             fan_name: ticket.fan_name.clone(),
         })
     };
-    let recorded = step(&ticket, &booking);
-    feed.fan(record(), recorded.clone()).await;
-    let redelivered = step(&ticket, &booking);
-    feed.fan(record(), redelivered.clone()).await;
+    let (recorded, redelivered) = (CommandId::generate(), CommandId::generate());
+    feed.fan(recorded, record(), step(&ticket, booking)).await;
+    feed.fan(redelivered, record(), step(&ticket, booking)).await;
     let refund = RecordCancellationV1 {
         booking_id: ticket.booking_id,
-        cancellation_id: cancellation.causation.command_id,
+        cancellation_id: cancellation.into(),
         concert_id: concert(),
         seat: ticket.seat.clone(),
         fan_id: fan(),
         refund: 120,
     };
-    let refunded = step(&refund, &cancellation);
+    let refunded = CommandId::generate();
     let record_cancellation = FanCommand::RecordCancellation(RecordCancellation {
         booking_id: refund.booking_id,
         cancellation_id: refund.cancellation_id,
         refund: refund.refund,
     });
-    feed.fan(record_cancellation, refunded.clone()).await;
+    feed.fan(refunded, record_cancellation, step(&refund, cancellation)).await;
 
     let ledger_id = ledger();
     let ledger = ("Fan", ledger_id.as_str());
@@ -848,98 +854,88 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
             command_entry(
                 "command.accepted",
                 box_office,
-                &seed,
+                (seed, seed),
                 ("AnnounceConcert", Value::Null),
                 json!({ "tasks": [] })
             ),
             command_entry(
                 "command.accepted",
                 box_office,
-                &booking,
+                (booking, booking),
                 ("BookSeat", json!("fox")),
                 json!({ "tasks": ["encore_record_ticket v1"] })
             ),
             command_entry(
                 "command.rejected",
                 box_office,
-                &taken,
+                (taken, taken),
                 ("BookSeat", json!("panda")),
                 json!({ "code": "seat_taken", "params": { "seat": "A1", "by": "FOX" } })
             ),
             command_entry(
                 "command.accepted",
                 box_office,
-                &cancellation,
+                (cancellation, cancellation),
                 ("CancelBooking", json!("fox")),
                 json!({ "tasks": ["encore_record_cancellation v1"] })
             ),
             command_entry(
                 "command.rejected",
                 box_office,
-                &not_booked,
+                (not_booked, not_booked),
                 ("CancelBooking", json!("panda")),
                 json!({ "code": "seat_not_booked", "params": { "seat": "A1" } })
             ),
             command_entry(
                 "command.failed",
                 box_office,
-                &conflict,
+                (conflict, conflict),
                 ("BookSeat", json!("fox")),
                 json!({ "outcome": "conflict", "message": "concurrent change; retries exhausted" })
             ),
             command_entry(
                 "command.failed",
                 box_office,
-                &unreachable,
+                (unreachable, unreachable),
                 ("CancelBooking", json!("owl")),
                 unavailable.clone()
             ),
             command_entry(
                 "command.failed",
                 box_office,
-                &refused,
+                (refused, refused),
                 ("BookSeat", json!("dog")),
                 unavailable
             ),
             command_entry(
                 "command.accepted",
                 box_office,
-                &holding,
+                (holding, holding),
                 ("BookSeat", json!("cat")),
                 json!({ "tasks": ["encore_record_ticket v1"] })
             ),
             command_entry(
                 "command.accepted",
                 ledger,
-                &recorded,
+                (recorded, booking),
                 ("RecordTicket", json!("fox")),
                 json!({ "tasks": ["encore_send_e_ticket v1"] })
             ),
             command_entry(
                 "command.rejected",
                 ledger,
-                &redelivered,
+                (redelivered, booking),
                 ("RecordTicket", json!("fox")),
                 json!({ "code": "already_recorded", "params": { "booking_id": ticket.booking_id } })
             ),
             command_entry(
                 "command.accepted",
                 ledger,
-                &refunded,
+                (refunded, cancellation),
                 ("RecordCancellation", json!("fox")),
                 json!({ "tasks": ["encore_issue_refund v1"] })
             ),
         ]
-    );
-    assert_eq!(
-        (recorded.causation.source.as_str(), refunded.causation.source.as_str()),
-        ("task:encore_record_ticket", "task:encore_record_cancellation"),
-        "a step's entry names its task as the source"
-    );
-    assert_eq!(
-        (recorded.causation.correlation_id, refunded.causation.correlation_id),
-        (booking.causation.correlation_id, cancellation.causation.correlation_id),
-        "and the correlation of the command that published the task"
     );
 }
 

@@ -10,9 +10,9 @@ use crate::{
     shared::{application::StorageError, domain::venue::Zone},
     testing::test_app,
 };
-use chrono::NaiveDate;
+use chrono::{NaiveDate, TimeZone, Utc};
 use cqrsx::{
-    domain::{aggregate::Aggregate, event::EventEnvelope},
+    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     journal::{repository::EventRepository, serialized_event::SerializedEvent},
     view::{
         View,
@@ -103,6 +103,9 @@ async fn a_read_model_is_verified_by_the_framework_under_the_name_of_its_view() 
     let announced = EventEnvelope::<Concert> {
         aggregate_id: "c-1".into(),
         sequence: 1,
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc.with_ymd_and_hms(2026, 10, 17, 9, 0, 1).unwrap(),
         payload: ConcertEvent::ConcertAnnounced(ConcertAnnounced {
             artist: "A".into(),
             city: "C".into(),
@@ -148,6 +151,9 @@ async fn a_read_model_is_verified_by_the_framework_under_the_name_of_its_view() 
         aggregate_type: Concert::TYPE.into(),
         event_type: "ConcertAnnounced".into(),
         event_version: "1".into(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc.with_ymd_and_hms(2026, 10, 17, 9, 0, 2).unwrap(),
         payload: serde_json::json!("not an event"),
         metadata: serde_json::json!({}),
     };

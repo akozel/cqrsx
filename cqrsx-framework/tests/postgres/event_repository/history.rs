@@ -28,7 +28,7 @@ async fn both_adapters_report_missing_tables_and_row_decode_failures() {
                 .persist::<TestAggregate>(&[event("fault", 1)], None)
                 .await
                 .unwrap();
-            sqlx::raw_sql("ALTER TABLE events RENAME TO valid_events; CREATE VIEW events AS SELECT aggregate_type,aggregate_id,sequence,event_type,event_version,payload,NULL::json AS metadata FROM valid_events").execute(&db.pool).await.unwrap();
+            sqlx::raw_sql("ALTER TABLE events RENAME TO valid_events; CREATE VIEW events AS SELECT aggregate_type,aggregate_id,sequence,event_type,event_version,command_id,correlation_id,recorded_at,payload,NULL::json AS metadata FROM valid_events").execute(&db.pool).await.unwrap();
         } else {
             sqlx::query("DROP TABLE events").execute(&db.pool).await.unwrap();
         }

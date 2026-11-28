@@ -1,8 +1,8 @@
 use crate::support::ledger::*;
 use cqrsx::command::CommandExecutor;
+use cqrsx::domain::command::CommandId;
 use cqrsx::{journal::store::EventSourcedStore, memory::event_repository::MemoryEventRepository};
 use std::{
-    collections::HashMap,
     io,
     sync::{
         Arc, Mutex,
@@ -13,6 +13,7 @@ use std::{
 use {
     cqrsx::command::CommandError, cqrsx::command::executor::StoreCommandExecutor,
     cqrsx::command::retry::AggregateConflictRetryPolicy, cqrsx::domain::event::EventEnvelope, cqrsx::journal::AggregateStore,
+    cqrsx::journal::EventStamp,
 };
 #[derive(Clone)]
 struct LostAcknowledgementStore {
@@ -28,14 +29,22 @@ impl AggregateStore<Ledger> for LostAcknowledgementStore {
     async fn load_aggregate(&self, id: &str) -> Result<Self::Context, cqrsx::journal::PersistenceError> {
         self.inner.load_aggregate(id).await
     }
+    async fn sequence_of_command(
+        &self,
+        id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, cqrsx::journal::PersistenceError> {
+        self.inner.sequence_of_command(id, command_id).await
+    }
+
     async fn commit(
         &self,
         events: Vec<Delta>,
         context: Self::Context,
-        metadata: HashMap<String, String>,
+        stamp: EventStamp,
         tasks: &[cqrsx::task::NewTask],
     ) -> Result<Vec<EventEnvelope<Ledger>>, cqrsx::journal::PersistenceError> {
-        self.inner.commit(events, context, metadata, tasks).await?;
+        self.inner.commit(events, context, stamp, tasks).await?;
         self.commits.fetch_add(1, Ordering::SeqCst);
         Err(cqrsx::journal::PersistenceError::Connection(Box::new(io::Error::other(
             "acknowledgement lost after commit",
@@ -59,7 +68,7 @@ async fn unknown_commit_outcome_never_fast_retries_an_already_committed_command(
         cqrsx::command::locks::LockLimits::default(),
     );
     assert_eq!(
-        CommandExecutor::execute(&executor, &"lost-ack".into(), Command::Adjust(1)).await,
+        CommandExecutor::execute(&executor, &"lost-ack".into(), CommandId::generate(), Command::Adjust(1)).await,
         Err(CommandError::Unavailable)
     );
     assert_eq!(observed.commits.load(Ordering::SeqCst), 1);

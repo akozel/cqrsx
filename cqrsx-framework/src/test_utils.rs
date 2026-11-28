@@ -137,7 +137,7 @@ mod tests {
     use super::CatchUpError;
     use crate::{Cqrsx, test_support::*};
     use cqrsx::{
-        command::causation::{CAUSATION_ID, CORRELATION_ID, SOURCE},
+        command::causation::{CAUSATION_ID, CORRELATION_ID},
         journal::repository::EventRepository,
         memory::task_queue::TaskStatus,
         projection::checkpoint::{CheckpointKey, CheckpointStore},
@@ -160,11 +160,12 @@ mod tests {
         let (cqrsx, mailbox) = framework().await;
         mailbox.refusals.store(1, Ordering::SeqCst);
         let booked = cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
-        let _ = cqrsx.source("ui").execute::<Show>(&"s-1".into(), book("A1", "panda")).await;
+        let _ = cqrsx
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "panda"))
+            .await;
         assert_eq!(
             cqrsx.run_tasks().await.unwrap(),
             2,
@@ -187,17 +188,27 @@ mod tests {
         tokio::time::advance(Duration::from_secs(1)).await;
         assert_eq!(cqrsx.run_tasks().await.unwrap(), 1);
         assert_eq!(mailbox.sent(), ["fox:A1"]);
-        let step = &cqrsx.outbox().unwrap().tasks()[0].entry.task;
+        let tasks = cqrsx.outbox().unwrap().tasks();
+        let (step, mail) = (&tasks[0].entry.task, &tasks[1].entry.task);
+        let booking = booked.events[0].command_id;
         let recorded = cqrsx.journal().unwrap().events::<Wallet>("fox").await.unwrap();
-        let metadata = &recorded[0].metadata;
-        let correlation = booked.tasks[0].metadata()[CORRELATION_ID].clone();
         assert_eq!(
-            (&metadata[CORRELATION_ID], &metadata[CAUSATION_ID], &metadata[SOURCE]),
-            (
-                &correlation,
-                &serde_json::json!(step.id()),
-                &serde_json::json!("task:record_ticket")
-            )
+            recorded[0].correlation_id, booking,
+            "the event of the step continues the chain of the booking"
+        );
+        assert_ne!(
+            recorded[0].command_id, recorded[0].correlation_id,
+            "the step is a command of its own"
+        );
+        assert_eq!(
+            booked.tasks[0].metadata()[CORRELATION_ID],
+            serde_json::json!(booking.to_string()),
+            "the step's task carries the chain of the booking"
+        );
+        assert_eq!(
+            (&mail.metadata()[CORRELATION_ID], &mail.metadata()[CAUSATION_ID]),
+            (&serde_json::json!(booking.to_string()), &serde_json::json!(step.id())),
+            "the e-mail's task continues the chain and names the step as its cause"
         );
     }
 
@@ -209,8 +220,7 @@ mod tests {
         let (cqrsx, mailbox) = framework().await;
         mailbox.crashes.store(usize::MAX, Ordering::SeqCst);
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         assert_eq!(
@@ -239,8 +249,7 @@ mod tests {
     async fn a_step_redelivered_after_a_lost_acknowledgement_is_done_and_publishes_nothing_twice() {
         let (cqrsx, mailbox) = framework().await;
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         cqrsx.outbox().unwrap().lose_settlements(true);
@@ -272,8 +281,7 @@ mod tests {
     async fn a_framework_without_task_types_runs_none() {
         let cqrsx = memory_builder().module(shows).build().await.unwrap();
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         assert_eq!(cqrsx.run_tasks().await.unwrap(), 0);
@@ -284,8 +292,7 @@ mod tests {
     async fn a_test_reaches_the_checkpoints_and_the_documents_in_memory() {
         let (cqrsx, _) = framework().await;
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         cqrsx.catch_up().await.unwrap();
@@ -317,8 +324,7 @@ mod tests {
     async fn catch_up_over_an_unavailable_checkpoint_store_fails_without_waiting() {
         let (cqrsx, _) = framework().await;
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         cqrsx.checkpoints().unwrap().set_unavailable(true);
@@ -331,8 +337,7 @@ mod tests {
     async fn catch_up_names_the_view_that_stays_behind_after_its_timeout() {
         let (cqrsx, _) = framework().await;
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         let key = CheckpointKey::of::<Hall, Show>();

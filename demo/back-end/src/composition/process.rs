@@ -28,6 +28,7 @@ use cqrsx::{
         locks::{DEFAULT_LOCK_MAX_WAIT, DEFAULT_LOCK_MAX_WAITERS, LockLimits},
         retry::AggregateConflictRetryPolicy,
     },
+    domain::command::CommandId,
     projection::processor::config::ProcessorConfig,
     task::{
         attempt::TaskAttempt,
@@ -192,8 +193,8 @@ async fn the_framework_runs_every_aggregate_and_view_the_modules_register() {
         city: "Tbilisi".into(),
         date: NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
     };
-    let ui = cqrsx.source("ui");
-    ui.execute::<Concert>(&concert_id, ConcertCommand::AnnounceConcert(announce))
+    cqrsx
+        .execute::<Concert>(&concert_id, CommandId::generate(), ConcertCommand::AnnounceConcert(announce))
         .await
         .unwrap();
     let ledger = FanLedgerId::new(&FanId::parse("fox").unwrap(), &concert_id);
@@ -205,7 +206,8 @@ async fn the_framework_runs_every_aggregate_and_view_the_modules_register() {
         price: 120,
         fan_name: "Fox".into(),
     };
-    ui.execute::<Fan>(&ledger, FanCommand::RecordTicket(record.clone()))
+    cqrsx
+        .execute::<Fan>(&ledger, CommandId::generate(), FanCommand::RecordTicket(record.clone()))
         .await
         .unwrap();
     let without_fan = Cqrsx::with_settings(Settings::default())
@@ -216,8 +218,7 @@ async fn the_framework_runs_every_aggregate_and_view_the_modules_register() {
         .await
         .unwrap();
     let refused = without_fan
-        .source("ui")
-        .execute::<Fan>(&ledger, FanCommand::RecordTicket(record))
+        .execute::<Fan>(&ledger, CommandId::generate(), FanCommand::RecordTicket(record))
         .await;
     assert!(matches!(refused, Err(CommandError::Unavailable)), "{refused:?}");
 }

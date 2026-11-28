@@ -73,6 +73,17 @@ impl Task for DummyTaskV1 {
     const VERSION: i32 = 1;
 }
 
+/// What a command gives the events it commits: ids of its own, the time of the commit, no metadata.
+pub(super) fn stamp() -> EventStamp {
+    let command_id = CommandId::generate();
+    EventStamp {
+        command_id,
+        correlation_id: command_id,
+        recorded_at: Utc::now().trunc_subsecs(6),
+        metadata: HashMap::new(),
+    }
+}
+
 pub(super) fn event(id: &str, sequence: usize) -> SerializedEvent {
     let payload = TestEvent::Recorded {
         value: format!("event-{sequence}"),
@@ -83,8 +94,11 @@ pub(super) fn event(id: &str, sequence: usize) -> SerializedEvent {
         aggregate_type: TestAggregate::TYPE.to_owned(),
         event_type: payload.event_type().to_owned(),
         event_version: "1".to_owned(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
         payload: serde_json::to_value(payload).unwrap(),
-        metadata: json!({"correlation_id": "command"}),
+        metadata: json!({"tenant": "acme"}),
     }
 }
 

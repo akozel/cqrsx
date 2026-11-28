@@ -5,10 +5,7 @@
 //! observer on the caller's task and a processor on its own, so every method only publishes.
 use crate::shared::{application::activity::ActivityHub, domain::FanLedgerId};
 use cqrsx::{
-    command::{
-        causation::{COMMAND_ID, CORRELATION_ID, SOURCE},
-        observer::{self, AnyCommandReport, AnyOutcome, CommandObserver, CommandReport},
-    },
+    command::observer::{self, AnyCommandReport, AnyOutcome, CommandObserver, CommandReport},
     domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
     projection::processor::observer::{Applied, Failed, LeaseChange, ProjectionObserver, RebuildReason, Rebuilt},
 };
@@ -29,7 +26,7 @@ impl CommandActivityObserver {
 impl observer::AnyCommandObserver for CommandActivityObserver {
     /// `command.accepted` with the formats of the tasks committed with the event, `command.rejected` with the code and
     /// the params of the rejection, `command.failed` with a conflict or an unavailable store. Every entry names the
-    /// aggregate, the ids and the source of the command's metadata, the command's type and its fan: the command's
+    /// aggregate, the command's id and the id of its chain, the command's type and its fan: the command's
     /// `fan_id` label, else the fan of the aggregate's id when it is a fan's ledger, else nobody.
     fn observe(&self, report: &AnyCommandReport<'_>) {
         let fan_id = report
@@ -41,12 +38,12 @@ impl observer::AnyCommandObserver for CommandActivityObserver {
                 let ledger = report.typed_id.downcast_ref::<FanLedgerId>();
                 ledger.map(|ledger| ledger.fan().as_str().to_owned())
             });
+        let correlation_id = report.metadata.correlation_id().unwrap_or(report.command_id);
         let base = json!({
             "aggregate_type": report.aggregate_type,
             "aggregate_id": report.aggregate_id,
-            "command_id": report.metadata.get(COMMAND_ID),
-            "correlation_id": report.metadata.get(CORRELATION_ID),
-            "source": report.metadata.get(SOURCE),
+            "command_id": report.command_id.to_string(),
+            "correlation_id": correlation_id.to_string(),
             "command_type": report.command.name(),
             "fan_id": fan_id,
         });
@@ -177,15 +174,16 @@ impl ProjectionObserver for ActivityObserver {
 mod tests {
     use super::*;
     use crate::shared::domain::ConcertId;
-    use cqrsx::command::observer::Outcome;
+    use cqrsx::command::{metadata::CommandMetadata, observer::Outcome};
     use cqrsx::{
+        domain::command::CommandId,
         domain::{command::Decide, event::Events},
         journal::feed::Position,
         projection::processor::observer::FailureCategory,
-        task::{NewTask, format::TaskFormat},
+        task::{NewTask, attempt::TaskAttempt, format::TaskFormat},
     };
     use serde::{Deserialize, Serialize};
-    use std::collections::HashMap;
+    use uuid::Uuid;
 
     fn entries(activity: &ActivityHub) -> Vec<(String, Value)> {
         activity
@@ -376,15 +374,9 @@ mod tests {
         })
     }
 
-    /// The metadata of a UI command: one id in all three roles.
-    fn ui() -> HashMap<String, String> {
-        HashMap::from([
-            (COMMAND_ID.to_owned(), "id-1".to_owned()),
-            (CORRELATION_ID.to_owned(), "id-1".to_owned()),
-            ("causation_id".to_owned(), "id-1".to_owned()),
-            (SOURCE.to_owned(), "ui".to_owned()),
-            ("recorded_at".to_owned(), "2026-10-27T09:12:03.123456Z".to_owned()),
-        ])
+    /// The id of the command of the tests.
+    fn command_id() -> CommandId {
+        CommandId::from(Uuid::from_u128(1))
     }
 
     #[test]
@@ -394,7 +386,8 @@ mod tests {
         observer.observe(&CommandReport::<Hall> {
             aggregate_id: &hall(),
             command: &announce(),
-            metadata: &ui(),
+            command_id: command_id(),
+            metadata: &CommandMetadata::default(),
             outcome: Outcome::Accepted { tasks: &[] },
         });
         let (entries, _) = activity.subscribe();
@@ -414,7 +407,8 @@ mod tests {
         CommandActivityObserver::new(activity.clone()).observe(&CommandReport::<Hall> {
             aggregate_id: &hall(),
             command: &announce(),
-            metadata: &ui(),
+            command_id: command_id(),
+            metadata: &CommandMetadata::default(),
             outcome: Outcome::Accepted { tasks: &[task] },
         });
         let (entries, _) = activity.subscribe();
@@ -427,7 +421,7 @@ mod tests {
         let observer = CommandActivityObserver::new(activity.clone());
         let task = NewTask::from_payload(TaskFormat::try_new("encore_record_ticket", 1).unwrap(), json!({})).unwrap();
         let refused = Refused::SeatTaken { seat: "B4".into() };
-        let metadata = ui();
+        let metadata = CommandMetadata::default();
         for outcome in [
             Outcome::Accepted { tasks: &[task] },
             Outcome::Rejected(&refused),
@@ -437,12 +431,13 @@ mod tests {
             observer.observe(&CommandReport::<Hall> {
                 aggregate_id: &hall(),
                 command: &book("fox"),
+                command_id: command_id(),
                 metadata: &metadata,
                 outcome,
             });
         }
-        let command = json!({ "aggregate_type": "Hall", "aggregate_id": "c-1", "command_id": "id-1",
-                               "correlation_id": "id-1", "source": "ui", "command_type": "Book", "fan_id": "fox" });
+        let command = json!({ "aggregate_type": "Hall", "aggregate_id": "c-1", "command_id": command_id().to_string(),
+                               "correlation_id": command_id().to_string(), "command_type": "Book", "fan_id": "fox" });
         let with = |fields: Value| {
             let mut entry = command.clone();
             entry.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
@@ -471,15 +466,44 @@ mod tests {
         );
     }
 
+    /// A command a task's handler issues continues the chain of the task: its entry names the command's own id and the
+    /// id of the chain, which differ.
+    #[test]
+    fn a_command_of_a_task_is_logged_with_its_own_id_and_the_id_of_its_chain() {
+        let activity = Arc::new(ActivityHub::new(8, 8));
+        let chain = CommandId::from(Uuid::from_u128(7));
+        let format = TaskFormat::try_new("encore_record_ticket", 1).unwrap();
+        let attempt = TaskAttempt::try_new(
+            Uuid::from_u128(9),
+            format,
+            json!({}),
+            json!({ "correlation_id": chain.to_string() }),
+            1,
+        )
+        .unwrap();
+        CommandActivityObserver::new(activity.clone()).observe(&CommandReport::<Hall> {
+            aggregate_id: &hall(),
+            command: &announce(),
+            command_id: command_id(),
+            metadata: &CommandMetadata::from_task(&attempt),
+            outcome: Outcome::Conflict,
+        });
+        let (entries, _) = activity.subscribe();
+        assert_eq!(entries[0].fields["command_id"], json!(command_id().to_string()));
+        assert_eq!(entries[0].fields["correlation_id"], json!(chain.to_string()));
+        assert_ne!(entries[0].fields["command_id"], entries[0].fields["correlation_id"]);
+    }
+
     #[test]
     fn the_fan_of_a_command_entry_is_its_label_else_the_fan_of_its_ledger_else_nobody() {
         let activity = Arc::new(ActivityHub::new(8, 8));
         let observer = CommandActivityObserver::new(activity.clone());
-        let metadata = HashMap::new();
+        let metadata = CommandMetadata::default();
         for command in [book("fox"), announce()] {
             observer.observe(&CommandReport::<Hall> {
                 aggregate_id: &hall(),
                 command: &command,
+                command_id: command_id(),
                 metadata: &metadata,
                 outcome: Outcome::Conflict,
             });
@@ -488,6 +512,7 @@ mod tests {
         observer.observe(&CommandReport::<Ledger> {
             aggregate_id: &ledger,
             command: &Record { seat: "B4".into() },
+            command_id: command_id(),
             metadata: &metadata,
             outcome: Outcome::Conflict,
         });
@@ -503,11 +528,6 @@ mod tests {
                 (&json!("Announce"), &json!("c-1"), &Value::Null),
                 (&json!("Record"), &json!("panda:c-1"), &json!("panda")),
             ]
-        );
-        assert_eq!(
-            (&entries[2].1["command_id"], &entries[2].1["source"]),
-            (&Value::Null, &Value::Null),
-            "no metadata, no ids"
         );
     }
 }

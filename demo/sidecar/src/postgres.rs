@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgConnectOptions};
 use std::collections::BTreeMap;
 
-pub const EVENTS_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata \
-FROM events ORDER BY metadata->>'recorded_at' DESC NULLS LAST, aggregate_id, sequence DESC LIMIT $1) t";
-pub const EVENTS_BY_AGGREGATE_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata \
+pub const EVENTS_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata \
+FROM events ORDER BY recorded_at DESC, aggregate_id, sequence DESC LIMIT $1) t";
+pub const EVENTS_BY_AGGREGATE_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata \
 FROM events WHERE aggregate_id = $2 ORDER BY sequence DESC LIMIT $1) t";
 pub const SNAPSHOTS_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, last_sequence, revision, payload \
 FROM snapshots ORDER BY aggregate_type, aggregate_id LIMIT $1) t";
@@ -264,6 +264,17 @@ impl PgInspector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_event_queries_select_the_ids_and_the_instant_and_the_list_is_ordered_by_the_instant() {
+        for query in [EVENTS_QUERY, EVENTS_BY_AGGREGATE_QUERY] {
+            for column in ["command_id", "correlation_id", "recorded_at"] {
+                assert!(query.contains(column), "{column}: {query}");
+            }
+        }
+        assert!(EVENTS_QUERY.contains("ORDER BY recorded_at DESC, aggregate_id, sequence DESC"));
+        assert!(!EVENTS_QUERY.contains("metadata->>"));
+    }
 
     #[test]
     fn shown_queries_inline_parameters_safely() {

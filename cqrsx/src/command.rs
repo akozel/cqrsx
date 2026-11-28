@@ -1,16 +1,16 @@
 //! Executing a command: the executor port and its outcomes ([`CommandExecutor`], [`CommandError`],
 //! [`CommitReport`], [`AttemptError`]), the executor ([`executor`]) and its private attempt, the aggregate
-//! [`locks`] that order the commands of one aggregate, bounded optimistic-conflict [`retry`], the [`causation`]
-//! convention and a command's [`metadata`], the [`planner`] of a command's follow-up tasks from its decision and the
-//! [`observer`] an executor tells about every command. How a command decides and what is known of it live in
-//! [`domain::command`](crate::domain::command).
+//! [`locks`] that order the commands of one aggregate, bounded optimistic-conflict [`retry`], the [`causation`] of a
+//! command (its id, its chain and its direct cause) and the [`metadata`] a caller gives with it, the [`planner`] of
+//! a command's follow-up tasks from its decision and the [`observer`] an executor tells about every command. How a
+//! command decides and what is known of it live in [`domain::command`](crate::domain::command).
 use crate::{
-    command::planner::TaskPlanError,
-    domain::{aggregate::Aggregate, event::EventEnvelope},
+    command::{metadata::CommandMetadata, planner::TaskPlanError},
+    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     journal::PersistenceError,
     task::NewTask,
 };
-use std::{collections::HashMap, error, fmt, future::Future};
+use std::{error, fmt, future::Future};
 use thiserror::Error;
 mod attempt;
 pub mod causation;
@@ -24,11 +24,11 @@ pub mod retry;
 /// Technical command boundary; the application gateway selects the aggregate by its typed ID ([`Aggregate::Id`]).
 ///
 /// Implementations own persistence and retry policy without interpreting domain
-/// rejections. The caller passes only the command: the executor's
+/// rejections. The caller passes the command and its id ([`CommandId`], mandatory): the executor's
 /// [task planner](planner::TaskPlanner) plans the follow-up tasks from the decision, and
-/// the answer reports what committed ([`CommitReport`]). Event metadata travels with
-/// the invocation: every event the command commits stores the same map, and
-/// [`execute`](Self::execute) is the metadata-free form that delegates with an empty map.
+/// the answer reports what committed ([`CommitReport`]). [`execute`](Self::execute) starts a new chain and gives the
+/// application no metadata; [`execute_with_metadata`](Self::execute_with_metadata) takes a [`CommandMetadata`]: the
+/// chain the command continues and the application's metadata, which every event the command commits stores.
 /// Implement [`execute_with_metadata`](Self::execute_with_metadata) with an
 /// ordinary `async fn`, without `async_trait`. The future must be `Send` and may
 /// borrow the aggregate ID through awaits. Commands are `Send` ([`Aggregate::Command`]); the CQRS
@@ -37,14 +37,16 @@ pub mod retry;
 /// ```compile_fail
 /// use cqrsx::domain::aggregate::Aggregate;
 /// use cqrsx::command::{CommitReport, CommandExecutor, CommandError};
-/// use std::collections::HashMap;
+/// use cqrsx::command::metadata::CommandMetadata;
+/// use cqrsx::domain::command::CommandId;
 /// struct NonSendExecutor;
 /// impl<A: Aggregate> CommandExecutor<A> for NonSendExecutor where A::Command: Send {
 ///     async fn execute_with_metadata(
 ///         &self,
 ///         _: &A::Id,
+///         _: CommandId,
 ///         _: A::Command,
-///         _: HashMap<String, String>,
+///         _: CommandMetadata,
 ///     ) -> Result<CommitReport<A>, CommandError<A::Rejection>> {
 ///         let state = std::rc::Rc::new(());
 ///         std::future::pending::<()>().await;
@@ -54,23 +56,25 @@ pub mod retry;
 /// }
 /// ```
 pub trait CommandExecutor<A: Aggregate>: Send + Sync {
-    /// Executes without event metadata. The default delegates to
-    /// [`execute_with_metadata`](Self::execute_with_metadata) with an empty map.
+    /// Executes the command `command_id` as a command that starts a chain, without metadata of the application. The
+    /// default delegates to [`execute_with_metadata`](Self::execute_with_metadata) with [`CommandMetadata::default`].
     fn execute(
         &self,
         id: &A::Id,
+        command_id: CommandId,
         command: A::Command,
     ) -> impl Future<Output = Result<CommitReport<A>, CommandError<A::Rejection>>> + Send {
-        self.execute_with_metadata(id, command, HashMap::new())
+        self.execute_with_metadata(id, command_id, command, CommandMetadata::default())
     }
 
-    /// Executes one command and stores `metadata` with every committed event; the answer reports the
-    /// committed events and the tasks planned from them.
+    /// Executes the command `command_id` with `metadata`; every committed event stores the command's id, its chain and
+    /// the application's metadata. The answer reports the committed events and the tasks planned from them.
     fn execute_with_metadata(
         &self,
         id: &A::Id,
+        command_id: CommandId,
         command: A::Command,
-        metadata: HashMap<String, String>,
+        metadata: CommandMetadata,
     ) -> impl Future<Output = Result<CommitReport<A>, CommandError<A::Rejection>>> + Send;
 }
 

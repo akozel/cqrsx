@@ -9,7 +9,7 @@ use axum::{
 use cqrsx_framework::Cqrsx;
 use std::sync::Arc;
 
-/// Change the state: `cqrsx.source(..).execute`.
+/// Change the state: `cqrsx.execute`.
 pub mod commands {
     pub mod execute;
 }

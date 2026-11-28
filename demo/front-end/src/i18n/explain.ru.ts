@@ -84,7 +84,7 @@ export default {
     title: 'Command → Concert',
     lead: 'Просьба, а не факт: AnnounceConcert, BookSeat или CancelBooking.',
     points: [
-      'Несёт метаданные: command_id, correlation_id (проходит всю цепочку), causation_id и source = ui.',
+      'Несёт собственный command_id и начинает цепочку (correlation_id = command_id); событие, которое она фиксирует, хранит command_id, correlation_id и recorded_at колонками, а каждая задача несёт command_id, correlation_id (проходит всю цепочку) и causation_id.',
       'Принята → 200 со списком порождённых outbox-задач, как только событие в журнале (витрины догоняют мгновением позже); отклонена → 422 с кодом правила.',
       'Попробуйте 🧪 нарушителей правил: заведомо неверная команда и точное правило, которое её остановит.',
     ],
@@ -122,7 +122,7 @@ export default {
     title: 'Command → Fan',
     lead: 'RecordTicket или RecordCancellation: внутренние команды, которые шлёт только outbox-воркер сервиса Concert.',
     points: [
-      'source = task:encore_record_ticket, causation_id = id задачи, correlation_id = исходный клик.',
+      'Продолжает цепочку своей задачи: тот же correlation_id, что у исходного клика, и собственный command_id.',
       'Наружу по HTTP не выставлены: UI не может писать в кошелёк фаната напрямую.',
     ],
   },

@@ -44,6 +44,7 @@
 //! # }
 //! # use example::{Counted, Counter, Total};
 //! # use cqrsx::domain::event::EventEnvelope;
+//! # use cqrsx::domain::command::CommandId;
 //! use cqrsx::{
 //!     journal::{repository::EventRepository, serialized_event::SerializedEvent},
 //!     memory::{event_repository::MemoryEventRepository, view_repository::MemoryViewRepository},
@@ -52,7 +53,9 @@
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
 //! # let event = |sequence| SerializedEvent::try_from(&EventEnvelope::<Counter> {
-//! #     aggregate_id: "c-1".into(), sequence, payload: Counted, metadata: Default::default() }).unwrap();
+//! #     aggregate_id: "c-1".into(), sequence, command_id: CommandId::generate(),
+//! #     correlation_id: CommandId::generate(), recorded_at: chrono::DateTime::UNIX_EPOCH, payload: Counted,
+//! #     metadata: Default::default() }).unwrap();
 //! let journal = MemoryEventRepository::default();
 //! journal.persist::<Counter>(&[event(1), event(2)], None).await?;
 //! let totals = MemoryViewRepository::<Total, Counter>::default();
@@ -200,12 +203,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::command::CommandId;
     use crate::{
         domain::{command::Decide, event::Events},
         journal::serialized_event::SerializedEvent,
         memory::{event_repository::MemoryEventRepository, view_repository::MemoryViewRepository},
         view::repository::ViewMeta,
     };
+    use chrono::{SubsecRound, Utc};
     use serde::Deserialize;
     use std::sync::Arc;
 
@@ -260,6 +265,9 @@ mod tests {
         SerializedEvent::try_from(&EventEnvelope::<Counter> {
             aggregate_id: id.into(),
             sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: Added(sequence as i64),
             metadata: Default::default(),
         })
@@ -427,6 +435,9 @@ mod tests {
             aggregate_type: Counter::TYPE.into(),
             event_type: "added".into(),
             event_version: "1".into(),
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: serde_json::json!("not a number"),
             metadata: serde_json::json!({}),
         };

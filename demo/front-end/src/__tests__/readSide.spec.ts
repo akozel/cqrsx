@@ -231,6 +231,19 @@ describe('feed and X-ray', () => {
       expect(text).toContain(part)
   })
 
+  it('a command a task issued is dimmed: its id differs from the id of its chain', () => {
+    stubFetch(() => undefined)
+    const activity = useActivityStore()
+    const command = { command_type: 'RecordTicket', aggregate_type: 'Fan', aggregate_id: 'fox:c-1' }
+    activity.entries = [
+      entry('command.accepted', { ...command, command_id: 'c-2', correlation_id: 'c-1' }, 3),
+      entry('command.accepted', { ...command, command_id: 'c-1', correlation_id: 'c-1' }, 2),
+      entry('task.attempt.started', { format: 'encore_record_ticket', attempt: 1, task_id: 't-1', correlation_id: 'c-1' }, 1),
+    ]
+    const lines = mount(ActivityFeed, { global: { plugins: [i18n()] } }).findAll('li')
+    expect(lines.map((line) => line.classes().includes('opacity-60'))).toEqual([true, false, false])
+  })
+
   it('the checkpoints tab names a document by projection and aggregate type', () => {
     stubFetch(() => undefined)
     const xray = useXrayStore()

@@ -9,6 +9,7 @@ use axum::{
 };
 use chrono::NaiveDate;
 use cqrsx::{
+    domain::command::CommandId,
     projection::checkpoint::{CheckpointKey, CheckpointStore},
     view::repository::StoredView,
 };
@@ -125,8 +126,8 @@ async fn app_with_checkpoints(owner: &str) -> (Router, Arc<Cqrsx>) {
         city: "C".into(),
         date: NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
     };
-    let ui = cqrsx.source("ui");
-    ui.execute::<Concert>(&concert_id, ConcertCommand::AnnounceConcert(announce))
+    cqrsx
+        .execute::<Concert>(&concert_id, CommandId::generate(), ConcertCommand::AnnounceConcert(announce))
         .await
         .unwrap();
     for (seat, fan) in [("A1", "fox"), ("A2", "panda")] {
@@ -136,7 +137,8 @@ async fn app_with_checkpoints(owner: &str) -> (Router, Arc<Cqrsx>) {
             fan_name: fan.into(),
             booking_id: Uuid::now_v7(),
         };
-        ui.execute::<Concert>(&concert_id, ConcertCommand::BookSeat(book))
+        cqrsx
+            .execute::<Concert>(&concert_id, CommandId::generate(), ConcertCommand::BookSeat(book))
             .await
             .unwrap();
     }
@@ -160,6 +162,15 @@ async fn app_reading(halls: Vec<StoredView<ConcertHallView>>, wallets: Vec<Store
             .unwrap();
     }
     Arc::new(cqrsx).router()
+}
+
+/// A string like `2026-10-17T09:12:03.123456Z`: UTC, whole microseconds.
+fn is_a_recording_instant(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| {
+        text.ends_with('Z')
+            && text.len() == "2026-10-17T09:12:03.123456Z".len()
+            && chrono::DateTime::parse_from_rfc3339(text).is_ok()
+    })
 }
 
 async fn send(router: &Router, request: Request<Body>) -> (StatusCode, Value) {
@@ -385,9 +396,13 @@ async fn a_booking_and_a_cancellation_over_http_are_identified_by_the_command_id
         panic!("a booking and a cancellation follow the announcement: {events:?}");
     };
     assert_eq!(json!(booking.booking_id), booked["command_id"]);
-    assert_eq!(events[1].metadata["command_id"], booked["command_id"]);
+    assert_eq!(json!(events[1].command_id), booked["command_id"]);
+    assert_eq!(
+        events[1].correlation_id, events[1].command_id,
+        "a command of the UI starts its chain"
+    );
     assert_eq!(json!(cancellation.cancellation_id), cancelled["command_id"]);
-    assert_eq!(events[2].metadata["command_id"], cancelled["command_id"]);
+    assert_eq!(json!(events[2].command_id), cancelled["command_id"]);
     assert_eq!(json!(cancellation.booking_id), booked["command_id"], "the cancelled booking");
 }
 
@@ -624,6 +639,7 @@ async fn the_time_machine_answers_in_the_documented_shapes() {
         let mut keys: Vec<&String> = row.as_object().unwrap().keys().collect();
         keys.sort();
         assert_eq!(keys, ["event_type", "recorded_at", "sequence", "summary"]);
+        assert!(is_a_recording_instant(&row["recorded_at"]), "{row}");
     }
 
     let (status, body) = send(&router, get("/api/concerts/c-1/state-at/2")).await;
@@ -650,7 +666,18 @@ async fn the_time_machine_answers_in_the_documented_shapes() {
     let event = &body["event"];
     let mut keys: Vec<&String> = event.as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["event_type", "metadata", "payload", "sequence", "summary"]);
+    assert_eq!(
+        keys,
+        [
+            "command_id",
+            "correlation_id",
+            "event_type",
+            "payload",
+            "recorded_at",
+            "sequence",
+            "summary"
+        ]
+    );
     assert_eq!(
         (&event["sequence"], &event["event_type"], &event["summary"]),
         (&json!(2), &json!("SeatBooked"), &json!("A1 → fox"))
@@ -663,7 +690,12 @@ async fn the_time_machine_answers_in_the_documented_shapes() {
         json!({ "type": "SeatBooked", "seat": "A1", "zone": "vip", "price": 120, "fan_id": "fox", "fan_name": "fox",
                 "booking_id": "<string>" })
     );
-    assert!(event["metadata"]["command_id"].is_string(), "{event}");
+    assert!(event["command_id"].is_string(), "{event}");
+    assert_eq!(
+        event["correlation_id"], event["command_id"],
+        "a command of the UI starts its chain"
+    );
+    assert!(is_a_recording_instant(&event["recorded_at"]), "{event}");
 
     for uri in [
         "/api/concerts/c-1/state-at/0",

@@ -13,6 +13,7 @@ use crate::{
     },
     shared::domain::venue::Zone,
 };
+use chrono::SecondsFormat;
 use cqrsx::{domain::event::EventEnvelope, view::View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -71,8 +72,8 @@ impl ConcertHallView {
 }
 
 fn recorded_at(envelope: &EventEnvelope<Concert>) -> String {
-    // From the event's own metadata, not `now()`: a rebuild yields the very same document.
-    envelope.metadata.get("recorded_at").cloned().unwrap_or_default()
+    // From the event's own field, not `now()`: a rebuild yields the very same document.
+    envelope.recorded_at.to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
 impl View<Concert> for ConcertHallView {
@@ -147,7 +148,8 @@ mod tests {
         FanId,
         venue::{SeatId, VENUE},
     };
-    use chrono::NaiveDate;
+    use chrono::{Duration, NaiveDate, TimeZone, Utc};
+    use cqrsx::domain::command::CommandId;
     use std::collections::HashMap;
     use uuid::Uuid;
 
@@ -155,8 +157,11 @@ mod tests {
         EventEnvelope {
             aggregate_id: "radiohead-2026-11-21".into(),
             sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc.with_ymd_and_hms(2026, 10, 17, 9, 0, 0).unwrap() + Duration::seconds(sequence as i64),
             payload,
-            metadata: HashMap::from([("recorded_at".to_owned(), format!("2026-10-17T09:00:{sequence:02}.000000Z"))]),
+            metadata: HashMap::new(),
         }
     }
 

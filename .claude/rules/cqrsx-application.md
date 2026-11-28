@@ -5,10 +5,10 @@ paths:
 
 # Writing an application on cqrsx
 
-How application code uses cqrsx: its modules, aggregates, tasks, command ids and entry points. The demo follows these
-rules; a rule marked *checked* is enforced by the named test of `demo/back-end/tests/architecture.rs`. A decision about
-how an application uses cqrsx is written here as a rule in the same change, and a changed decision edits its rule. Rust
-code style is `.claude/rules/rust-style.md`.
+How application code uses cqrsx: its modules, aggregates, tasks, command ids, events and metadata, and entry points.
+The demo follows these rules; a rule marked *checked* is enforced by the named test of
+`demo/back-end/tests/architecture.rs`. A decision about how an application uses cqrsx is written here as a rule in the
+same change, and a changed decision edits its rule. Rust code style is `.claude/rules/rust-style.md`.
 
 ## Modules and layers
 
@@ -38,10 +38,24 @@ code style is `.claude/rules/rust-style.md`.
 
 ## Command ids
 
-9. The id of a command that starts a chain is the argument of `cqrsx.source("ui").execute_with_id(command_id, &id, command)`,
-   chosen by an entry point that answers with it; `execute` generates one. A fact identified by its command gets the id
-   as an explicit line where the command is built (`booking_id: command_id`). The id keys the tracing of the chain and
-   the publication of its tasks (the same id twice on one aggregate publishes them once); it is not an idempotency key.
+9. The id of a command is the argument of `cqrsx.execute::<A>(&id, command_id, command)`, chosen by the entry point
+   that answers with it; an entry point that is given none makes one with `CommandId::generate()`. A fact identified
+   by its command gets the id as an explicit line where the command is built (`booking_id: command_id`). The id keys
+   the tracing of the chain and the publication of its tasks: the journal keeps one event of an aggregate per command id, so
+   the same id twice on one aggregate writes nothing the second time and is answered as a conflict; it is not an
+   idempotency key.
+
+## Events and metadata
+
+15. An application's own data about a command travels as metadata:
+    `cqrsx.with_metadata([("trace_id", trace_id)]).execute::<A>(..)`. Every event the command commits stores the pairs
+    as its `metadata`; the framework neither reads them nor names their keys. A label of the entry point, a tenant, a
+    trace id are such keys. The framework's data of an event (`command_id`, `correlation_id`, `recorded_at`) are its
+    fields: an application never puts them into the metadata and never reads them from it.
+16. Code that reads an event takes the framework's data from the event's fields. A view stamps its document with
+    `envelope.recorded_at`, never with a clock, so a rebuild gives the same document. A chain is followed by
+    `correlation_id`; a command that starts a chain is the one whose `command_id` equals its `correlation_id`, any
+    other was issued by a task handler.
 
 ## Presentation
 
@@ -51,7 +65,7 @@ code style is `.claude/rules/rust-style.md`.
 
     | Kind | What it does | Framework entry |
     |---|---|---|
-    | `commands` | changes the state | `cqrsx.source(..).execute::<A>(..)`, `execute_with_id` |
+    | `commands` | changes the state | `cqrsx.execute::<A>(..)`, `cqrsx.with_metadata(..)` |
     | `queries` | reads a view | `cqrsx.view::<V>()` with `get`, `list`, `range` |
     | `history` | replays the journal | `cqrsx.history::<A>(..)` (`operation-utils`) |
     | `maintenance` | serves the read side | `cqrsx.views()`, `cqrsx.view::<V>().rebuild(..)` |
@@ -99,3 +113,5 @@ code style is `.claude/rules/rust-style.md`.
     `InMemory` and the helpers exist only with that feature, so they lie only in test code (a `#[cfg(test)]` module or
     `tests/*`) and a production build cannot start in memory. The criterion is the framework's API rule in
     `doc/components.md`.
+17. Every command a test executes gets an id of its own, `CommandId::generate()`; a test that repeats an id on one
+    aggregate is a test of the conflict.

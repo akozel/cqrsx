@@ -72,7 +72,7 @@ function label(entry: ActivityEntry) {
         :key="entry.id"
         class="flex gap-2"
         :class="{
-          'opacity-60': String(entry.source ?? '').startsWith('task:'),
+          'opacity-60': entry.type.startsWith('command.') && entry.command_id !== entry.correlation_id,
           'text-neon-red': entry.type.endsWith('.failed') || entry.type === 'command.rejected',
           'text-neon-amber': entry.type === 'projection.lease_changed' && entry.lease === 'lost',
         }"

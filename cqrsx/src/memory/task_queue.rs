@@ -311,6 +311,7 @@ impl TaskQueue for MemoryTaskQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::command::CommandId;
     use crate::{
         domain::{
             aggregate::tests::{Delta, Ledger},
@@ -319,6 +320,7 @@ mod tests {
         journal::{repository::EventRepository, serialized_event::SerializedEvent},
         task::TaskSchedule,
     };
+    use chrono::{SubsecRound, Utc};
     use serde_json::json;
     use std::{collections::HashMap, num::NonZeroU16};
 
@@ -339,6 +341,9 @@ mod tests {
         let event = SerializedEvent::try_from(&EventEnvelope::<Ledger> {
             aggregate_id: aggregate.into(),
             sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: Delta(1),
             metadata: HashMap::new(),
         })

@@ -25,8 +25,12 @@ use cqrsx::memory::event_repository::MemoryEventRepository;
 #[cfg(feature = "test-utils")]
 use cqrsx::memory::task_queue::MemoryTaskQueue;
 use cqrsx::{
-    command::{CommandError, CommandExecutor, CommitReport, executor::StoreCommandExecutor},
-    domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
+    command::{CommandError, CommandExecutor, CommitReport, executor::StoreCommandExecutor, metadata::CommandMetadata},
+    domain::{
+        aggregate::Aggregate,
+        command::{Command, CommandId},
+        rejection::Rejection,
+    },
     journal::store::EventSourcedStore,
     reactions::Reactions,
     task::format::TaskFormat,
@@ -39,7 +43,7 @@ use cqrsx::{
 };
 #[cfg(feature = "operation-utils")]
 use cqrsx::{domain::event::EventEnvelope, journal::PersistenceError};
-use std::{collections::HashMap, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 /// The settings of the stores the framework opens: each with the feature of its store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -299,14 +303,15 @@ where
     async fn execute_with_metadata(
         &self,
         id: &A::Id,
+        command_id: CommandId,
         command: A::Command,
-        metadata: HashMap<String, String>,
+        metadata: CommandMetadata,
     ) -> Result<CommitReport<A>, CommandError<A::Rejection>> {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory(executor) => executor.execute_with_metadata(id, command, metadata).await,
+            Self::Memory(executor) => executor.execute_with_metadata(id, command_id, command, metadata).await,
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres(executor) => executor.execute_with_metadata(id, command, metadata).await,
+            Self::Postgres(executor) => executor.execute_with_metadata(id, command_id, command, metadata).await,
         }
     }
 }

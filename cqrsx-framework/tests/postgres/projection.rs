@@ -2,6 +2,7 @@
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 use super::support::Database;
 use super::support::repository::*;
+use crate::{CommandId, SubsecRound, Utc};
 use cqrsx::domain::event::EventEnvelope;
 use cqrsx::view::View;
 use cqrsx::view::repository::StoredView;
@@ -192,6 +193,9 @@ async fn stress_two_writers_of_one_document_converge() {
                     .map(|sequence| EventEnvelope {
                         aggregate_id: id.clone(),
                         sequence,
+                        command_id: CommandId::generate(),
+                        correlation_id: CommandId::generate(),
+                        recorded_at: Utc::now().trunc_subsecs(6),
                         payload: TestEvent::Created(Created {
                             id: format!("event-{sequence}"),
                         }),

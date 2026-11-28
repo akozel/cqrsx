@@ -1,6 +1,6 @@
 //! [P1] Integration test against a real PostgreSQL (testcontainers, same image as the root tests).
 //! An accepted command writes one event and one task sharing the correlation id; a rejected
-//! command writes nothing; the command's metadata is stored with the event. Bookings racing for
+//! command writes nothing; the event stores the command id, the correlation id and the instant. Bookings racing for
 //! one concert wait for its lock instead of conflicting. The concert halls follow the journal through
 //! their projection processor: woken by the commits, rebuilt in place, healed and restored after a wipe.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -8,15 +8,15 @@ use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use cqrsx::task::{attempt::TaskAttempt, format::TaskFormat};
 use cqrsx::worker::TaskResult;
 use cqrsx::{
     command::{
-        CommandError, CommitReport, executor::StoreCommandExecutor, locks::LockLimits, metadata::CommandMetadata,
+        CommandError, CommitReport, causation::Causation, executor::StoreCommandExecutor, locks::LockLimits,
         retry::AggregateConflictRetryPolicy,
     },
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{AggregateStore, repository::EventRepository, store::EventSourcedStore, wakeup::CommitWakeup},
     memory::{checkpoint_store::MemoryCheckpointStore, view_repository::MemoryViewRepository},
     projection::{
@@ -183,38 +183,34 @@ async fn accepted_command_writes_event_and_task_atomically_and_rejected_writes_n
     };
     assert!(
         concerts
-            .execute_with_metadata(
-                &concert_id,
-                ConcertCommand::AnnounceConcert(announce),
-                CommandMetadata::root("seed").to_map(),
-            )
+            .execute(&concert_id, CommandId::generate(), ConcertCommand::AnnounceConcert(announce))
             .await
             .is_ok()
     );
 
-    let metadata = CommandMetadata::root("ui");
+    let command_id = CommandId::generate();
     let book = BookSeat {
         seat: "B4".into(),
         fan_id: FanId::parse("alice").expect("fan"),
         fan_name: "Alice".into(),
-        booking_id: metadata.causation.command_id,
+        booking_id: command_id.into(),
     };
     let executed = concerts
-        .execute_with_metadata(&concert_id, ConcertCommand::BookSeat(book), metadata.to_map())
+        .execute(&concert_id, command_id, ConcertCommand::BookSeat(book))
         .await;
     assert!(executed.is_ok());
     assert_eq!(committed(&executed), vec!["encore_record_ticket v1".to_owned()]);
 
     let rejected = concerts
-        .execute_with_metadata(
+        .execute(
             &concert_id,
+            CommandId::generate(),
             ConcertCommand::BookSeat(BookSeat {
                 seat: "B4".into(),
                 fan_id: FanId::parse("bob").expect("fan"),
                 fan_name: "Bob".into(),
                 booking_id: Uuid::now_v7(),
             }),
-            CommandMetadata::root("ui").to_map(),
         )
         .await;
     assert!(matches!(
@@ -222,25 +218,26 @@ async fn accepted_command_writes_event_and_task_atomically_and_rejected_writes_n
         Err(CommandError::Rejected(ConcertError::SeatTaken { .. }))
     ));
 
-    let events =
-        sqlx::query("SELECT sequence, event_type, metadata FROM events WHERE aggregate_id = 'test-2026' ORDER BY sequence")
-            .fetch_all(&pool)
-            .await
-            .expect("events");
+    let events = sqlx::query(
+        "SELECT sequence, event_type, command_id, correlation_id, recorded_at, metadata FROM events
+         WHERE aggregate_id = 'test-2026' ORDER BY sequence",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("events");
     assert_eq!(events.len(), 2, "announce + booking; the rejected booking wrote nothing");
     let booked = &events[1];
     assert_eq!(booked.get::<String, _>("event_type"), "SeatBooked");
-    let stored: Value = booked.get("metadata");
-    assert_eq!(stored["command_id"], metadata.causation.command_id.to_string());
-    assert_eq!(stored["correlation_id"], metadata.causation.correlation_id.to_string());
-    assert_eq!(stored["recorded_at"], metadata.recorded_at);
-    assert_eq!(stored["source"], "ui");
-    assert_eq!(stored["causation_id"], metadata.causation.command_id.to_string());
+    assert_eq!(booked.get::<Uuid, _>("command_id"), Uuid::from(command_id));
     assert_eq!(
-        stored.as_object().map(|m| m.len()),
-        Some(5),
-        "the events.metadata keys are unchanged"
+        booked.get::<Uuid, _>("correlation_id"),
+        Uuid::from(command_id),
+        "a command of the UI starts its chain"
     );
+    let recorded_at = booked.get::<DateTime<Utc>, _>("recorded_at");
+    assert!(recorded_at <= Utc::now() && Utc::now() - recorded_at < chrono::Duration::minutes(5));
+    let stored: Value = booked.get("metadata");
+    assert_eq!(stored, json!({}), "the demo gives no metadata of its own");
 
     let tasks = sqlx::query("SELECT id, task_type, aggregate_sequence, metadata, status FROM transactional_outbox")
         .fetch_all(&pool)
@@ -250,7 +247,12 @@ async fn accepted_command_writes_event_and_task_atomically_and_rejected_writes_n
     assert_eq!(tasks[0].get::<String, _>("task_type"), "encore_record_ticket");
     assert_eq!(
         tasks[0].get::<Uuid, _>("id"),
-        metadata.causation.task_id(
+        Causation {
+            command_id,
+            correlation_id: command_id,
+            causation_id: command_id.into(),
+        }
+        .task_id(
             "Concert",
             "test-2026",
             &TaskFormat::try_new("encore_record_ticket", 1).expect("format"),
@@ -261,7 +263,7 @@ async fn accepted_command_writes_event_and_task_atomically_and_rejected_writes_n
     assert_eq!(tasks[0].get::<i64, _>("aggregate_sequence"), 2);
     assert_eq!(tasks[0].get::<String, _>("status"), "pending");
     let task_metadata: Value = tasks[0].get("metadata");
-    assert_eq!(task_metadata["correlation_id"], metadata.causation.correlation_id.to_string());
+    assert_eq!(task_metadata["correlation_id"], command_id.to_string());
     let mut keys: Vec<&str> = task_metadata
         .as_object()
         .expect("object")
@@ -365,15 +367,13 @@ async fn the_command_endpoint_answers_in_its_shapes_and_the_feed_logs_every_comm
                      "command_id": c3, "concert_id": "http-2026" })
         )
     );
-    let stored: Vec<Value> = sqlx::query_scalar("SELECT metadata FROM events WHERE aggregate_id = 'http-2026' ORDER BY sequence")
-        .fetch_all(&pool)
-        .await
-        .expect("events");
+    let stored: Vec<Uuid> =
+        sqlx::query_scalar("SELECT command_id FROM events WHERE aggregate_id = 'http-2026' ORDER BY sequence")
+            .fetch_all(&pool)
+            .await
+            .expect("events");
     assert_eq!(
-        stored
-            .iter()
-            .map(|metadata| metadata["command_id"].clone())
-            .collect::<Vec<_>>(),
+        stored.iter().map(|command_id| json!(command_id)).collect::<Vec<_>>(),
         [c1.clone(), c2.clone()],
         "the answer's command id is the event's; the rejected booking wrote nothing"
     );
@@ -402,10 +402,12 @@ async fn the_command_endpoint_answers_in_its_shapes_and_the_feed_logs_every_comm
         TaskResult::Done,
         "the step records the ticket"
     );
-    let step: Value = sqlx::query_scalar("SELECT metadata FROM events WHERE aggregate_type = 'Fan'")
+    let step: (Uuid, Uuid) = sqlx::query_as("SELECT command_id, correlation_id FROM events WHERE aggregate_type = 'Fan'")
         .fetch_one(&pool)
         .await
         .expect("the ledger's event");
+    assert_eq!(json!(step.1), c2, "the step's event belongs to the chain of the booking");
+    assert_ne!(step.0, step.1, "the step is a command of its own");
 
     let entries: Vec<(String, Value)> = cqrsx
         .dependency::<ActivityHub>()
@@ -423,24 +425,24 @@ async fn the_command_endpoint_answers_in_its_shapes_and_the_feed_logs_every_comm
             entry(
                 "command.accepted",
                 json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c1, "correlation_id": c1,
-                        "source": "ui", "command_type": "AnnounceConcert", "fan_id": null, "tasks": [] })
+                        "command_type": "AnnounceConcert", "fan_id": null, "tasks": [] })
             ),
             entry(
                 "command.accepted",
                 json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c2, "correlation_id": c2,
-                        "source": "ui", "command_type": "BookSeat", "fan_id": "fox",
+                        "command_type": "BookSeat", "fan_id": "fox",
                         "tasks": ["encore_record_ticket v1"] })
             ),
             entry(
                 "command.rejected",
                 json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c3, "correlation_id": c3,
-                        "source": "ui", "command_type": "BookSeat", "fan_id": "panda", "code": "seat_taken",
+                        "command_type": "BookSeat", "fan_id": "panda", "code": "seat_taken",
                         "params": { "seat": "A1", "by": "Fox" } })
             ),
             entry(
                 "command.accepted",
-                json!({ "aggregate_type": "Fan", "aggregate_id": "fox:http-2026", "command_id": step["command_id"],
-                        "correlation_id": c2, "source": "task:encore_record_ticket", "command_type": "RecordTicket",
+                json!({ "aggregate_type": "Fan", "aggregate_id": "fox:http-2026", "command_id": step.0,
+                        "correlation_id": c2, "command_type": "RecordTicket",
                         "fan_id": "fox", "tasks": ["encore_send_e_ticket v1"] })
             ),
         ]
@@ -471,11 +473,7 @@ async fn bookings_and_cancellations_racing_on_two_nodes_publish_one_matching_tas
     };
     assert!(
         nodes[0]
-            .execute_with_metadata(
-                &concert_id,
-                ConcertCommand::AnnounceConcert(announce),
-                CommandMetadata::root("seed").to_map(),
-            )
+            .execute(&concert_id, CommandId::generate(), ConcertCommand::AnnounceConcert(announce))
             .await
             .is_ok()
     );
@@ -487,25 +485,25 @@ async fn bookings_and_cancellations_racing_on_two_nodes_publish_one_matching_tas
             let fan = index % 4;
             let seat = format!("A{}", fan + 1);
             let fan_id = FanId::parse(&format!("fan-{fan}")).expect("fan");
-            let metadata = CommandMetadata::root("ui");
+            let command_id = CommandId::generate();
             if index % 8 < 4 {
                 let book = BookSeat {
                     seat,
                     fan_id,
                     fan_name: "Fan".into(),
-                    booking_id: metadata.causation.command_id,
+                    booking_id: command_id.into(),
                 };
                 concerts
-                    .execute_with_metadata(&concert_id, ConcertCommand::BookSeat(book), metadata.to_map())
+                    .execute(&concert_id, command_id, ConcertCommand::BookSeat(book))
                     .await
             } else {
                 let cancel = CancelBooking {
                     seat,
                     fan_id,
-                    cancellation_id: metadata.causation.command_id,
+                    cancellation_id: command_id.into(),
                 };
                 concerts
-                    .execute_with_metadata(&concert_id, ConcertCommand::CancelBooking(cancel), metadata.to_map())
+                    .execute(&concert_id, command_id, ConcertCommand::CancelBooking(cancel))
                     .await
             }
         });
@@ -557,11 +555,7 @@ async fn parallel_bookings_of_one_concert_wait_for_its_lock_and_need_no_retry() 
     };
     assert!(
         concerts
-            .execute_with_metadata(
-                &concert_id,
-                ConcertCommand::AnnounceConcert(announce),
-                CommandMetadata::root("seed").to_map(),
-            )
+            .execute(&concert_id, CommandId::generate(), ConcertCommand::AnnounceConcert(announce))
             .await
             .is_ok()
     );
@@ -570,15 +564,15 @@ async fn parallel_bookings_of_one_concert_wait_for_its_lock_and_need_no_retry() 
     for index in 0..20 {
         let (concerts, concert_id) = (concerts.clone(), concert_id.clone());
         bookings.spawn(async move {
-            let metadata = CommandMetadata::root("ui");
+            let command_id = CommandId::generate();
             let book = BookSeat {
                 seat: format!("{}{}", ["A", "B", "C"][index / 8], index % 8 + 1),
                 fan_id: FanId::parse(&format!("fan-{index}")).expect("fan"),
                 fan_name: "Fan".into(),
-                booking_id: metadata.causation.command_id,
+                booking_id: command_id.into(),
             };
             concerts
-                .execute_with_metadata(&concert_id, ConcertCommand::BookSeat(book), metadata.to_map())
+                .execute(&concert_id, command_id, ConcertCommand::BookSeat(book))
                 .await
         });
     }
@@ -748,11 +742,7 @@ async fn the_concert_halls_follow_the_journal_through_their_processor() {
             };
             let concert_id = ConcertId::parse(id).expect("concert id");
             let outcome = concerts
-                .execute_with_metadata(
-                    &concert_id,
-                    ConcertCommand::AnnounceConcert(announce),
-                    CommandMetadata::root("seed").to_map(),
-                )
+                .execute(&concert_id, CommandId::generate(), ConcertCommand::AnnounceConcert(announce))
                 .await;
             assert!(outcome.is_ok(), "{outcome:?}");
         }
@@ -764,18 +754,18 @@ async fn the_concert_halls_follow_the_journal_through_their_processor() {
             for index in seats {
                 let concerts = concerts.clone();
                 bookings.spawn(async move {
-                    let metadata = CommandMetadata::root("ui");
+                    let command_id = CommandId::generate();
                     let book = BookSeat {
                         seat: format!("{}{}", ["A", "B", "C", "D", "E"][index / 8], index % 8 + 1),
                         fan_id: FanId::parse(&format!("fan-{index}")).expect("fan"),
                         fan_name: "Fan".into(),
-                        booking_id: metadata.causation.command_id,
+                        booking_id: command_id.into(),
                     };
                     concerts
-                        .execute_with_metadata(
+                        .execute(
                             &ConcertId::parse(id).expect("concert id"),
+                            command_id,
                             ConcertCommand::BookSeat(book),
-                            metadata.to_map(),
                         )
                         .await
                 });

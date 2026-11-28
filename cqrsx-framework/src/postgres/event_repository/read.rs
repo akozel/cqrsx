@@ -3,8 +3,9 @@
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 use super::{PostgresEventRepository, decode_count, decode_usize, encode_bigint, row_decode_error};
 use crate::{postgres::error::PostgresRepositoryError, views::JournalTotals};
+use chrono::{DateTime, Utc};
 use cqrsx::{
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
@@ -19,6 +20,7 @@ use sqlx::{
     query::Query,
 };
 use std::num::ParseIntError;
+use uuid::Uuid;
 
 impl PostgresEventRepository {
     /// Counts the saved events of aggregate type `A` and the distinct aggregates holding them, in
@@ -87,6 +89,25 @@ impl PostgresEventRepository {
             return Ok(None);
         };
         Ok(Some(decode_snapshot_row(&row)?))
+    }
+
+    /// The sequence of the event of `command_id` on the aggregate, by the unique index on the command: one indexed query.
+    pub(super) async fn find_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        let Some(row) = sqlx::query(self.sql.sequence_of_command())
+            .bind(A::TYPE)
+            .bind(aggregate_id)
+            .bind(Uuid::from(command_id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(PostgresRepositoryError::from)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(decode_usize(row.try_get("sequence").map_err(row_decode_error)?)?))
     }
 
     /// Runs an event query whose arguments are bound already and decodes its rows in order.
@@ -203,6 +224,9 @@ pub(super) fn decode_event_row(row: &PgRow) -> Result<SerializedEvent, PostgresR
         aggregate_type: row.try_get("aggregate_type").map_err(row_decode_error)?,
         event_type: row.try_get("event_type").map_err(row_decode_error)?,
         event_version: row.try_get("event_version").map_err(row_decode_error)?,
+        command_id: CommandId::from(row.try_get::<Uuid, _>("command_id").map_err(row_decode_error)?),
+        correlation_id: CommandId::from(row.try_get::<Uuid, _>("correlation_id").map_err(row_decode_error)?),
+        recorded_at: row.try_get::<DateTime<Utc>, _>("recorded_at").map_err(row_decode_error)?,
         payload: row.try_get("payload").map_err(row_decode_error)?,
         metadata: row.try_get("metadata").map_err(row_decode_error)?,
     })

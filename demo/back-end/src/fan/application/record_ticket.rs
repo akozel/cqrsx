@@ -68,7 +68,7 @@ mod tests {
         application::test_support::{attempt, fans, ledger, steps, ticket},
         domain::{FanEvent, events::TicketRecorded},
     };
-    use cqrsx::journal::AggregateStore;
+    use cqrsx::{domain::command::CommandId, journal::AggregateStore};
     use serde_json::json;
 
     #[tokio::test]
@@ -81,8 +81,15 @@ mod tests {
         assert!(
             matches!(&events[0].payload, FanEvent::TicketRecorded(TicketRecorded { booking_id, .. }) if *booking_id == payload.booking_id)
         );
-        assert_eq!(events[0].metadata["causation_id"], delivery.task_id().to_string());
-        assert_eq!(events[0].metadata["source"], "task:encore_record_ticket");
+        assert_eq!(
+            events[0].correlation_id,
+            CommandId::from(correlation_id),
+            "the step continues the chain of the task"
+        );
+        assert_ne!(
+            events[0].command_id, events[0].correlation_id,
+            "the step is a command of its own"
+        );
         let tasks = executor.take_published_tasks();
         assert_eq!(tasks.len(), 1, "the ledger's decision planned the e-ticket");
         assert_eq!(tasks[0].format().to_string(), "encore_send_e_ticket v1");
@@ -92,7 +99,7 @@ mod tests {
                      "fan_id": "fox", "fan_name": "Fox", "price": 80 })
         );
         assert_eq!(tasks[0].metadata()["correlation_id"], json!(correlation_id));
-        assert_eq!(tasks[0].metadata()["command_id"], json!(events[0].metadata["command_id"]));
+        assert_eq!(tasks[0].metadata()["command_id"], json!(events[0].command_id));
         assert_eq!(tasks[0].metadata()["causation_id"], json!(delivery.task_id()));
         assert_eq!(tasks[0].max_attempts().get(), 6);
     }

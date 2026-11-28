@@ -23,11 +23,12 @@ The [typical scenario](../doc/typical_scenario.md) follows a cancellation throug
   runs under the aggregate's lock on every attempt, so it does no I/O, and data from outside comes in the
   command. A task that cannot be built refuses the command with nothing written. The executor runs them through
   `ReactionsPlanner`, a `TaskPlanner`; the attempt budget of a task is the policy of its type (`Policies`).
-- **The command id is a publication key.** With the causation keys in the metadata
-  (`Causation::event_metadata`) the core stamps them on every planned task and derives the task's id from the
-  command id, the aggregate and the task's format: every attempt plans the same ids, and the same command
-  run twice on one aggregate cannot publish twice (the second commit is refused whole). Without them the
-  tasks keep random ids.
+- **The command id is mandatory.** The caller gives it to the executor (`CommandId`; `CommandId::generate()` makes one);
+  every event the command commits carries it as a field, with the id of the chain (`correlation_id`) and the time of
+  the commit, apart from the application's own metadata. The core stamps the command's causation on every planned task
+  and derives the task's id from the command id, the aggregate and the task's format: every attempt plans the same ids,
+  and the journal keeps one event of an aggregate per command id: the same command id run a second time on one
+  aggregate writes nothing (no event, no snapshot, no task) and is answered as a conflict.
 - **An event handler never executes a command**, not even from a task it spawns: a projection writes its
   read model and nothing else, and a follow-up started there would be recorded nowhere, lost by a crash before it
   commits and repeated by every rebuild. Plan the follow-up as a task from the command's decision instead (it commits
@@ -70,7 +71,7 @@ same answer as an `Outcome`. A task handler answers a `TaskResult`.
 | `Ok(CommitReport)`, `Outcome::Accepted` | the event committed, with the tasks planned from it | nothing |
 | `CommandError::Rejected`, `Outcome::Rejected` | a business rule refused the command (`Rejection::code` and its parameters); nothing was written | do not repeat the same command; a task handler fails the task |
 | `CommandError::Conflict`, `Outcome::Conflict` | every attempt of the conflict retry (`AggregateConflictRetryPolicy`) met a concurrent change; nothing was written | repeat later; a task handler retries |
-| `CommandError::Unavailable`, `Outcome::Unavailable` | not run, or its outcome is unknown: the lock was not acquired within its limits (`LockLimits`), the store failed or timed out, the tasks could not be planned; the reason is logged | repeat later: with the same command id a repeat cannot publish its tasks twice |
+| `CommandError::Unavailable`, `Outcome::Unavailable` | not run, or its outcome is unknown: the lock was not acquired within its limits (`LockLimits`), the store failed or timed out, the tasks could not be planned; the reason is logged | repeat later: with the same command id a repeat on the same aggregate writes nothing and is answered as a conflict |
 | `TaskResult::done()` | the effect happened, now or by an earlier attempt | the task is completed |
 | `TaskResult::retry(reason)` | not now | another attempt after the pause of the task type's policy; the last attempt of its budget fails the task |
 | `TaskResult::fail(reason)` | no attempt will help | the task stays failed until an operator requeues it ([retrying a failed task](../cqrsx-framework/README.md#retrying-a-failed-task)) |

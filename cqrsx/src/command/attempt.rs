@@ -2,14 +2,18 @@
 
 // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
+#[cfg(test)]
+use crate::domain::command::CommandId;
 use crate::{
     command::{
         AttemptError, CommitReport,
+        causation::Causation,
         planner::{Planning, TaskPlanner},
     },
     domain::{aggregate::Aggregate, command::Decide},
-    journal::{AggregateContext, AggregateStore},
+    journal::{AggregateContext, AggregateStore, EventStamp},
 };
+use chrono::{SubsecRound, Utc};
 use std::{collections::HashMap, fmt};
 
 /// One attempt of a command, the part of an executor that touches the store.
@@ -18,6 +22,8 @@ use std::{collections::HashMap, fmt};
 /// 1. Load the aggregate: its snapshot and the events after it, applied in order to a new `Aggregate`.
 /// 1. Decide an inbound command on the loaded state: one event or an error (see [`Decide`]).
 /// 1. Plan the follow-up tasks of the decision, when a [`TaskPlanner`] is set.
+/// 1. Stamp the event: the command's ids from its [`Causation`], the time of this attempt and the application's
+///    metadata.
 /// 1. Persist the event with its tasks or, on an error, nothing.
 ///
 /// An attempt returns what it committed and hands it to nobody: the executor
@@ -79,27 +85,36 @@ where
         &self.store
     }
 
-    /// Executes without event metadata, formatting the id's text once; a test shortcut of [`run`](Self::run).
+    /// Executes a command that starts a new chain, with no metadata, formatting the id's text once; a test shortcut of
+    /// [`run`](Self::run).
     #[cfg(test)]
     pub(crate) async fn execute(&self, id: &A::Id, command: A::Command) -> Result<CommitReport<A>, AttemptError<A::Rejection>>
     where
         A: Clone,
     {
-        self.execute_with_metadata(id, command, HashMap::new()).await
+        let command_id = CommandId::generate();
+        let causation = Causation {
+            command_id,
+            correlation_id: command_id,
+            causation_id: command_id.into(),
+        };
+        self.execute_with_metadata(id, command, &causation, HashMap::new()).await
     }
 
-    /// Executes with `metadata`, formatting the id's text once; a test shortcut of [`run`](Self::run).
+    /// Executes with `causation` and `metadata`, formatting the id's text once; a test shortcut of
+    /// [`run`](Self::run).
     #[cfg(test)]
     pub(crate) async fn execute_with_metadata(
         &self,
         id: &A::Id,
         command: A::Command,
+        causation: &Causation,
         metadata: HashMap<String, String>,
     ) -> Result<CommitReport<A>, AttemptError<A::Rejection>>
     where
         A: Clone,
     {
-        self.run(id, &id.to_string(), command, metadata).await
+        self.run(id, &id.to_string(), command, causation, metadata).await
     }
 
     /// One attempt of a command on `id`, whose text (its `Display`) is `key`: the executor formats it once per
@@ -108,14 +123,16 @@ where
     /// The command decides on the committed state ([`Decide::decide`]), synchronously: one event or a rejection
     /// ([`AttemptError::Rejected`]), with nothing written. With a planner, the decision is planned before the
     /// commit: the planner sees the committed state, a copy of it with the event applied (made for the planner only),
-    /// the command, the event and the metadata; the executor stamps the causation of `metadata` on every task and
-    /// derives its id. A planner error refuses the command ([`AttemptError::TaskPlan`]) with nothing written.
-    /// `Clone` of the aggregate must provide independent state.
+    /// the command, the event, the application's `metadata` and the `causation`; the attempt stamps the causation on
+    /// every task and derives its id. A planner error refuses the command ([`AttemptError::TaskPlan`]) with nothing
+    /// written. The event is stamped with the ids of `causation`, the time just before the commit (every attempt
+    /// takes its own) and `metadata`. `Clone` of the aggregate must provide independent state.
     pub(crate) async fn run(
         &self,
         id: &A::Id,
         key: &str,
         command: A::Command,
+        causation: &Causation,
         metadata: HashMap<String, String>,
     ) -> Result<CommitReport<A>, AttemptError<A::Rejection>>
     where
@@ -139,12 +156,18 @@ where
                 let mut after = before.clone();
                 after.apply(event.clone());
                 planning
-                    .plan(id, key, before, &after, command, &event, &metadata)
+                    .plan(id, key, before, &after, command, &event, &metadata, causation)
                     .map_err(AttemptError::TaskPlan)?
             }
             _ => Vec::new(),
         };
-        let events = self.store.commit(vec![event], aggregate_context, metadata, &tasks).await?;
+        let stamp = EventStamp {
+            command_id: causation.command_id,
+            correlation_id: causation.correlation_id,
+            recorded_at: Utc::now().trunc_subsecs(6),
+            metadata,
+        };
+        let events = self.store.commit(vec![event], aggregate_context, stamp, &tasks).await?;
         Ok(CommitReport { events, tasks })
     }
 }
@@ -153,10 +176,7 @@ where
 mod tests {
     use super::*;
     use crate::{
-        command::{
-            causation::Causation,
-            planner::{Decision, TaskPlanError},
-        },
+        command::planner::{Decision, TaskPlanError},
         domain::event::Events,
         journal::PersistenceError,
         journal::store::EventSourcedStore,
@@ -182,10 +202,13 @@ mod tests {
         let store = mem_store::<TestAggregate>();
         let framework = CommandAttempt::new(store.clone(), TestService);
         let metadata = HashMap::from([("trace".to_owned(), "t-1".to_owned())]);
+        let causation = new_chain();
+        let before = Utc::now().trunc_subsecs(6);
         let committed = framework
-            .execute_with_metadata(&"id".into(), TestCommands::DoSomething, metadata.clone())
+            .execute_with_metadata(&"id".into(), TestCommands::DoSomething, &causation, metadata.clone())
             .await
             .unwrap();
+        let after = Utc::now();
         assert_eq!(
             committed
                 .events
@@ -194,10 +217,29 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("id", 1, &metadata)]
         );
+        let event = &committed.events[0];
+        assert_eq!(
+            (event.command_id, event.correlation_id),
+            (causation.command_id, causation.correlation_id)
+        );
+        assert!(
+            (before..=after).contains(&event.recorded_at),
+            "the attempt writes the time of its commit"
+        );
+        assert_eq!(event.recorded_at.timestamp_subsec_nanos() % 1_000, 0, "whole microseconds");
         assert!(committed.tasks.is_empty(), "no planner, no tasks");
         let next = framework.execute(&"id".into(), TestCommands::DoSomething).await.unwrap();
         assert_eq!(next.events.iter().map(|e| e.sequence).collect::<Vec<_>>(), [2]);
         assert_eq!(store.load_events("id").await.unwrap().len(), 2);
+    }
+
+    fn new_chain() -> Causation {
+        let command_id = CommandId::generate();
+        Causation {
+            command_id,
+            correlation_id: command_id,
+            causation_id: command_id.into(),
+        }
     }
 
     /// A command that counts its clones: the decision keeps one per attempt when a planner needs it.
@@ -276,7 +318,7 @@ mod tests {
         const VERSION: i32 = 1;
     }
 
-    type Seen = (u32, u32, u32, Echoed, HashMap<String, String>, Option<Causation>);
+    type Seen = (u32, u32, u32, Echoed, HashMap<String, String>, Causation);
 
     /// Records what it saw and plans one shout of the new total; refuses when told to.
     #[derive(Clone, Default)]
@@ -293,7 +335,7 @@ mod tests {
                 d.command.value,
                 d.event.clone(),
                 d.metadata.clone(),
-                d.causation.cloned(),
+                d.causation.clone(),
             ));
             if self.refuse {
                 return Err(TaskPlanError::application("refused"));
@@ -307,19 +349,26 @@ mod tests {
         let recorder = Recorder::default();
         let framework = CommandAttempt::new(mem_store::<Echo>(), ()).with_task_planner(recorder.clone());
         framework.execute(&"e-1".into(), probe(5)).await.unwrap();
-        let causation = Causation::root("ui");
-        let metadata = causation.event_metadata();
+        let causation = Causation {
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            causation_id: uuid::Uuid::now_v7(),
+        };
+        let metadata = HashMap::from([("trace".to_owned(), "t-1".to_owned())]);
         let report = framework
-            .execute_with_metadata(&"e-1".into(), probe(7), metadata.clone())
+            .execute_with_metadata(&"e-1".into(), probe(7), &causation, metadata.clone())
             .await
             .unwrap();
         let seen = recorder.seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        let (before, state, command, event, first_metadata, first_causation) = &seen[0];
+        assert_eq!((*before, *state, *command, event), (0, 5, 5, &Echoed(5)));
+        assert!(first_metadata.is_empty());
+        assert_eq!(first_causation.command_id, first_causation.correlation_id);
+        assert_eq!(first_causation.causation_id, uuid::Uuid::from(first_causation.command_id));
         assert_eq!(
-            seen,
-            [
-                (0, 5, 5, Echoed(5), HashMap::new(), None),
-                (5, 12, 7, Echoed(7), metadata, Some(causation.clone())),
-            ],
+            seen[1],
+            (5, 12, 7, Echoed(7), metadata, causation.clone()),
             "before is the committed state, state has the event applied"
         );
         assert_eq!(report.events.iter().map(|e| e.sequence).collect::<Vec<_>>(), [2]);
@@ -328,6 +377,7 @@ mod tests {
         assert_eq!(task.payload()["total"], 12);
         assert_eq!(task.id(), causation.task_id("echo", "e-1", &TaskFormat::of::<Shout>(), 0));
         assert_eq!(task.metadata()["correlation_id"], causation.correlation_id.to_string());
+        assert_eq!(task.metadata()["causation_id"], causation.causation_id.to_string());
     }
 
     #[tokio::test]
@@ -510,17 +560,21 @@ mod tests {
             Err((self.fail)())
         }
 
+        async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
+            self.inner.sequence_of_command(id, command_id).await
+        }
+
         async fn commit(
             &self,
             events: Vec<Echoed>,
             context: Self::Context,
-            metadata: HashMap<String, String>,
+            stamp: EventStamp,
             tasks: &[NewTask],
         ) -> Result<Vec<crate::domain::event::EventEnvelope<Echo>>, PersistenceError> {
             if self.on_commit {
                 return Err((self.fail)());
             }
-            self.inner.commit(events, context, metadata, tasks).await
+            self.inner.commit(events, context, stamp, tasks).await
         }
     }
 

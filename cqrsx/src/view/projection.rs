@@ -657,10 +657,12 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::command::CommandId;
     use crate::{
         journal::store::tests::{TestAggregate, TestEvents},
         view::repository::StoredView,
     };
+    use chrono::{SubsecRound, Utc};
     use serde::{Deserialize, Serialize};
     use std::{ops::RangeInclusive, sync::Mutex};
 
@@ -763,6 +765,9 @@ mod tests {
         EventEnvelope {
             aggregate_id: "source".into(),
             sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: TestEvents::SomethingWasDone,
             metadata: Default::default(),
         }

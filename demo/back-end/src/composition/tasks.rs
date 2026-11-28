@@ -36,6 +36,7 @@ use crate::{
 use chrono::NaiveDate;
 use cqrsx::{
     command::{CommandExecutor, causation::Causation},
+    domain::command::CommandId,
     journal::store::EventSourcedStore,
     memory::event_repository::MemoryEventRepository,
     reactions::ReactionsPlanner,
@@ -243,13 +244,19 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
         city: "Tbilisi".into(),
         date: NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
     };
+    // A command that starts a chain is its own correlation and its own cause.
+    let starting = |command_id: CommandId| Causation {
+        command_id,
+        correlation_id: command_id,
+        causation_id: command_id.into(),
+    };
     concerts
-        .execute(&concert_id, ConcertCommand::AnnounceConcert(announce))
+        .execute(&concert_id, CommandId::generate(), ConcertCommand::AnnounceConcert(announce))
         .await
         .unwrap();
 
     // The box office books Fox's A1: the ledger records the ticket.
-    let booking = Causation::root("ui");
+    let booking = starting(CommandId::generate());
     let book = BookSeat {
         seat: "A1".into(),
         fan_id: fox.clone(),
@@ -257,7 +264,7 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
         booking_id,
     };
     let booked = concerts
-        .execute_with_metadata(&concert_id, ConcertCommand::BookSeat(book), booking.event_metadata())
+        .execute(&concert_id, booking.command_id, ConcertCommand::BookSeat(book))
         .await
         .unwrap();
     let [task] = &booked.tasks[..] else {
@@ -285,18 +292,14 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
     );
 
     // The box office cancels it: the ledger records the cancellation with the price paid.
-    let cancelling = Causation::root("ui");
+    let cancelling = starting(CommandId::generate());
     let cancel = CancelBooking {
         seat: "A1".into(),
         fan_id: fox.clone(),
         cancellation_id,
     };
     let cancelled = concerts
-        .execute_with_metadata(
-            &concert_id,
-            ConcertCommand::CancelBooking(cancel),
-            cancelling.event_metadata(),
-        )
+        .execute(&concert_id, cancelling.command_id, ConcertCommand::CancelBooking(cancel))
         .await
         .unwrap();
     let [task] = &cancelled.tasks[..] else {
@@ -324,7 +327,7 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
     );
 
     // The ledger records the ticket: the fan gets the e-ticket.
-    let recording = Causation::root("ui");
+    let recording = starting(CommandId::generate());
     let record = RecordTicket {
         booking_id,
         concert_id: concert_id.clone(),
@@ -334,7 +337,7 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
         fan_name: "Fox".into(),
     };
     let recorded = fans
-        .execute_with_metadata(&ledger, FanCommand::RecordTicket(record), recording.event_metadata())
+        .execute(&ledger, recording.command_id, FanCommand::RecordTicket(record))
         .await
         .unwrap();
     let [task] = &recorded.tasks[..] else {
@@ -362,14 +365,14 @@ async fn every_task_row_keeps_its_format_body_schedule_budget_and_derived_id() {
     );
 
     // The ledger records the cancellation: the fan gets the refund.
-    let refunding = Causation::root("ui");
+    let refunding = starting(CommandId::generate());
     let record = RecordCancellation {
         booking_id,
         cancellation_id,
         refund: 120,
     };
     let refunded = fans
-        .execute_with_metadata(&ledger, FanCommand::RecordCancellation(record), refunding.event_metadata())
+        .execute(&ledger, refunding.command_id, FanCommand::RecordCancellation(record))
         .await
         .unwrap();
     let [task] = &refunded.tasks[..] else {

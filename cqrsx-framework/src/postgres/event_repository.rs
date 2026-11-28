@@ -15,7 +15,7 @@ use crate::{
     views::JournalLag,
 };
 use cqrsx::{
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
@@ -62,6 +62,14 @@ impl EventRepository for PostgresEventRepository {
 
     async fn snapshot<A: Aggregate>(&self, aggregate_id: &str) -> Result<Option<SerializedSnapshot>, PersistenceError> {
         self.load_snapshot::<A>(aggregate_id).await
+    }
+
+    async fn sequence_of_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        self.find_command::<A>(aggregate_id, command_id).await
     }
 
     async fn persist<A: Aggregate>(

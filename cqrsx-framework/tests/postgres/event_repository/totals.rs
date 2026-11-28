@@ -22,6 +22,9 @@ async fn totals_count_the_events_and_aggregates_of_one_type_only() {
         aggregate_type: OtherLedger::TYPE.into(),
         event_type: "delta".into(),
         event_version: "1".into(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
         payload: json!(5),
         metadata: json!({}),
     };
@@ -74,6 +77,9 @@ async fn count_after_counts_the_events_of_one_type_above_a_position_up_to_the_ca
         aggregate_type: OtherLedger::TYPE.into(),
         event_type: "delta".into(),
         event_version: "1".into(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
         payload: json!(5),
         metadata: json!({}),
     };

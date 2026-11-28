@@ -103,8 +103,11 @@ describe('X-ray panels', () => {
             sequence: 10,
             event_type: 'SeatBooked',
             event_version: '1.0',
+            command_id: 'cmd-0001-abcd',
+            correlation_id: 'corr-0001-abcd',
+            recorded_at: '2026-10-17T09:12:03.000000+00:00',
             payload: { seat: 'B4' },
-            metadata: { recorded_at: '2026-10-17T09:12:03.000000Z' },
+            metadata: { channel: 'ui' },
           },
         ],
       },
@@ -177,6 +180,10 @@ describe('X-ray panels', () => {
     await outbox.find('li').trigger('mouseleave')
     expect(useTraceStore().correlationId).toBeNull()
     const events = mount(EventStorePanel, { global: { plugins } })
+    // Hovering an event traces its chain by the event's own correlation id.
+    await events.find('li').trigger('mouseenter')
+    expect(useTraceStore().correlationId).toBe('corr-0001-abcd')
+    await events.find('li').trigger('mouseleave')
     expect(events.text()).toContain('SeatBooked')
     expect(events.text()).toContain('📸')
     expect(events.text()).toContain('B4')
@@ -184,7 +191,9 @@ describe('X-ray panels', () => {
     // The raw JSON opens on a click on the card and closes on the next one.
     expect(events.find('pre.xray-json').exists()).toBe(false)
     await events.find('li').trigger('click')
-    expect(events.find('pre.xray-json').text()).toContain('"recorded_at"')
+    const raw = events.find('pre.xray-json').text()
+    for (const part of ['"command_id": "cmd-0001-abcd"', '"correlation_id": "corr-0001-abcd"', '"recorded_at"', '"channel"'])
+      expect(raw).toContain(part)
     await events.find('li').trigger('click')
     expect(events.find('pre.xray-json').exists()).toBe(false)
     expect(outbox.find('pre.xray-json').exists()).toBe(false)

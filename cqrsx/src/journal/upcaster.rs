@@ -72,7 +72,11 @@ impl From<ParseIntError> for NumericVersionError {
 /// use cqrsx::journal::upcaster::NumericVersionUpcaster;
 /// use serde_json::Value;
 /// use cqrsx::journal::serialized_event::SerializedEvent;
+/// use cqrsx::domain::command::CommandId;
+/// use chrono::DateTime;
 ///
+/// let command_id = CommandId::generate();
+/// let recorded_at = DateTime::UNIX_EPOCH;
 /// let upcast_function = Box::new(|payload: Value| match payload {
 ///             Value::Object(mut object_map) => {
 ///                 object_map.insert("country".to_string(), "USA".into());
@@ -96,6 +100,9 @@ impl From<ParseIntError> for NumericVersionError {
 ///     aggregate_type: String::new(),
 ///     event_type: String::new(),
 ///     event_version: String::new(),
+///     command_id,
+///     correlation_id: command_id,
+///     recorded_at,
 ///     payload,
 ///     metadata: Value::default(),
 /// };
@@ -114,6 +121,9 @@ impl From<ParseIntError> for NumericVersionError {
 ///     aggregate_type: String::new(),
 ///     event_type: String::new(),
 ///     event_version: "2.3.4".to_string(),
+///     command_id,
+///     correlation_id: command_id,
+///     recorded_at,
 ///     payload: expected_payload,
 ///     metadata: Value::default(),
 /// };
@@ -171,6 +181,9 @@ impl EventUpcaster for NumericVersionUpcaster {
             aggregate_type: event.aggregate_type,
             event_type: event.event_type,
             event_version: self.target_version.to_string(),
+            command_id: event.command_id,
+            correlation_id: event.correlation_id,
+            recorded_at: event.recorded_at,
             payload: upcasted_payload,
             metadata: event.metadata,
         }
@@ -181,7 +194,9 @@ impl EventUpcaster for NumericVersionUpcaster {
 mod test {
     use std::str::FromStr;
 
+    use crate::domain::command::CommandId;
     use crate::journal::serialized_event::{EventFormat, SerializedEvent};
+    use chrono::DateTime;
     use serde_json::Value;
     use serde_json::json;
 
@@ -268,6 +283,9 @@ mod test {
             aggregate_type: String::new(),
             event_type: String::new(),
             event_version: String::new(),
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: DateTime::UNIX_EPOCH,
             payload,
             metadata: Value::default(),
         };
@@ -296,12 +314,16 @@ mod test {
                    }"#,
         )
         .unwrap();
+        let command_id = CommandId::generate();
         let event = SerializedEvent {
             aggregate_id: String::new(),
             sequence: 0,
             aggregate_type: String::new(),
             event_type: String::new(),
             event_version: String::new(),
+            command_id,
+            correlation_id: command_id,
+            recorded_at: DateTime::UNIX_EPOCH,
             payload,
             metadata: Value::default(),
         };
@@ -321,6 +343,9 @@ mod test {
             aggregate_type: String::new(),
             event_type: String::new(),
             event_version: "2.3.4".to_string(),
+            command_id,
+            correlation_id: command_id,
+            recorded_at: DateTime::UNIX_EPOCH,
             payload: expected_payload,
             metadata: Value::default(),
         };

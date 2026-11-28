@@ -1,8 +1,9 @@
 // Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 
+use chrono::{SubsecRound, Utc};
 use cqrsx::domain::aggregate::Aggregate;
-use cqrsx::domain::command::Decide;
+use cqrsx::domain::command::{CommandId, Decide};
 #[cfg(feature = "projections-postgres")]
 use cqrsx::domain::event::EventEnvelope;
 use cqrsx::domain::event::Events;
@@ -114,6 +115,9 @@ pub(crate) fn test_serialized_event(id: &str, sequence: usize, event: &TestEvent
         aggregate_type: TestAggregate::TYPE.to_string(),
         event_type: event.event_type().to_owned(),
         event_version: event.event_version().to_owned(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
         payload,
         metadata: serde_json::json!({}),
     }

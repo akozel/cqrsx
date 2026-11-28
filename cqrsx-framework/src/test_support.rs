@@ -28,6 +28,8 @@ use cqrsx::{
     view::View,
     worker::{TaskHandler, TaskResult, context::TaskContext, dependencies::DependencyId},
 };
+// The id of a command is in every test's hands.
+pub(crate) use cqrsx::domain::command::CommandId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -375,12 +377,11 @@ pub(crate) fn book(seat: &str, fan: &str) -> Book {
     }
 }
 
-/// Every booking `(show, seat, fan)` through the source `ui`.
+/// Every booking `(show, seat, fan)` through the entry point.
 pub(crate) async fn book_every(cqrsx: &Cqrsx, bookings: &[(&str, &str, &str)]) {
     for (show, seat, fan) in bookings {
         cqrsx
-            .source("ui")
-            .execute::<Show>(&(*show).into(), book(seat, fan))
+            .execute::<Show>(&(*show).into(), CommandId::generate(), book(seat, fan))
             .await
             .unwrap();
     }

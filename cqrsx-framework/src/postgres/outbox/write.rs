@@ -8,6 +8,7 @@ use cqrsx::{
     task::{NewTask, TaskSchedule},
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use uuid::Uuid;
 fn append_snapshot<A: Aggregate>(snapshot: &SnapshotWrite, query: &mut QueryBuilder<'_, Postgres>) {
     match snapshot {
         SnapshotWrite::None => {}
@@ -73,7 +74,7 @@ pub(super) async fn persist_one<A: Aggregate>(
     };
     let mut query = QueryBuilder::<Postgres>::new("WITH ");
     append_snapshot::<A>(&snapshot, &mut query);
-    query.push("written_events AS (INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata) ");
+    query.push("written_events AS (INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata) ");
     if has_snapshot {
         query.push("SELECT * FROM (");
     }
@@ -83,16 +84,19 @@ pub(super) async fn persist_one<A: Aggregate>(
             .push_bind(sequence)
             .push_bind(&event.event_type)
             .push_bind(&event.event_version)
+            .push_bind(Uuid::from(event.command_id))
+            .push_bind(Uuid::from(event.correlation_id))
+            .push_bind(event.recorded_at)
             .push_bind(&event.payload)
             .push_bind(&event.metadata);
     });
     if has_snapshot {
-        query.push(") AS input(aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata) WHERE EXISTS (SELECT 1 FROM written_snapshot)");
+        query.push(") AS input(aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata) WHERE EXISTS (SELECT 1 FROM written_snapshot)");
     } else {
-        // A taken sequence inserts nothing instead of failing the statement: no server error, no
-        // aborted transaction, no dead row. The count below reports the conflict. With a snapshot
-        // the conflict must stay an error, so that the snapshot rolls back with the event.
-        query.push(" ON CONFLICT (aggregate_type, aggregate_id, sequence) DO NOTHING");
+        // A taken key (the sequence or the command of the aggregate) inserts nothing instead of failing the
+        // statement: no server error, no aborted transaction, no dead row. The count below reports the conflict.
+        // With a snapshot the conflict must stay an error, so that the snapshot rolls back with the event.
+        query.push(" ON CONFLICT DO NOTHING");
     }
     query.push(" RETURNING sequence)");
     if !tasks.is_empty() {
@@ -129,9 +133,9 @@ pub(super) async fn persist_one<A: Aggregate>(
     }
 }
 fn map_sqlx_error(error: sqlx::Error) -> PersistenceError {
-    // A conflict is a unique violation on `events` or `snapshots`, not on a key of a given name: the canonical schema has
-    // no other unique key on those two tables (G-32), and the name of a key depends on who created it. A violation on
-    // `transactional_outbox` (the same task id twice) stays technical.
+    // A conflict is a unique violation on `events` or `snapshots`, not on a key of a given name: `events` has two unique keys,
+    // the primary key and the command index, and a violation of either is the conflict (G-32); the name of a key depends on who
+    // created it. A violation on `transactional_outbox` (the same task id twice) stays technical.
     let is_optimistic_conflict = matches!(
         &error,
         sqlx::Error::Database(database_error)

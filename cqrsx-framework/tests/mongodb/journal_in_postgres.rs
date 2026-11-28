@@ -3,6 +3,7 @@
 use crate::support::{Ledger, NAME, Node, Recording, caught_up, commit_all, until};
 use cqrsx::{
     command::{executor::StoreCommandExecutor, locks::LockLimits},
+    domain::command::CommandId,
     journal::{feed::Position, repository::EventRepository, store::EventSourcedStore, wakeup::CommitWakeup},
 };
 use cqrsx_fixtures::{mongo::Mongo, postgres::Postgres};
@@ -32,7 +33,7 @@ async fn commit(pool: &PgPool, wakeup: &CommitWakeup, keys: &[&str], per_key: i3
     commit_all(keys, per_key, move |id, value| {
         let executor = executor.clone();
         async move {
-            executor.execute(&id, value).await.unwrap();
+            executor.execute(&id, CommandId::generate(), value).await.unwrap();
         }
     })
     .await;

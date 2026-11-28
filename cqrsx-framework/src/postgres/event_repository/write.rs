@@ -8,6 +8,7 @@ use cqrsx::{
     journal::{PersistenceError, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
 };
 use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
 
 impl PostgresEventRepository {
     pub(super) async fn persist_batch<A: Aggregate>(
@@ -106,6 +107,9 @@ async fn insert_events<A: Aggregate>(
             .bind(encode_bigint(event.sequence)?)
             .bind(event_type)
             .bind(event_version)
+            .bind(Uuid::from(event.command_id))
+            .bind(Uuid::from(event.correlation_id))
+            .bind(event.recorded_at)
             .bind(&payload)
             .bind(&metadata)
             .execute(&mut **tx)

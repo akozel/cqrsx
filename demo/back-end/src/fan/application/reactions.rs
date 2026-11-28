@@ -119,7 +119,8 @@ mod tests {
             },
         };
         use cqrsx::{
-            command::{CommandError, CommandExecutor, metadata::CommandMetadata},
+            command::{CommandError, CommandExecutor},
+            domain::command::CommandId,
             journal::store::EventSourcedStore,
             memory::event_repository::MemoryEventRepository,
             testing::{command_executor::TestCommandExecutor, unavailable_store::UnavailableStore},
@@ -142,9 +143,7 @@ mod tests {
                 &FanId::parse("fox").unwrap(),
                 &ConcertId::parse("radiohead-2026-11-21").unwrap(),
             );
-            let executed = fans
-                .execute_with_metadata(&ledger, command, CommandMetadata::root("ui").to_map())
-                .await;
+            let executed = fans.execute(&ledger, CommandId::generate(), command).await;
             assert_eq!(executed, Err(CommandError::Unavailable));
             let (entries, _) = activity.subscribe();
             assert_eq!(entries.len(), 1);
@@ -163,17 +162,13 @@ mod tests {
                 (),
                 |executor| executor.with_observer(crate::testing::command_feed(&activity)),
             );
-            fans.execute_with_metadata(&ledger(), fan_command(), CommandMetadata::root("ui").to_map())
-                .await
-                .unwrap();
+            fans.execute(&ledger(), CommandId::generate(), fan_command()).await.unwrap();
             let cancellation = FanCommand::RecordCancellation(RecordCancellation {
                 booking_id: ticket().booking_id,
                 cancellation_id: Uuid::now_v7(),
                 refund: 80,
             });
-            fans.execute_with_metadata(&ledger(), cancellation, CommandMetadata::root("ui").to_map())
-                .await
-                .unwrap();
+            fans.execute(&ledger(), CommandId::generate(), cancellation).await.unwrap();
             let (entries, _) = activity.subscribe();
             let logged: Vec<_> = entries
                 .iter()

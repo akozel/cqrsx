@@ -3,14 +3,16 @@
 use crate::{
     domain::{
         aggregate::Aggregate,
+        command::CommandId,
         event::{EventEnvelope, Events},
     },
     journal::{PersistenceError, upcaster::EventUpcaster},
 };
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::convert::TryFrom;
 
-/// A serialized version of an event with metadata.
+/// A serialized version of an event with its framework data and the application's metadata.
 /// Used by repositories to store and load events from a database.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SerializedEvent {
@@ -24,9 +26,15 @@ pub struct SerializedEvent {
     pub event_type: String,
     /// The version of event that is serialized.
     pub event_version: String,
+    /// The id of the command that committed the event.
+    pub command_id: CommandId,
+    /// The id of the first command of the chain the command belongs to.
+    pub correlation_id: CommandId,
+    /// When the attempt that committed the event wrote it, in whole microseconds.
+    pub recorded_at: DateTime<Utc>,
     /// The serialized domain event.
     pub payload: Value,
-    /// Additional metadata, serialized from a HashMap<String,String>.
+    /// The application's metadata, serialized from a `HashMap<String, String>`.
     pub metadata: Value,
 }
 
@@ -100,6 +108,9 @@ impl<A: Aggregate> TryFrom<&EventEnvelope<A>> for SerializedEvent {
             aggregate_type,
             event_type,
             event_version,
+            command_id: event.command_id,
+            correlation_id: event.correlation_id,
+            recorded_at: event.recorded_at,
             payload,
             metadata,
         })
@@ -124,6 +135,9 @@ impl<A: Aggregate> TryFrom<SerializedEvent> for EventEnvelope<A> {
         Ok(Self {
             aggregate_id: event.aggregate_id,
             sequence: event.sequence,
+            command_id: event.command_id,
+            correlation_id: event.correlation_id,
+            recorded_at: event.recorded_at,
             payload,
             metadata,
         })
@@ -155,30 +169,50 @@ pub(crate) mod tests {
     use super::*;
     use crate::domain::aggregate::tests::*;
     use crate::journal::upcaster::NumericVersionUpcaster;
+    use chrono::SubsecRound;
     use proptest::prelude::*;
     use std::collections::HashMap;
+
+    fn stamped<A: Aggregate>(
+        aggregate_id: &str,
+        sequence: usize,
+        payload: A::Event,
+        metadata: HashMap<String, String>,
+    ) -> EventEnvelope<A> {
+        EventEnvelope {
+            aggregate_id: aggregate_id.into(),
+            sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
+            payload,
+            metadata,
+        }
+    }
 
     proptest! {
         #![proptest_config(property_config())]
         #[test]
         fn property_envelopes_round_trip_all_fields(id in ".{0,30}", sequence in any::<usize>(), delta in any::<i32>(), metadata in prop::collection::hash_map(".{0,12}", ".{0,24}", 0..8)) {
-            let envelope = EventEnvelope::<Ledger> { aggregate_id: id.clone(), sequence, payload: Delta(delta), metadata: metadata.clone() };
+            let envelope = stamped::<Ledger>(&id, sequence, Delta(delta), metadata.clone());
             let serialized = SerializedEvent::try_from(&envelope).unwrap();
             prop_assert_eq!(&serialized.aggregate_id, &id); prop_assert_eq!(serialized.sequence, sequence);
             prop_assert_eq!(&serialized.aggregate_type, Ledger::TYPE);
             prop_assert_eq!(&serialized.event_type, "delta"); prop_assert_eq!(&serialized.event_version, "1");
             prop_assert_eq!(&serialized.payload, &serde_json::json!(delta));
             prop_assert_eq!(&serialized.metadata, &serde_json::json!(metadata));
+            prop_assert_eq!((serialized.command_id, serialized.correlation_id, serialized.recorded_at), (envelope.command_id, envelope.correlation_id, envelope.recorded_at));
             let decoded = EventEnvelope::<Ledger>::try_from(serialized).unwrap();
             prop_assert_eq!(decoded.aggregate_id, id); prop_assert_eq!(decoded.sequence, sequence);
             prop_assert_eq!(decoded.payload, Delta(delta)); prop_assert_eq!(decoded.metadata, metadata);
+            prop_assert_eq!((decoded.command_id, decoded.correlation_id, decoded.recorded_at), (envelope.command_id, envelope.correlation_id, envelope.recorded_at));
         }
     }
     proptest! {
         #![proptest_config(property_config())]
         #[test]
         fn property_version_chains_match_independent_upgrade_model(initial in 0usize..9, value in -1000i64..1000, increments in prop::collection::vec(-20i64..20, 0..8)) {
-            let original=SerializedEvent { aggregate_id: "🦀".into(), sequence: 37, aggregate_type: Ledger::TYPE.into(), event_type: "delta".into(), event_version: format!("0.{initial}.0"), payload: serde_json::json!(value), metadata: serde_json::json!({"trace":"данные"}) };
+            let original=SerializedEvent { aggregate_id: "🦀".into(), sequence: 37, aggregate_type: Ledger::TYPE.into(), event_type: "delta".into(), event_version: format!("0.{initial}.0"), command_id: CommandId::generate(), correlation_id: CommandId::generate(), recorded_at: Utc::now().trunc_subsecs(6), payload: serde_json::json!(value), metadata: serde_json::json!({"trace":"данные"}) };
             let mut upcasters:Vec<Box<dyn EventUpcaster>>=Vec::new();
             for (index,increment) in increments.iter().copied().enumerate() {
                 upcasters.push(Box::new(NumericVersionUpcaster::try_new("delta",&format!("0.{}.0",index+1),Box::new(move |v|serde_json::json!(v.as_i64().unwrap()+increment))).unwrap()));
@@ -193,13 +227,7 @@ pub(crate) mod tests {
     }
     #[test]
     fn corrupted_payload_and_metadata_fail_instead_of_defaulting() {
-        let original = SerializedEvent::try_from(&EventEnvelope::<Ledger> {
-            aggregate_id: "🦀".into(),
-            sequence: 1,
-            payload: Delta(7),
-            metadata: HashMap::new(),
-        })
-        .unwrap();
+        let original = SerializedEvent::try_from(&stamped::<Ledger>("🦀", 1, Delta(7), HashMap::new())).unwrap();
         for corrupt_metadata in [false, true] {
             let mut event = original.clone();
             if corrupt_metadata {
@@ -221,6 +249,9 @@ pub(crate) mod tests {
             aggregate_type: Ledger::TYPE.into(),
             event_type: "delta".into(),
             event_version: "0.1.0".into(),
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: serde_json::json!({"old": 3}),
             metadata: serde_json::json!({"trace": "данные"}),
         };
@@ -250,6 +281,10 @@ pub(crate) mod tests {
         assert_eq!(upcasted.event_version, "1.0.0");
         assert_eq!(upcasted.payload, serde_json::json!(8));
         assert_eq!(upcasted.metadata, original.metadata);
+        assert_eq!(
+            (upcasted.command_id, upcasted.correlation_id, upcasted.recorded_at),
+            (original.command_id, original.correlation_id, original.recorded_at)
+        );
         for (kind, version) in [("other", "0.1.0"), ("delta", "2.0.0"), ("delta", "unknown")] {
             let mut unmatched = original.clone();
             unmatched.event_type = kind.into();
@@ -258,12 +293,12 @@ pub(crate) mod tests {
         }
     }
     fn valid_envelope() -> SerializedEvent {
-        SerializedEvent::try_from(&EventEnvelope::<Ledger> {
-            aggregate_id: "a".into(),
-            sequence: 37,
-            payload: Delta(4),
-            metadata: HashMap::from([("trace".into(), "данные".into())]),
-        })
+        SerializedEvent::try_from(&stamped::<Ledger>(
+            "a",
+            37,
+            Delta(4),
+            HashMap::from([("trace".into(), "данные".into())]),
+        ))
         .unwrap()
     }
     #[test]
@@ -336,6 +371,10 @@ pub(crate) mod tests {
         assert_eq!(decoded.aggregate_id, event.aggregate_id);
         assert_eq!(decoded.sequence, event.sequence);
         assert_eq!(serde_json::to_value(decoded.metadata).unwrap(), event.metadata);
+        assert_eq!(
+            (decoded.command_id, decoded.correlation_id, decoded.recorded_at),
+            (event.command_id, event.correlation_id, event.recorded_at)
+        );
     }
     proptest! {
         #![proptest_config(property_config())]

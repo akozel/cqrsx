@@ -2,7 +2,7 @@
 //! executors of the application.
 use crate::{
     command::{CommandError, CommandExecutor, CommitReport, metadata::CommandMetadata},
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     task::attempt::TaskAttempt,
     worker::dependencies::{Dependencies, MissingDependency},
 };
@@ -117,10 +117,9 @@ impl TaskContext {
         self.dependencies.get::<T>().ok_or(MissingDependency(type_name::<T>()))
     }
 
-    /// Runs `command` on the aggregate `id` with the executor of `A`. The command continues the task's causation
-    /// chain: the task's correlation id, caused by the task, the source `task:<type>`, and `recorded_at`
-    /// ([`CommandMetadata::from_task`]). The answer converts into the task's result
-    /// ([`TaskResult::from`](super::TaskResult)). Without an executor of `A` the command does not run: the
+    /// Runs `command` on the aggregate `id` with the executor of `A`, under a new command id. The command continues
+    /// the task's chain: the task's correlation id, caused by the task ([`CommandMetadata::from_task`]). The answer
+    /// converts into the task's result ([`TaskResult::from`](super::TaskResult)). Without an executor of `A` the command does not run: the
     /// answer is `Unavailable` and the missing executor is logged.
     pub async fn execute<A: Aggregate + 'static>(
         &self,
@@ -131,8 +130,8 @@ impl TaskContext {
             crate::diagnostics::log_missing_executor(A::TYPE);
             return Err(CommandError::Unavailable);
         };
-        let metadata = CommandMetadata::from_task(&self.attempt).to_map();
-        executor.run(id, command, metadata).await
+        let metadata = CommandMetadata::from_task(&self.attempt);
+        executor.run(id, CommandId::generate(), command, metadata).await
     }
 }
 
@@ -151,12 +150,24 @@ type AnswerFuture<'a, A> = Pin<Box<dyn Future<Output = Answer<A>> + Send + 'a>>;
 
 /// A command executor of `A` behind one type: one allocation per command.
 pub(crate) trait ErasedExecutor<A: Aggregate + 'static>: Send + Sync {
-    fn run<'a>(&'a self, id: &'a A::Id, command: A::Command, metadata: HashMap<String, String>) -> AnswerFuture<'a, A>;
+    fn run<'a>(
+        &'a self,
+        id: &'a A::Id,
+        command_id: CommandId,
+        command: A::Command,
+        metadata: CommandMetadata,
+    ) -> AnswerFuture<'a, A>;
 }
 
 impl<A: Aggregate + 'static, E: CommandExecutor<A>> ErasedExecutor<A> for E {
-    fn run<'a>(&'a self, id: &'a A::Id, command: A::Command, metadata: HashMap<String, String>) -> AnswerFuture<'a, A> {
-        Box::pin(self.execute_with_metadata(id, command, metadata))
+    fn run<'a>(
+        &'a self,
+        id: &'a A::Id,
+        command_id: CommandId,
+        command: A::Command,
+        metadata: CommandMetadata,
+    ) -> AnswerFuture<'a, A> {
+        Box::pin(self.execute_with_metadata(id, command_id, command, metadata))
     }
 }
 
@@ -202,10 +213,6 @@ pub struct ExecutorTwice(pub &'static str);
 mod tests {
     use super::*;
     use crate::{
-        command::{
-            causation::{CAUSATION_ID, COMMAND_ID, CORRELATION_ID, SOURCE},
-            metadata::RECORDED_AT,
-        },
         domain::{command::Decide, event::Events},
         task::format::TaskFormat,
         worker::test_support::DummyTask,
@@ -254,8 +261,8 @@ mod tests {
         fn apply(&mut self, _: Recorded) {}
     }
 
-    /// The id, the command and the metadata of one command.
-    type Call = (String, Record, HashMap<String, String>);
+    /// The id of the aggregate, the id of the command, the command and the metadata of one command.
+    type Call = (String, CommandId, Record, CommandMetadata);
 
     /// Answers every command with `answer` and records the id, the command and the metadata it got.
     struct Scripted {
@@ -273,8 +280,14 @@ mod tests {
     }
 
     impl CommandExecutor<Ledger> for Scripted {
-        async fn execute_with_metadata(&self, id: &String, command: Record, metadata: HashMap<String, String>) -> Answer<Ledger> {
-            self.calls.lock().unwrap().push((id.clone(), command, metadata));
+        async fn execute_with_metadata(
+            &self,
+            id: &String,
+            command_id: CommandId,
+            command: Record,
+            metadata: CommandMetadata,
+        ) -> Answer<Ledger> {
+            self.calls.lock().unwrap().push((id.clone(), command_id, command, metadata));
             (self.answer)()
         }
     }
@@ -314,27 +327,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_from_the_context_continues_the_tasks_causation_with_a_fixed_width_time() {
-        let correlation_id = Uuid::now_v7();
-        let attempt = attempt(json!({ "correlation_id": correlation_id }));
+    async fn a_command_from_the_context_continues_the_tasks_chain_with_a_new_id() {
+        let correlation_id = CommandId::generate();
+        let attempt = attempt(json!({ "correlation_id": correlation_id.to_string() }));
         let task_id = attempt.task_id();
         let executor = Scripted::new(|| Ok(CommitReport::default()));
         let ctx = TaskContext::new(attempt, Duration::ZERO)
             .with_executors(Executors::default().register::<Ledger, _>(executor.clone()).unwrap());
         assert!(ctx.execute::<Ledger>(&"fox".to_owned(), command()).await.is_ok());
         let calls = executor.calls.lock().unwrap();
-        let [(id, sent, metadata)] = &calls[..] else {
+        let [(id, command_id, sent, metadata)] = &calls[..] else {
             panic!("one command: {calls:?}");
         };
         assert_eq!((id.as_str(), sent), ("fox", &command()));
-        let mut keys: Vec<&str> = metadata.keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, [CAUSATION_ID, COMMAND_ID, CORRELATION_ID, RECORDED_AT, SOURCE]);
-        assert_eq!(metadata[CORRELATION_ID], correlation_id.to_string());
-        assert_eq!(metadata[CAUSATION_ID], task_id.to_string());
-        assert_eq!(metadata[SOURCE], "task:dummy_task");
-        assert_ne!(metadata[COMMAND_ID], correlation_id.to_string());
-        assert_eq!(metadata[RECORDED_AT].len(), "2026-10-17T09:12:03.123456Z".len());
+        assert_eq!(Uuid::from(*command_id).get_version_num(), 7);
+        assert_ne!(*command_id, correlation_id);
+        assert_ne!(Uuid::from(*command_id), task_id);
+        assert_eq!(metadata.correlation_id(), Some(correlation_id));
+        assert_eq!(metadata.causation(*command_id).causation_id, task_id);
+        assert!(metadata.entries().is_empty());
     }
 
     #[tokio::test]

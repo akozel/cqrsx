@@ -7,10 +7,15 @@ use cqrsx::{
         causation::Causation,
         executor::StoreCommandExecutor,
         locks::LockLimits,
+        metadata::CommandMetadata,
         planner::{Decision, TaskPlanError, TaskPlanner},
         retry::AggregateConflictRetryPolicy,
     },
-    domain::{aggregate::Aggregate, command::Decide, event::Events},
+    domain::{
+        aggregate::Aggregate,
+        command::{CommandId, Decide},
+        event::Events,
+    },
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
@@ -199,8 +204,10 @@ async fn record_in_wallet(
     attempt: &TaskAttempt,
 ) -> Result<Vec<NewTask>, CommandError<AlreadyRecorded>> {
     let step: RecordInWallet = serde_json::from_value(attempt.payload().clone()).unwrap();
-    let metadata = Causation::from_task(attempt).event_metadata();
-    let report = wallets.execute_with_metadata(&step.fan, step.ticket, metadata).await?;
+    let metadata = CommandMetadata::from_task(attempt);
+    let report = wallets
+        .execute_with_metadata(&step.fan, CommandId::generate(), step.ticket, metadata)
+        .await?;
     Ok(report.tasks)
 }
 
@@ -222,15 +229,20 @@ async fn a_process_plans_across_two_aggregates_and_the_chain_keeps_its_correlati
     )
     .with_task_planner(Delivery);
 
-    let root = Causation::root("ui");
+    let command_id = CommandId::generate();
+    let root = Causation {
+        command_id,
+        correlation_id: command_id,
+        causation_id: command_id.into(),
+    };
     let booking = shows
-        .execute_with_metadata(
+        .execute(
             &"gig-1".into(),
+            command_id,
             Book {
                 seat: "A1".into(),
                 fan: "fox".into(),
             },
-            root.event_metadata(),
         )
         .await
         .unwrap();
@@ -338,6 +350,14 @@ impl EventRepository for Interfering {
         self.inner.snapshot::<A>(aggregate_id).await
     }
 
+    async fn sequence_of_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        self.inner.sequence_of_command::<A>(aggregate_id, command_id).await
+    }
+
     async fn persist<A: Aggregate>(
         &self,
         events: &[SerializedEvent],
@@ -417,7 +437,7 @@ proptest! {
             let executor = ledger_executor(Interfering::new(journal.clone(), schedule), 3);
             let mut published = Vec::new();
             for value in commands {
-                match executor.execute(&"account".into(), Command::Adjust(value)).await {
+                match executor.execute(&"account".into(), CommandId::generate(), Command::Adjust(value)).await {
                     Ok(report) => {
                         let last = report.events.last().expect("an accepted adjustment commits events");
                         for task in &report.tasks {
@@ -461,7 +481,13 @@ async fn two_executors_on_one_journal_replan_the_loser_on_the_winners_state() {
     ];
     let mut commands = tokio::task::JoinSet::new();
     for (node, value) in nodes.iter().cloned().zip([5, 7]) {
-        commands.spawn(async move { (value, node.execute(&"account".into(), Command::Adjust(value)).await) });
+        commands.spawn(async move {
+            (
+                value,
+                node.execute(&"account".into(), CommandId::generate(), Command::Adjust(value))
+                    .await,
+            )
+        });
     }
     let mut reports = HashMap::new();
     while let Some(result) = commands.join_next().await {
@@ -492,7 +518,9 @@ async fn a_conflict_that_makes_the_decision_impossible_publishes_nothing() {
     };
     let executor = ledger_executor(interfering, 3);
     assert_eq!(
-        executor.execute(&"account".into(), Command::Adjust(10)).await,
+        executor
+            .execute(&"account".into(), CommandId::generate(), Command::Adjust(10))
+            .await,
         Err(CommandError::Rejected(Rejected))
     );
     assert!(journal.outbox::<Ledger>().is_empty());

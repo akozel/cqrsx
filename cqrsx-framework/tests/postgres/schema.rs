@@ -91,9 +91,10 @@ async fn feed_pages_use_the_feed_index_and_key_pages_use_the_primary_key() {
     let db = Database::new().await;
     for commit in 1..=200i64 {
         sqlx::query(
-            "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata) \
+            "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, \
+             correlation_id, recorded_at, payload, metadata) \
              SELECT CASE WHEN $1 % 2 = 0 THEN 'contract_ledger' ELSE 'other_ledger' END, \
-                    'ledger-' || lpad((($1 - 1) / 2)::text, 3, '0'), n, 'delta', '1', '1', '{}' \
+                    'ledger-' || lpad((($1 - 1) / 2)::text, 3, '0'), n, 'delta', '1', gen_random_uuid(), gen_random_uuid(), now(), '1', '{}' \
                FROM generate_series(1, 100) AS n",
         )
         .bind(commit)

@@ -501,8 +501,7 @@ mod tests {
                 .unwrap(),
         );
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         let checkpoints = cqrsx.checkpoints().unwrap().clone();
@@ -553,8 +552,7 @@ mod tests {
                 .unwrap(),
         );
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
@@ -600,8 +598,7 @@ mod tests {
                 .unwrap(),
         );
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         cqrsx.catch_up().await.unwrap();

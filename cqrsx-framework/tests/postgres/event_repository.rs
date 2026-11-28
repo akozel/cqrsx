@@ -1,5 +1,7 @@
 //! Event repository persistence, snapshots, histories, the feed and concurrent writes.
 use super::*;
+#[path = "event_repository/command_key.rs"]
+mod command_key;
 #[path = "event_repository/concurrency.rs"]
 mod concurrency;
 #[path = "event_repository/feed.rs"]

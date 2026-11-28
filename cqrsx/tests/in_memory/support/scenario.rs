@@ -92,7 +92,7 @@ pub struct ConfirmTest {
     pub test_name: String,
 }
 
-pub(crate) fn metadata() -> HashMap<String, String> {
+pub(crate) fn entries() -> HashMap<String, String> {
     let now = "2021-03-18T12:32:45.930Z".to_string();
     let mut metadata = HashMap::new();
     metadata.insert("time".to_string(), now);

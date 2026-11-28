@@ -307,3 +307,40 @@ async fn rejects_multi_event_snapshot_only_and_tasks_without_event_before_writin
     assert_eq!(repository.snapshot::<StreamAggregate>(AGGREGATE_ID).await.unwrap(), None);
     database.close().await;
 }
+
+#[tokio::test]
+async fn the_command_id_the_chain_and_the_time_of_an_event_are_written_by_every_form_of_the_statement() {
+    let db = Database::new().await;
+    let repo = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
+    let snapshot = |revision| SerializedSnapshot {
+        aggregate_id: "stamped".into(),
+        payload: json!({"revision": revision}),
+        last_sequence: revision,
+        revision,
+    };
+    // Without a snapshot, with the first snapshot, with an update of it: each form carries a task.
+    for (sequence, snapshot) in [(1, None), (2, Some(snapshot(1))), (3, Some(snapshot(2)))] {
+        let mut stamped = event("stamped", sequence);
+        stamped.metadata = json!({"tenant": "acme", "sequence": sequence.to_string()});
+        repo.persist_with_tasks::<TestAggregate>(std::slice::from_ref(&stamped), snapshot, &[new_task()])
+            .await
+            .unwrap();
+        assert_eq!(
+            repo.events::<TestAggregate>("stamped").await.unwrap().last(),
+            Some(&stamped),
+            "sequence {sequence} reads back as written"
+        );
+        let stored = sqlx::query(
+            "SELECT command_id, correlation_id, recorded_at, metadata::jsonb AS metadata FROM events WHERE sequence = $1",
+        )
+        .bind(sequence as i64)
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+        assert_eq!(stored.get::<Uuid, _>("command_id"), Uuid::from(stamped.command_id));
+        assert_eq!(stored.get::<Uuid, _>("correlation_id"), Uuid::from(stamped.correlation_id));
+        assert_eq!(stored.get::<DateTime<Utc>, _>("recorded_at"), stamped.recorded_at);
+        assert_eq!(stored.get::<Value, _>("metadata"), stamped.metadata);
+    }
+    db.close().await;
+}
