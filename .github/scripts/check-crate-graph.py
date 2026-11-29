@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Checks the crate graph of `doc/crates.md` against `cargo metadata` of both workspaces.
+"""Checks the crate graph of `doc/crates.md` against `cargo metadata` of the library and of every demo project.
 
-For every package of the root workspace and of the demo workspace and every dependency of it whose name starts with
-`cqrsx`, one edge line is computed: `<dependency> -> <package>`, followed by a bracket with `dev` for a dev-dependency,
+For every package of the library's workspace (`cqrsx/`) and of the workspace of every demo project (`demo/*/`) and
+every dependency of it whose name starts with `cqrsx`, one edge line is computed: `<dependency> -> <package>`,
+followed by a bracket with `dev` for a dev-dependency,
 `no-default` when the dependant turns the default features off and `feature <f1>, <f2>` for the features it asks for,
 separated by `; `. A build dependency is not expected and is reported as an error. The lines of the first fenced code
 block after the heading `## Dependency graph` of `doc/crates.md` must be exactly these lines.
@@ -20,7 +21,9 @@ from pathlib import Path
 
 DOCUMENT = "doc/crates.md"
 HEADING = "## Dependency graph"
-MANIFESTS = ("Cargo.toml", "demo/Cargo.toml")
+# The library's workspace, then each demo project's: `demo/<project>/Cargo.toml`.
+LIBRARY_MANIFEST = "cqrsx/Cargo.toml"
+DEMO_MANIFESTS = "demo/*/Cargo.toml"
 CRATE_PREFIX = "cqrsx"
 FENCE = re.compile(r"^\s{0,3}(```|~~~)")
 
@@ -53,8 +56,8 @@ def edge_line(package: str, dependency: dict, errors: list[str]) -> str:
 
 def computed_edges(root: Path, errors: list[str]) -> set[str]:
     edges = set()
-    for manifest in MANIFESTS:
-        for package in metadata_of(root / manifest)["packages"]:
+    for manifest in [root / LIBRARY_MANIFEST, *sorted(root.glob(DEMO_MANIFESTS))]:
+        for package in metadata_of(manifest)["packages"]:
             for dependency in package["dependencies"]:
                 if dependency["name"].startswith(CRATE_PREFIX):
                     edges.add(edge_line(package["name"], dependency, errors))

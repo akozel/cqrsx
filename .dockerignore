@@ -1,4 +1,4 @@
-# Build context for the demo images is the repository root (the images need the root `Cargo.toml` and the crates of the framework).
+# Build context for the images of the demo projects is the repository root: the images need the library's workspace, `cqrsx/`.
 **/target
 **/node_modules
 **/dist

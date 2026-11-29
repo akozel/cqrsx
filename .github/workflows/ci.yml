@@ -19,9 +19,11 @@ env:
   RUST_TEST_THREADS: 2
   PROPTEST_RNG_SEED: '42'
 
+# The library's workspace is `cqrsx/`; a demo project is a workspace of its own in `demo/<project>/`.
 defaults:
   run:
     shell: bash
+    working-directory: cqrsx
 
 # Two stages: the formatting (seconds, no compilation), then every other job in parallel. Jobs run on separate machines
 # and share no `target/`: each one keeps its own cache.
@@ -40,9 +42,12 @@ jobs:
       - name: Check the formatting of the library
         run: cargo fmt --all --check
 
-      - name: Check the formatting of the demo
+      - name: Check the formatting of the demo projects
         working-directory: demo
-        run: cargo fmt --all --check
+        run: |
+          for manifest in */Cargo.toml; do
+            (cd "$(dirname "$manifest")" && cargo fmt --all --check)
+          done
 
   clippy:
     needs: formatting
@@ -58,12 +63,14 @@ jobs:
 
       - name: Cache the build
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cqrsx -> target
 
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Run Clippy without features
-        run: cargo clippy --locked -p cqrsx -p cqrsx-framework --no-default-features --all-targets -- -D warnings
+        run: cargo clippy --locked -p cqrsx-core -p cqrsx-framework --no-default-features --all-targets -- -D warnings
 
       # The framework's own dev-dependency on itself gives the targets above its `test-utils`: the library alone does not,
       # and without a store feature it does not compile.
@@ -73,10 +80,10 @@ jobs:
       # Alone, a crate gets only the features it asks for: the workspace build no longer hides a missing one.
       - name: Check each crate on its own
         run: |
-          for package in cqrsx cqrsx-macros cqrsx-fixtures; do
+          for package in cqrsx-core cqrsx-macros cqrsx-fixtures; do
             cargo check --locked -p "$package" --lib
           done
-          cargo check --locked -p cqrsx --lib --features test-utils
+          cargo check --locked -p cqrsx-core --lib --features test-utils
 
   docs:
     needs: formatting
@@ -89,6 +96,7 @@ jobs:
 
       # Relative links and anchors of the tracked .md and .html files: no compilation, so it goes first.
       - name: Check the links of the documentation
+        working-directory: .
         run: python3 .github/scripts/check-links.py
 
       - name: Install Rust toolchain
@@ -96,9 +104,12 @@ jobs:
 
       - name: Cache the build
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cqrsx -> target
 
-      # The edges between the crates of doc/crates.md against `cargo metadata` of both workspaces.
+      # The edges between the crates of doc/crates.md against `cargo metadata` of the library and of every demo project.
       - name: Check the crate graph of the documentation
+        working-directory: .
         run: python3 .github/scripts/check-crate-graph.py
 
       - name: Build the documentation
@@ -127,6 +138,8 @@ jobs:
 
       - name: Cache the build
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cqrsx -> target
 
       - name: Run the tests with coverage (97%)
         run: cargo llvm-cov --locked --workspace --all-features --color never --fail-under-lines 97
@@ -136,7 +149,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: property-regressions
-          path: target/proptest-regressions.txt
+          path: cqrsx/target/proptest-regressions.txt
           if-no-files-found: ignore
 
   coverage:
@@ -148,7 +161,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { package: cqrsx, flags: "" }
+          - { package: cqrsx-core, flags: "" }
           - { package: cqrsx-framework, flags: "--all-features" }
     steps:
       - name: Check out repository
@@ -163,6 +176,7 @@ jobs:
       - name: Cache the build
         uses: Swatinem/rust-cache@v2
         with:
+          workspaces: cqrsx -> target
           key: ${{ matrix.package }}
 
       - name: Run the tests of the crate alone with coverage (97%)
@@ -193,6 +207,7 @@ jobs:
       - name: Cache the build
         uses: Swatinem/rust-cache@v2
         with:
+          workspaces: cqrsx -> target
           key: ${{ matrix.features }}
 
       - name: Check the library without dev-dependencies
@@ -215,30 +230,36 @@ jobs:
 
       - name: Cache the build
         uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: cqrsx -> target
 
       # The other jobs use the seed 42; here each commit explores cases of its own.
       - name: Run the properties with the commit seed
         run: |
           export PROPTEST_RNG_SEED=$(printf '%u' "0x${GITHUB_SHA:0:16}")
           printf 'Property test seed: %s\n' "$PROPTEST_RNG_SEED"
-          cargo test --locked -p cqrsx property_
+          cargo test --locked -p cqrsx-core property_
 
       - name: Upload minimized property regressions
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: commit-property-regressions
-          path: target/proptest-regressions.txt
+          path: cqrsx/target/proptest-regressions.txt
           if-no-files-found: ignore
 
   demo:
     needs: formatting
-    name: Demo
+    name: 'Demo: ${{ matrix.project }}'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [encore]
     defaults:
       run:
-        working-directory: demo
+        working-directory: demo/${{ matrix.project }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -249,7 +270,7 @@ jobs:
       - name: Cache the build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: demo -> target
+          workspaces: demo/${{ matrix.project }} -> target
 
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings

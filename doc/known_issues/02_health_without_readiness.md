@@ -1,7 +1,7 @@
 # 02. The health check tells only that the process is alive
 
 **What.** The framework has no check of its stores. The demo's `GET /api/health`
-([`demo/back-end/src/operations/presentation/http/health.rs`](../../demo/back-end/src/operations/presentation/http/health.rs))
+([`demo/encore/back-end/src/operations/presentation/http/health.rs`](../../demo/encore/back-end/src/operations/presentation/http/health.rs))
 answers `{ "status": "ok" }` without touching storage, and the container health check of the demo uses it. While
 PostgreSQL or MongoDB is down, the process stays up and healthy: commands answer 503, the task runtime and the projection
 processors log their failures and retry, the views stop moving. A load balancer or Kubernetes keeps sending it requests.

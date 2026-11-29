@@ -416,7 +416,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <tr><td>The owner node dies</td><td>Its lease runs out at most one lease (10&nbsp;s by default) after its last extension.</td><td>Another node claims the row and reads from the checkpoint; repeats are skipped.</td><td>A new <code>owner</code> on the row; <code>lease</code> reports.</td></tr>
         <tr><td>A command on another node</td><td>The wake-up does not cross processes.</td><td>The owner sees the event at its next poll, up to 250&nbsp;ms.</td><td>A small, steady lag.</td></tr>
         <tr><td>More load on one view</td><td>A view has one owner.</td><td>More nodes do not make a view faster; the owner scales only inside its process.</td><td>CPU of the owner node; the lag.</td></tr>
-        <tr><td>The journal reset without the views</td><td>The checkpoint keeps the position of the old database, above the transaction ids of the new one.</td><td>The new events lie below the checkpoint and are never read. The journal and the view store are reset together (see the operations of <a href="../cqrsx-framework/README.md">cqrsx-framework</a>).</td><td>Views that stay empty while commands succeed.</td></tr>
+        <tr><td>The journal reset without the views</td><td>The checkpoint keeps the position of the old database, above the transaction ids of the new one.</td><td>The new events lie below the checkpoint and are never read. The journal and the view store are reset together (see the operations of <a href="../cqrsx/cqrsx-framework/README.md">cqrsx-framework</a>).</td><td>Views that stay empty while commands succeed.</td></tr>
       </tbody>
     </table>
   </div>
@@ -429,7 +429,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
     <li><strong>Inside the owner</strong> the work is parallel across keys (16 documents written at once, a window of 63 pages) and sequential within a key. A slow key slows itself: its buffer fills and its next page waits for space, while memory stays bounded.</li>
     <li><strong>The wake delay</strong> trades a little latency for fewer writes: the commits of a burst land in one page, so a document is read and written once per batch instead of once per commit.</li>
     <li><strong>More nodes</strong> add command capacity as long as the database has room, but not view capacity: a view has one owner. Splitting a view into ranges of keys with checkpoints of their own is not implemented.</li>
-    <li><strong>Measurements</strong> of the demo under load are made with the stand in <a href="../demo/load/README.md">demo/load</a>; this page states no numbers, since they belong to a stand and a version.</li>
+    <li><strong>Measurements</strong> of the demo under load are made with the stand in <a href="../demo/encore/load/README.md">demo/encore/load</a>; this page states no numbers, since they belong to a stand and a version.</li>
   </ul>
 </section>
 
@@ -439,10 +439,10 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
     <li><a href="components.md#inventory">Components, inventory</a>: the processor, the checkpoint store, the view projection and their settings.</li>
     <li><a href="typical_scenario.md">A typical application</a>: views and queries in an application on the framework.</li>
     <li><a href="guarantees.md">Guarantees</a> G-23 to G-28.</li>
-    <li><a href="../cqrsx-framework/README.md">cqrsx-framework</a>: the <code>PROJECTION_*</code> settings and the operations (rebuild, verify, status, resetting the databases together); <a href="crates.md">crates and their boundaries</a>.</li>
+    <li><a href="../cqrsx/cqrsx-framework/README.md">cqrsx-framework</a>: the <code>PROJECTION_*</code> settings and the operations (rebuild, verify, status, resetting the databases together); <a href="crates.md">crates and their boundaries</a>.</li>
     <li>Before: <a href="command-path.html">command path</a>. Beside: <a href="task-path.html">task path</a>.</li>
   </ul>
-  <p class="foot">Verified against the code of <code>cqrsx::projection</code> (processor, owner, lease, delivery, rebuild, checkpoint), <code>cqrsx::view</code>, <code>cqrsx::journal</code> (feed, wake-up), <code>cqrsx_framework::postgres</code> (feed SQL, checkpoint store), <code>cqrsx_framework::mongodb</code> and <code>cqrsx_framework</code>. Defaults are the library's; the framework reads them from <code>PROJECTION_*</code> variables under the application's prefix.</p>
+  <p class="foot">Verified against the code of <code>cqrsx_core::projection</code> (processor, owner, lease, delivery, rebuild, checkpoint), <code>cqrsx_core::view</code>, <code>cqrsx_core::journal</code> (feed, wake-up), <code>cqrsx_framework::postgres</code> (feed SQL, checkpoint store), <code>cqrsx_framework::mongodb</code> and <code>cqrsx_framework</code>. Defaults are the library's; the framework reads them from <code>PROJECTION_*</code> variables under the application's prefix.</p>
 </section>
 </div>
 </body>

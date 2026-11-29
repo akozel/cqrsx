@@ -7,23 +7,27 @@ Event Sourcing: aggregates and command handling, event and snapshot persistence,
 a transactional outbox, and a durable task queue with retries. PostgreSQL stores data (MongoDB may
 hold the read side), Tokio runs background tasks. No binary: `cargo run` is unavailable.
 
-- `cqrsx/src/domain` — aggregates, events, how a command decides, rejections.
-- `cqrsx/src/journal` — the aggregate store, event repositories, snapshots, feed, commit wake-up.
-- `cqrsx/src/command` — command execution: attempt, executor, locks, retry, causation, task planning.
-- `cqrsx/src/reactions.rs` — the tasks that follow each event of an aggregate.
-- `cqrsx/src/projection` — event handlers, projection checkpoints, the processor that feeds them from the journal.
-- `cqrsx/src/view` — read models: `View`, their projection, repository and verification.
-- `cqrsx/src/memory` — the backend in memory: journal, checkpoints, views, task queue (feature `test-utils`; the crate's
+The repository has three parts: the documentation `doc/`, the library `cqrsx/` (a Cargo workspace of four crates, with
+`Cargo.toml`, `Cargo.lock` and `compose.yaml`) and the demo projects `demo/` (each a workspace of its own). The paths of
+the library below are relative to `cqrsx/`.
+
+- `cqrsx-core/src/domain` — aggregates, events, how a command decides, rejections.
+- `cqrsx-core/src/journal` — the aggregate store, event repositories, snapshots, feed, commit wake-up.
+- `cqrsx-core/src/command` — command execution: attempt, executor, locks, retry, causation, task planning.
+- `cqrsx-core/src/reactions.rs` — the tasks that follow each event of an aggregate.
+- `cqrsx-core/src/projection` — event handlers, projection checkpoints, the processor that feeds them from the journal.
+- `cqrsx-core/src/view` — read models: `View`, their projection, repository and verification.
+- `cqrsx-core/src/memory` — the backend in memory: journal, checkpoints, views, task queue (feature `test-utils`; the crate's
   own tests always have it).
-- `cqrsx/src/testing` — the test tools of an application: `framework.rs` (`TestFramework`, aggregate given/when/then),
+- `cqrsx-core/src/testing` — the test tools of an application: `framework.rs` (`TestFramework`, aggregate given/when/then),
   `validator.rs`, `command_executor.rs` (use-case tests over a journal in memory), `unavailable_store.rs` (feature
   `test-utils`, as `memory`); `tests/testing.rs` runs them on an example application.
-- `cqrsx/src/task` — a task as data: `NewTask`, format, attempt, policies.
-- `cqrsx/src/worker` — running tasks: handlers, dispatcher, adapters, executor, queue port, runtime.
-- `cqrsx/src/diagnostics.rs` — the one public part of the log module: `safe_type`, `StorageFailure` (category and code
+- `cqrsx-core/src/task` — a task as data: `NewTask`, format, attempt, policies.
+- `cqrsx-core/src/worker` — running tasks: handlers, dispatcher, adapters, executor, queue port, runtime.
+- `cqrsx-core/src/diagnostics.rs` — the one public part of the log module: `safe_type`, `StorageFailure` (category and code
   of a failed storage operation, which a store's crate gives the core's logs); the log lines are private.
-- `cqrsx/src/mutex.rs` — `lock`, `get_mut`: the one public helper that takes a `std::sync::Mutex` (rule 10).
-- `cqrsx-framework/src` — the framework, a crate of its own on top of `cqrsx`: `lib.rs` (`Cqrsx`),
+- `cqrsx-core/src/mutex.rs` — `lock`, `get_mut`: the one public helper that takes a `std::sync::Mutex` (rule 10).
+- `cqrsx-framework/src` — the framework, a crate of its own on top of `cqrsx-core`: `lib.rs` (`Cqrsx`),
   `build.rs` with `build/{assembly,install}.rs` (`Builder` and its refusals; the `Assembly` of the modules and the framework
   made of it over the stores; the components installed over them), `stores.rs` (the store switch: the choice of the
   stores, `StoreChoice`, and the opened stores, `OpenedStores`, one line per store for the executor, the task queue and
@@ -31,7 +35,7 @@ hold the read side), Tokio runs background tasks. No binary: `cargo run` is unav
   `settings/{variables,read}.rs` (the settings; the reading of their variables; the bounds of the values read),
   `command.rs`, `module.rs`, `setup.rs`,
   `views.rs`, `memory.rs` (feature `test-utils`: the marker `InMemory` and `MemoryStores`, which opens and installs
-  the stores in memory over `cqrsx::memory`),
+  the stores in memory over `cqrsx_core::memory`),
   `diagnostics.rs` (the framework's own log line);
   `postgres.rs` + `postgres/` (feature `event-store-postgres`: the marker `Postgres`, the schemas, `PostgresPools`;
   `settings.rs` the settings and the plan of the pools, `open.rs` the opening of the pools, the probe of the schema and
@@ -48,18 +52,20 @@ hold the read side), Tokio runs background tasks. No binary: `cargo run` is unav
   (from `cqrsx-fixtures`); `postgres.rs` starts PostgreSQL via `testcontainers` and runs the stores against it,
   `log_fallback.rs` checks the logs without a `tracing` subscriber; `mongodb.rs` starts MongoDB, `journal_in_postgres`
   also PostgreSQL.
-- `cqrsx/tests` — integration tests of the core, in memory.
+- `cqrsx-core/tests` — integration tests of the core, in memory.
 - `cqrsx-macros` — the derive macros (`Event`, `Events`, `Command`, `Decide`, `Task`, `Rejection`) and `#[task_handler]`.
 - `cqrsx-fixtures` — a dev-dependency of the crates' tests: PostgreSQL and MongoDB containers on leased ports, captured
   logs, isolated test processes.
-- `LICENSE`, `NOTICE` — Apache-2.0 for the whole repository (`license.workspace` in every crate), the copyright line a
-  distribution keeps; the README's License section says what it asks. Each published crate links both into its
-  directory.
+- `compose.yaml` — PostgreSQL for the local development of the library, with the schemas of `cqrsx-framework/sql`.
+- `LICENSE`, `NOTICE` (the root of the repository) — Apache-2.0 for the whole repository (`license.workspace` in every
+  crate), the copyright line a distribution keeps; the README's License section says what it asks. Each published crate
+  links both into its directory.
 - `doc/crates.md` — the crates, what each may and must not know, the rules of their boundaries, how three of them are
   published on crates.io.
   `doc/components.md` — the components and the naming contract: read both before adding a component or a crate.
-- `demo/` — Encore, the demo application on the library: a workspace of its own (`exclude` in the root `Cargo.toml`);
-  `demo/README.md` is its entry and the map of its documents, `demo/DESIGN.md` its design.
+- `demo/` — the demo projects on the library, a directory and a Cargo workspace each; `demo/README.md` lists them.
+  `demo/encore/` is Encore, the box office: `demo/encore/README.md` is its entry and the map of its documents,
+  `demo/encore/DESIGN.md` its design.
 
 ## Documentation
 
@@ -68,8 +74,8 @@ hold the read side), Tokio runs background tasks. No binary: `cargo run` is unav
 | The library: overview, environment for the tests; the commands | `README.md`; `CLAUDE.md` (Commands) |
 | Architecture and naming, crates and their boundaries, an application step by step, guarantees | `doc/components.md`, `doc/crates.md`, `doc/typical_scenario.md`, `doc/guarantees.md` |
 | How the mechanisms work, explained with diagrams: command path, read path, task path | `doc/*.html` |
-| A crate | its `README.md` (`cqrsx`, `cqrsx-framework`, `cqrsx-macros`) or one `//!` in its `lib.rs` (the others) |
-| The demo: entry and map of its documents, design, load tests | `demo/README.md`, `demo/DESIGN.md`, `demo/load/README.md` |
+| A crate | its `README.md` (`cqrsx-core`, `cqrsx-framework`, `cqrsx-macros`) or one `//!` in its `lib.rs` (the others) |
+| The demo projects; Encore: entry and map of its documents, design, load tests | `demo/README.md`; `demo/encore/README.md`, `demo/encore/DESIGN.md`, `demo/encore/load/README.md` |
 | Unfinished work, findings without an epic, what was decided not to do; the journal of finished work | `doc/backlog/`, `doc/backlog/journal.md` (ignored by git) |
 | Known problems and inaccuracies of the present code, why they stay | `doc/known_issues/` |
 
@@ -105,7 +111,7 @@ holds its contract, no `#[non_exhaustive]`), with the list of Google rules not a
 checks code against it. The rules apply to new and changed code: old code is not rewritten only for style,
 defects are fixed wherever found.
 
-Application code on cqrsx (the demo) follows `.claude/rules/cqrsx-application.md`: modules, aggregates, tasks, command
+Application code on cqrsx (the demo projects) follows `.claude/rules/cqrsx-application.md`: modules, aggregates, tasks, command
 ids, events and metadata, and entry points. It is the one place of these rules: a decision about how an application uses
 cqrsx becomes a rule there in the same change, a changed decision edits its rule, and the code follows the file.
 
@@ -114,7 +120,7 @@ cqrsx becomes a rule there in the same change, a changed decision edits its rule
 Every change ships with tests. Cover new code paths, including error branches, with unit tests
 next to the code, integration tests in the crate's `tests`, or doctests.
 
-Verification target: CI enforces **97% line coverage** for the workspace, for `cqrsx` and for `cqrsx-framework` alone
+Verification target: CI enforces **97% line coverage** for the workspace, for `cqrsx-core` and for `cqrsx-framework` alone
 (`cqrsx-fixtures` counts only in the workspace total). The core has one feature, `test-utils` (the backend in memory and
 the test tools): its own tests always have it, the tests of the other crates enable it. Keep every feature of the framework
 (`event-store-postgres`, `projections-postgres`, `projections-mongodb`, `axum`, `operation-utils`, `test-utils`)
@@ -128,31 +134,34 @@ ignore tests.
 
 ## Commands
 
+From `cqrsx/`, the library's workspace:
+
 ```bash
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-cargo clippy --locked -p cqrsx -p cqrsx-framework --no-default-features --all-targets -- -D warnings
+cargo clippy --locked -p cqrsx-core -p cqrsx-framework --no-default-features --all-targets -- -D warnings
 # the library alone: no test-utils
 cargo clippy --locked -p cqrsx-framework --no-default-features --features event-store-postgres --lib -- -D warnings
-for p in cqrsx cqrsx-macros cqrsx-fixtures; do cargo check --locked -p $p --lib; done
-cargo check --locked -p cqrsx --lib --features test-utils
+for p in cqrsx-core cqrsx-macros cqrsx-fixtures; do cargo check --locked -p $p --lib; done
+cargo check --locked -p cqrsx-core --lib --features test-utils
 cargo check --locked -p cqrsx-framework --no-default-features --features event-store-postgres --lib
 # also: projections-postgres, projections-mongodb, test-utils, test-utils,axum, test-utils,operation-utils
 RUSTDOCFLAGS=-Dwarnings cargo doc --locked --workspace --all-features --no-deps
-python3 .github/scripts/check-links.py                       # relative links and anchors of the documentation
-python3 .github/scripts/check-crate-graph.py                 # the crate graph of doc/crates.md
+python3 ../.github/scripts/check-links.py                    # relative links and anchors of the documentation
+python3 ../.github/scripts/check-crate-graph.py              # the crate graph of doc/crates.md
 RUST_TEST_THREADS=2 PROPTEST_RNG_SEED=42 cargo test --locked --workspace --all-features
-cargo test --locked -p cqrsx                                  # the core alone
+cargo test --locked -p cqrsx-core                             # the core alone
 # the framework in memory (without the flag the default feature `event-store-postgres` runs the container tests too)
 cargo test --locked -p cqrsx-framework --no-default-features
 cargo test --locked -p cqrsx-framework --no-default-features --features event-store-postgres
 # also: projections-postgres, projections-mongodb, test-utils, test-utils,axum, test-utils,operation-utils
 cargo llvm-cov --locked --workspace --all-features --fail-under-lines 97
-cargo llvm-cov --locked -p cqrsx --fail-under-lines 97
+cargo llvm-cov --locked -p cqrsx-core --fail-under-lines 97
 cargo llvm-cov --locked -p cqrsx-framework --all-features --fail-under-lines 97
 ```
 
-The demo is a separate workspace with a CI job of its own; a change that touches it also needs, from `demo/`:
+A demo project is a workspace of its own with a CI job of its own; a change that touches one also needs, from its
+directory (`demo/encore/`):
 
 ```bash
 cargo fmt --all --check
