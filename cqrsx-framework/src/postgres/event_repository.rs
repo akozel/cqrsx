@@ -1,5 +1,3 @@
-// Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 //! The journal in PostgreSQL: the events and snapshots of every aggregate type in two tables, read for a command, a
 //! feed and a count. The writes of the framework go through the outbox ([`super::outbox`]), which adds the tasks.
 
@@ -44,7 +42,7 @@ pub struct PostgresEventRepository {
 
 impl EventRepository for PostgresEventRepository {
     async fn events<A: Aggregate>(&self, aggregate_id: &str) -> Result<Vec<SerializedEvent>, PersistenceError> {
-        self.fetch_events(sqlx::query(self.sql.select_events()).bind(A::TYPE).bind(aggregate_id))
+        self.fetch_events(sqlx::query(&self.sql.select_events).bind(A::TYPE).bind(aggregate_id))
             .await
     }
 
@@ -53,7 +51,7 @@ impl EventRepository for PostgresEventRepository {
         aggregate_id: &str,
         after_sequence: usize,
     ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-        let query = sqlx::query(self.sql.select_events_after())
+        let query = sqlx::query(&self.sql.select_events_after)
             .bind(A::TYPE)
             .bind(aggregate_id)
             .bind(encode_bigint(after_sequence)?);
@@ -97,12 +95,11 @@ impl PostgresEventRepository {
     /// The journal over `pool`, in the tables `events` and `snapshots`; their SQL texts are built here, once.
     ///
     /// ```
-    /// use sqlx::Pool;
-    /// use sqlx::Postgres;
     /// use cqrsx_framework::postgres::event_repository::PostgresEventRepository;
+    /// use sqlx::PgPool;
     ///
-    /// fn configure_repo(pool: Pool<Postgres>) -> PostgresEventRepository {
-    ///     PostgresEventRepository::new(pool)
+    /// fn journal(pool: PgPool) -> PostgresEventRepository {
+    ///     PostgresEventRepository::new(pool) // the tables `events` and `snapshots`
     /// }
     /// ```
     pub fn new(pool: Pool<Postgres>) -> Self {
@@ -206,7 +203,7 @@ mod configuration_tests {
         let repository = PostgresEventRepository::new(pool.clone());
         let clone = repository.clone();
         assert!(repository.shares_queries_with(&clone));
-        assert!(clone.sql.select_events().contains("FROM events"));
+        assert!(clone.sql.select_events.contains("FROM events"));
         pool.close().await;
     }
 }

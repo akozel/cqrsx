@@ -1,8 +1,5 @@
-// Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 use super::support::Database;
-use super::support::repository::*;
-use crate::{CommandId, SubsecRound, Utc};
+use crate::{CommandId, Delta, Ledger, SubsecRound, Utc};
 use cqrsx::domain::event::EventEnvelope;
 use cqrsx::view::View;
 use cqrsx::view::repository::StoredView;
@@ -12,37 +9,58 @@ use cqrsx_framework::postgres::view_repository::PostgresViewRepository;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Every delta of one ledger in the order the view applied them, in the table `ledger_deltas`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct LedgerDeltas {
+    deltas: Vec<i32>,
+}
+
+impl View<Ledger> for LedgerDeltas {
+    const NAME: &'static str = "ledger_deltas";
+    fn apply(&mut self, event: &EventEnvelope<Ledger>) {
+        self.deltas.push(event.payload.0);
+    }
+}
+
+/// A document of the view holding `deltas`.
+fn deltas(deltas: impl IntoIterator<Item = i32>) -> LedgerDeltas {
+    LedgerDeltas {
+        deltas: deltas.into_iter().collect(),
+    }
+}
+
 /// A view whose table nobody created.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Unprovisioned;
 
-impl View<TestAggregate> for Unprovisioned {
+impl View<Ledger> for Unprovisioned {
     const NAME: &'static str = "missing";
-    fn apply(&mut self, _: &EventEnvelope<TestAggregate>) {}
+    fn apply(&mut self, _: &EventEnvelope<Ledger>) {}
 }
 
 /// A view whose table holds `revision` as `integer` and `payload` as `text`: other types than the repository reads.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Mistyped;
 
-impl View<TestAggregate> for Mistyped {
+impl View<Ledger> for Mistyped {
     const NAME: &'static str = "mistyped_view";
-    fn apply(&mut self, _: &EventEnvelope<TestAggregate>) {}
+    fn apply(&mut self, _: &EventEnvelope<Ledger>) {}
 }
 
 async fn create_view(pool: &sqlx::PgPool) {
-    sqlx::raw_sql("CREATE TABLE test_view (view_id text PRIMARY KEY, revision bigint NOT NULL, last_sequence bigint NOT NULL CHECK (last_sequence >= 0), payload json NOT NULL)")
+    sqlx::raw_sql("CREATE TABLE ledger_deltas (view_id text PRIMARY KEY, revision bigint NOT NULL, last_sequence bigint NOT NULL CHECK (last_sequence >= 0), payload json NOT NULL)")
         .execute(pool)
         .await
         .unwrap();
 }
 
+/// Revision 0 inserts a document, every later write replaces the revision it read and raises it by one; a load returns
+/// the view, a stored load also its revision and last sequence.
 #[tokio::test]
-async fn test_valid_view_repository() {
+async fn each_write_of_a_document_raises_its_revision_by_one() {
     let db = Database::new().await;
-    let pool = db.pool.clone();
-    create_view(&pool).await;
-    let repo = PostgresViewRepository::<TestView, TestAggregate>::new(pool.clone());
+    create_view(&db.pool).await;
+    let repo = PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone());
     let printed = format!("{repo:?}");
     assert!(
         printed.starts_with(r#"PostgresViewRepository { insert_sql: "INSERT INTO "#),
@@ -52,48 +70,21 @@ async fn test_valid_view_repository() {
         printed.contains(r#"", pool: Pool { size: "#),
         "the pool is printed last: {printed}"
     );
-    let test_view_id = uuid::Uuid::new_v4().to_string();
-
-    let view = TestView {
-        events: vec![TestEvent::Created(Created {
-            id: "just a test event for this view".to_string(),
-        })],
-    };
-    repo.update_view(view.clone(), ViewMeta::new(test_view_id.to_string(), 0, 1))
-        .await
-        .unwrap();
-    let stored = repo.load_stored(&test_view_id).await.unwrap().unwrap();
-    assert_eq!(
-        stored,
-        StoredView {
-            id: test_view_id.to_string(),
-            revision: 1,
-            last_sequence: 1,
+    let ledger = "ledger-7";
+    // The revision each write read, the last sequence it reached and the document it wrote.
+    for (read, last_sequence, view) in [(0, 1, deltas([4])), (1, 2, deltas([4, -2]))] {
+        repo.update_view(view.clone(), ViewMeta::new(ledger.to_owned(), read, last_sequence))
+            .await
+            .unwrap();
+        let expected = StoredView {
+            id: ledger.to_owned(),
+            revision: read + 1,
+            last_sequence,
             view: view.clone(),
-        }
-    );
-    let found = repo.load(&test_view_id).await.unwrap().unwrap();
-    assert_eq!(found, view);
-
-    let updated_view = TestView {
-        events: vec![TestEvent::Created(Created {
-            id: "a totally different view".to_string(),
-        })],
-    };
-    repo.update_view(updated_view.clone(), ViewMeta::new(stored.id, stored.revision, 2))
-        .await
-        .unwrap();
-    let stored = repo.load_stored(&test_view_id).await.unwrap().unwrap();
-    assert_eq!(
-        stored,
-        StoredView {
-            id: test_view_id.to_string(),
-            revision: 2,
-            last_sequence: 2,
-            view: updated_view,
-        }
-    );
-
+        };
+        assert_eq!(repo.load_stored(ledger).await.unwrap(), Some(expected));
+        assert_eq!(repo.load(ledger).await.unwrap(), Some(view));
+    }
     db.close().await;
 }
 
@@ -108,14 +99,14 @@ async fn stress_optimistic_view_create_and_update_has_one_winner() {
         for writers in [2, 4, 8] {
             for round in 0..32 {
                 let id = format!("view-{version}-{writers}-{round}");
-                let repo = PostgresViewRepository::<TestView, TestAggregate>::new(db.pool.clone());
+                let repo = PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone());
                 if version == 1 {
-                    repo.update_view(TestView::default(), ViewMeta::new(id.clone(), 0, 0))
+                    repo.update_view(LedgerDeltas::default(), ViewMeta::new(id.clone(), 0, 0))
                         .await
                         .unwrap();
                 }
                 let mut lock = db.pool.begin().await.unwrap();
-                sqlx::query("LOCK TABLE test_view IN SHARE MODE")
+                sqlx::query("LOCK TABLE ledger_deltas IN SHARE MODE")
                     .execute(&mut *lock)
                     .await
                     .unwrap();
@@ -124,12 +115,8 @@ async fn stress_optimistic_view_create_and_update_has_one_winner() {
                     let pool = db.pool.clone();
                     let id = id.clone();
                     tasks.spawn(async move {
-                        let view = TestView {
-                            events: vec![TestEvent::Created(Created {
-                                id: format!("writer-{writer}"),
-                            })],
-                        };
-                        let result = PostgresViewRepository::<TestView, TestAggregate>::new(pool)
+                        let view = deltas([i32::try_from(writer).unwrap()]);
+                        let result = PostgresViewRepository::<LedgerDeltas, Ledger>::new(pool)
                             .update_view(view.clone(), ViewMeta::new(id, version, 1))
                             .await;
                         (view, result)
@@ -138,9 +125,9 @@ async fn stress_optimistic_view_create_and_update_has_one_winner() {
                 wait_for_writers(
                     &db.pool,
                     if version == 0 {
-                        "INSERT INTO test_view"
+                        "INSERT INTO ledger_deltas"
                     } else {
-                        "UPDATE test_view"
+                        "UPDATE ledger_deltas"
                     },
                     writers,
                     &mut tasks,
@@ -186,24 +173,22 @@ async fn stress_two_writers_of_one_document_converge() {
         for writers in [2usize, 4] {
             for round in 0..16 {
                 let id = format!("converge-{initial}-{writers}-{round}");
-                let repository = Arc::new(PostgresViewRepository::<TestView, TestAggregate>::new(db.pool.clone()));
+                let repository = Arc::new(PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone()));
                 // One history of `total` events; writer `w` delivers the prefix `initial+1 ..= initial+2+w`.
                 let total = initial + writers + 1;
-                let source: Vec<EventEnvelope<TestAggregate>> = (1..=total)
+                let source: Vec<EventEnvelope<Ledger>> = (1..=total)
                     .map(|sequence| EventEnvelope {
                         aggregate_id: id.clone(),
                         sequence,
                         command_id: CommandId::generate(),
                         correlation_id: CommandId::generate(),
                         recorded_at: Utc::now().trunc_subsecs(6),
-                        payload: TestEvent::Created(Created {
-                            id: format!("event-{sequence}"),
-                        }),
+                        payload: Delta(i32::try_from(sequence).unwrap()),
                         metadata: Default::default(),
                     })
                     .collect();
                 PostgresEventRepository::new(db.pool.clone())
-                    .persist::<TestAggregate>(
+                    .persist::<Ledger>(
                         &source
                             .iter()
                             .map(|e| SerializedEvent::try_from(e).unwrap())
@@ -219,7 +204,7 @@ async fn stress_two_writers_of_one_document_converge() {
                         .unwrap();
                 }
                 let mut lock = db.pool.begin().await.unwrap();
-                sqlx::query("LOCK TABLE test_view IN SHARE MODE")
+                sqlx::query("LOCK TABLE ledger_deltas IN SHARE MODE")
                     .execute(&mut *lock)
                     .await
                     .unwrap();
@@ -233,9 +218,9 @@ async fn stress_two_writers_of_one_document_converge() {
                 wait_for_writers(
                     &db.pool,
                     if initial == 0 {
-                        "INSERT INTO test_view"
+                        "INSERT INTO ledger_deltas"
                     } else {
-                        "UPDATE test_view"
+                        "UPDATE ledger_deltas"
                     },
                     writers as i64,
                     &mut tasks,
@@ -246,9 +231,9 @@ async fn stress_two_writers_of_one_document_converge() {
                     result.unwrap();
                 }
                 let stored = repository.load_stored(&id).await.unwrap().unwrap();
-                let expected: Vec<_> = source.iter().map(|e| e.payload.clone()).collect();
+                let expected: Vec<i32> = source.iter().map(|e| e.payload.0).collect();
                 assert_eq!(
-                    stored.view.events, expected,
+                    stored.view.deltas, expected,
                     "{id}: the fold of the whole history, every event once"
                 );
                 assert_eq!(stored.last_sequence, total, "{id}");
@@ -260,7 +245,7 @@ async fn stress_two_writers_of_one_document_converge() {
                 );
                 assert_eq!(
                     PostgresEventRepository::new(db.pool.clone())
-                        .events::<TestAggregate>(&id)
+                        .events::<Ledger>(&id)
                         .await
                         .unwrap()
                         .len(),
@@ -277,10 +262,10 @@ async fn missing_and_corrupt_views_and_sql_failures_are_explicit() {
     use cqrsx::journal::PersistenceError;
     let db = Database::new().await;
     create_view(&db.pool).await;
-    let repo = PostgresViewRepository::<TestView, TestAggregate>::new(db.pool.clone());
+    let repo = PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone());
     assert_eq!(repo.load("missing").await.unwrap(), None);
     assert!(repo.load_stored("missing").await.unwrap().is_none());
-    sqlx::query("INSERT INTO test_view VALUES ('broken', 1, 0, '{}')")
+    sqlx::query("INSERT INTO ledger_deltas VALUES ('broken', 1, 0, '{}')")
         .execute(&db.pool)
         .await
         .unwrap();
@@ -289,7 +274,7 @@ async fn missing_and_corrupt_views_and_sql_failures_are_explicit() {
         repo.load_stored("broken").await,
         Err(PersistenceError::Deserialization(_))
     ));
-    let missing = PostgresViewRepository::<Unprovisioned, TestAggregate>::new(db.pool.clone());
+    let missing = PostgresViewRepository::<Unprovisioned, Ledger>::new(db.pool.clone());
     assert!(matches!(missing.load("a").await, Err(PersistenceError::Unexpected(_))));
     assert!(matches!(missing.load_stored("a").await, Err(PersistenceError::Unexpected(_))));
     assert!(matches!(
@@ -300,7 +285,7 @@ async fn missing_and_corrupt_views_and_sql_failures_are_explicit() {
     {
         // A `last_sequence` beyond `bigint` is refused before the statement.
         assert!(matches!(
-            repo.update_view(TestView::default(), ViewMeta::new("too-far".into(), 0, usize::MAX))
+            repo.update_view(LedgerDeltas::default(), ViewMeta::new("too-far".into(), 0, usize::MAX))
                 .await,
             Err(PersistenceError::Unexpected(_))
         ));
@@ -322,7 +307,7 @@ async fn columns_of_other_types_are_deserialization_errors_not_panics() {
     .execute(&db.pool)
     .await
     .unwrap();
-    let repo = PostgresViewRepository::<Mistyped, TestAggregate>::new(db.pool.clone());
+    let repo = PostgresViewRepository::<Mistyped, Ledger>::new(db.pool.clone());
     assert!(matches!(repo.load("a").await, Err(PersistenceError::Deserialization(_))));
     assert!(matches!(
         repo.load_stored("a").await,
@@ -341,30 +326,31 @@ async fn unrelated_view_uniqueness_is_technical_and_stale_versions_are_conflicts
     use cqrsx::journal::PersistenceError;
     let db = Database::new().await;
     create_view(&db.pool).await;
-    sqlx::query("CREATE UNIQUE INDEX unrelated_view ON test_view ((payload::text))")
+    sqlx::query("CREATE UNIQUE INDEX unrelated_view ON ledger_deltas ((payload::text))")
         .execute(&db.pool)
         .await
         .unwrap();
-    let repo = PostgresViewRepository::<TestView, TestAggregate>::new(db.pool.clone());
-    repo.update_view(TestView::default(), ViewMeta::new("one".into(), 0, 1))
+    let repo = PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone());
+    repo.update_view(LedgerDeltas::default(), ViewMeta::new("one".into(), 0, 1))
         .await
         .unwrap();
     assert!(matches!(
-        repo.update_view(TestView::default(), ViewMeta::new("two".into(), 0, 1)).await,
+        repo.update_view(LedgerDeltas::default(), ViewMeta::new("two".into(), 0, 1))
+            .await,
         Err(PersistenceError::Unexpected(_))
     ));
     assert!(matches!(
-        repo.update_view(TestView::default(), ViewMeta::new("one".into(), 0, 1)).await,
+        repo.update_view(LedgerDeltas::default(), ViewMeta::new("one".into(), 0, 1))
+            .await,
         Err(PersistenceError::Conflict)
     ));
-    let other = TestView {
-        events: vec![TestEvent::Created(Created { id: "other".into() })],
-    };
+    let other = deltas([-6]);
     repo.update_view(other.clone(), ViewMeta::new("two".into(), 0, 1))
         .await
         .unwrap();
     assert!(matches!(
-        repo.update_view(TestView::default(), ViewMeta::new("two".into(), 1, 1)).await,
+        repo.update_view(LedgerDeltas::default(), ViewMeta::new("two".into(), 1, 1))
+            .await,
         Err(PersistenceError::Unexpected(_))
     ));
     assert!(matches!(
@@ -400,29 +386,25 @@ const IDS: [&str; 8] = [
 async fn documents_are_listed_and_ranged_in_the_byte_order_of_their_ids() {
     use cqrsx::journal::PersistenceError;
     let db = Database::new().await;
-    sqlx::raw_sql(r#"CREATE TABLE test_view (view_id text COLLATE "und-x-icu" PRIMARY KEY, revision bigint NOT NULL, last_sequence bigint NOT NULL CHECK (last_sequence >= 0), payload json NOT NULL)"#)
+    sqlx::raw_sql(r#"CREATE TABLE ledger_deltas (view_id text COLLATE "und-x-icu" PRIMARY KEY, revision bigint NOT NULL, last_sequence bigint NOT NULL CHECK (last_sequence >= 0), payload json NOT NULL)"#)
         .execute(&db.pool)
         .await
         .unwrap();
-    let repo = PostgresViewRepository::<TestView, TestAggregate>::new(db.pool.clone());
+    let repo = PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone());
     assert!(repo.list().await.unwrap().is_empty());
     assert!(repo.range("fox:", "fox;").await.unwrap().is_empty());
-    let view = |n: usize| TestView {
-        events: (1..=n)
-            .map(|n| TestEvent::Created(Created { id: format!("e-{n}") }))
-            .collect(),
-    };
+    let view = |n: usize| deltas(1..=i32::try_from(n).unwrap());
     for (n, id) in IDS.iter().rev().enumerate() {
         repo.update_view(view(n), ViewMeta::new((*id).to_owned(), 0, n))
             .await
             .unwrap();
     }
-    let by_column: Vec<String> = sqlx::query_scalar("SELECT view_id FROM test_view ORDER BY view_id")
+    let by_column: Vec<String> = sqlx::query_scalar("SELECT view_id FROM ledger_deltas ORDER BY view_id")
         .fetch_all(&db.pool)
         .await
         .unwrap();
     assert_ne!(by_column, IDS, "the column's own order is not the order of the bytes");
-    let ids = |stored: Vec<StoredView<TestView>>| stored.into_iter().map(|stored| stored.id).collect::<Vec<_>>();
+    let ids = |stored: Vec<StoredView<LedgerDeltas>>| stored.into_iter().map(|stored| stored.id).collect::<Vec<_>>();
     assert_eq!(ids(repo.list().await.unwrap()), IDS);
     assert_eq!(
         ids(repo.range("fox:", "fox;").await.unwrap()),
@@ -443,7 +425,7 @@ async fn documents_are_listed_and_ranged_in_the_byte_order_of_their_ids() {
         }]
     );
     // A row that is no view fails the listing and every range that holds it; a table nobody created fails both.
-    sqlx::query("INSERT INTO test_view VALUES ('zz-broken', 1, 0, '{}')")
+    sqlx::query("INSERT INTO ledger_deltas VALUES ('zz-broken', 1, 0, '{}')")
         .execute(&db.pool)
         .await
         .unwrap();
@@ -453,7 +435,7 @@ async fn documents_are_listed_and_ranged_in_the_byte_order_of_their_ids() {
         Err(PersistenceError::Deserialization(_))
     ));
     assert_eq!(ids(repo.range("F", "zz").await.unwrap()), IDS);
-    let missing = PostgresViewRepository::<Unprovisioned, TestAggregate>::new(db.pool.clone());
+    let missing = PostgresViewRepository::<Unprovisioned, Ledger>::new(db.pool.clone());
     assert!(matches!(missing.list().await, Err(PersistenceError::Unexpected(_))));
     assert!(matches!(missing.range("a", "b").await, Err(PersistenceError::Unexpected(_))));
     db.close().await;

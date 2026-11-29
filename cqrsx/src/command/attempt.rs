@@ -1,8 +1,6 @@
 //! One attempt of a command on one aggregate: load, compare the command id with the loaded events, decide, plan the
 //! tasks, commit; an attempt that wrote nothing looks the id up in the journal.
 
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
     command::{
         AttemptError, CommitReport,
@@ -20,15 +18,15 @@ use std::{collections::HashMap, fmt};
 
 /// One attempt of a command, the part of an executor that touches the store.
 ///
-/// Changes are made only after loading the entire aggregate, so that the full context is understood:
-/// 1. Load the aggregate: its snapshot and the events after it, applied in order to a new `Aggregate`.
+/// The steps, in this order, each on the result of the one before:
+/// 1. Load the aggregate: its snapshot, if any, and the events after it.
 /// 1. Compare the command's id with the events the load read: an event of this id means the command was applied
 ///    before and the attempt ends as a duplicate, with nothing decided, planned or written, and no query.
-/// 1. Decide an inbound command on the loaded state: one event or an error (see [`Decide`]).
+/// 1. Decide the command on the loaded state and the rules: one event or a rejection (see [`Decide`]).
 /// 1. Plan the follow-up tasks of the decision, when a [`TaskPlanner`] is set.
 /// 1. Stamp the event: the command's ids from its [`Causation`], the time of this attempt and the application's
 ///    metadata.
-/// 1. Persist the event with its tasks or, on an error, nothing.
+/// 1. Commit the event and its tasks in one write; an error before or during it leaves the journal as it was.
 /// 1. An attempt that wrote nothing (a rejection, a refused plan, a refused write) looks the command's id up in the
 ///    aggregate's journal: an id found there is the duplicate, whatever the attempt came to; otherwise the outcome stays.
 ///
@@ -226,7 +224,7 @@ mod tests {
         domain::event::Events,
         journal::PersistenceError,
         journal::store::EventSourcedStore,
-        journal::store::tests::{TestAggregate, TestCommands, TestService, every},
+        journal::store::tests::{Counter, CounterCommand, CounterRules, every},
         memory::event_repository::MemoryEventRepository,
         task::{NewTask, Task, format::TaskFormat},
     };
@@ -245,13 +243,13 @@ mod tests {
 
     #[tokio::test]
     async fn execute_commits_and_returns_the_events_in_commit_order() {
-        let store = mem_store::<TestAggregate>();
-        let framework = CommandAttempt::new(store.clone(), TestService);
+        let store = mem_store::<Counter>();
+        let framework = CommandAttempt::new(store.clone(), CounterRules);
         let metadata = HashMap::from([("trace".to_owned(), "t-1".to_owned())]);
         let causation = new_chain();
         let before = Utc::now().trunc_subsecs(6);
         let committed = framework
-            .execute_with_metadata(&"id".into(), TestCommands::DoSomething, &causation, metadata.clone())
+            .execute_with_metadata(&"id".into(), CounterCommand::Increment, &causation, metadata.clone())
             .await
             .unwrap();
         let after = Utc::now();
@@ -274,7 +272,7 @@ mod tests {
         );
         assert_eq!(event.recorded_at.timestamp_subsec_nanos() % 1_000, 0, "whole microseconds");
         assert!(committed.tasks.is_empty(), "no planner, no tasks");
-        let next = framework.execute(&"id".into(), TestCommands::DoSomething).await.unwrap();
+        let next = framework.execute(&"id".into(), CounterCommand::Increment).await.unwrap();
         assert_eq!(next.events.iter().map(|e| e.sequence).collect::<Vec<_>>(), [2]);
         assert_eq!(store.load_events("id").await.unwrap().len(), 2);
     }

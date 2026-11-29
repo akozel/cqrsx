@@ -1,5 +1,3 @@
-// Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 use super::{
     error::PostgresRepositoryError,
     event_repository::{decode_usize, encode_bigint, row_decode_error},
@@ -108,27 +106,34 @@ where
     /// }
     /// ```
     pub fn new(pool: Pool<Postgres>) -> Self {
-        let table_name = V::NAME;
-        let insert_sql = format!(
-            "INSERT INTO {table_name} (payload, revision, last_sequence, view_id) VALUES ( $1, $2, $3, $4 ) ON CONFLICT (view_id) DO NOTHING"
-        );
-        let update_sql =
-            format!("UPDATE {table_name} SET payload= $1 , revision= $2 , last_sequence= $3 WHERE view_id= $4 AND revision= $5");
-        let select_sql = format!("SELECT revision, last_sequence, payload FROM {table_name} WHERE view_id= $1");
-        let list_sql =
-            format!(r#"SELECT view_id, revision, last_sequence, payload FROM {table_name} ORDER BY view_id COLLATE "C""#);
-        let range_sql = format!(
-            r#"SELECT view_id, revision, last_sequence, payload FROM {table_name} WHERE view_id COLLATE "C" >= $1 AND view_id COLLATE "C" < $2 ORDER BY view_id COLLATE "C""#
-        );
+        let table = V::NAME;
+        // The two writes bind the same first four values: the id, the new revision, the last applied event and the
+        // document; the update also binds the revision it replaces ($5).
         Self {
-            insert_sql,
-            update_sql,
-            select_sql,
-            list_sql,
-            range_sql,
+            insert_sql: format!(
+                "INSERT INTO {table} (view_id, revision, last_sequence, payload) VALUES ($1, $2, $3, $4) ON CONFLICT (view_id) DO NOTHING"
+            ),
+            update_sql: format!(
+                "UPDATE {table} SET revision = $2, last_sequence = $3, payload = $4 WHERE view_id = $1 AND revision = $5"
+            ),
+            select_sql: format!("SELECT revision, last_sequence, payload FROM {table} WHERE view_id = $1"),
+            list_sql: format!(r#"SELECT view_id, revision, last_sequence, payload FROM {table} ORDER BY view_id COLLATE "C""#),
+            range_sql: format!(
+                r#"SELECT view_id, revision, last_sequence, payload FROM {table} WHERE view_id COLLATE "C" >= $1 AND view_id COLLATE "C" < $2 ORDER BY view_id COLLATE "C""#
+            ),
             pool,
             _phantom: PhantomData,
         }
+    }
+
+    /// The row of the document `view_id`, or `None` while the view has none.
+    async fn row(&self, view_id: &str) -> Result<Option<PgRow>, PersistenceError> {
+        let row = sqlx::query(&self.select_sql)
+            .bind(view_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(PostgresRepositoryError::from)?;
+        Ok(row)
     }
 }
 
@@ -138,65 +143,52 @@ where
     A: Aggregate,
 {
     async fn load(&self, view_id: &str) -> Result<Option<V>, PersistenceError> {
-        let row: Option<PgRow> = sqlx::query(&self.select_sql)
-            .bind(view_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(PostgresRepositoryError::from)?;
-        match row {
-            None => Ok(None),
-            Some(row) => {
-                let view = serde_json::from_value(payload(&row)?)?;
-                Ok(Some(view))
-            }
-        }
+        self.row(view_id).await?.as_ref().map(document).transpose()
     }
 
     async fn load_stored(&self, view_id: &str) -> Result<Option<StoredView<V>>, PersistenceError> {
-        let row: Option<PgRow> = sqlx::query(&self.select_sql)
-            .bind(view_id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(PostgresRepositoryError::from)?;
-        match row {
-            None => Ok(None),
-            Some(row) => {
-                let revision = row.try_get("revision").map_err(row_decode_error)?;
-                let last_sequence = decode_usize(row.try_get("last_sequence").map_err(row_decode_error)?)?;
-                let view = serde_json::from_value(payload(&row)?)?;
-                Ok(Some(StoredView {
-                    id: view_id.to_owned(),
-                    revision,
-                    last_sequence,
-                    view,
-                }))
-            }
-        }
+        let Some(row) = self.row(view_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(StoredView {
+            id: view_id.to_owned(),
+            revision: row.try_get("revision").map_err(row_decode_error)?,
+            last_sequence: decode_usize(row.try_get("last_sequence").map_err(row_decode_error)?)?,
+            view: document(&row)?,
+        }))
     }
 
+    /// Revision 0 is a document not written yet: it is inserted, and a document another writer created first leaves
+    /// the insert without a row. Any other revision is replaced only while it is still the stored one. No row written
+    /// is [`PersistenceError::Conflict`], and the projection reloads the document.
     async fn update_view(&self, view: V, context: ViewMeta) -> Result<(), PersistenceError> {
-        let sql = match context.revision {
-            0 => &self.insert_sql,
-            _ => &self.update_sql,
-        };
-        let revision = context
+        let next_revision = context
             .revision
             .checked_add(1)
             .ok_or_else(|| PersistenceError::Unexpected("view revision overflow".into()))?;
         let last_sequence = encode_bigint(context.last_sequence)?;
         let payload = serde_json::to_value(&view).map_err(PostgresRepositoryError::from)?;
-        // The INSERT reads the first four binds, the UPDATE all five.
-        let rows_affected = sqlx::query(sql.as_str())
-            .bind(payload)
-            .bind(revision)
-            .bind(last_sequence)
+        let statement = if context.revision == 0 {
+            &self.insert_sql
+        } else {
+            &self.update_sql
+        };
+        let write = sqlx::query(statement)
             .bind(context.id)
-            .bind(context.revision)
+            .bind(next_revision)
+            .bind(last_sequence)
+            .bind(payload);
+        let write = if context.revision == 0 {
+            write
+        } else {
+            write.bind(context.revision)
+        };
+        let written = write
             .execute(&self.pool)
             .await
             .map_err(PostgresRepositoryError::from)?
             .rows_affected();
-        if rows_affected < 1 {
+        if written == 0 {
             return Err(PersistenceError::Conflict);
         }
         Ok(())
@@ -228,11 +220,12 @@ fn stored_view<V: serde::de::DeserializeOwned>(row: &PgRow) -> Result<StoredView
         id: row.try_get("view_id").map_err(row_decode_error)?,
         revision: row.try_get("revision").map_err(row_decode_error)?,
         last_sequence: decode_usize(row.try_get("last_sequence").map_err(row_decode_error)?)?,
-        view: serde_json::from_value(payload(row)?)?,
+        view: document(row)?,
     })
 }
 
-/// The `payload` column of a row, as JSON.
-fn payload(row: &PgRow) -> Result<Value, PersistenceError> {
-    Ok(row.try_get("payload").map_err(row_decode_error)?)
+/// The document of a row, decoded from its `payload` column.
+fn document<V: serde::de::DeserializeOwned>(row: &PgRow) -> Result<V, PersistenceError> {
+    let payload: Value = row.try_get("payload").map_err(row_decode_error)?;
+    Ok(serde_json::from_value(payload)?)
 }

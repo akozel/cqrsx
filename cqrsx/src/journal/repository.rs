@@ -1,5 +1,3 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
     domain::{aggregate::Aggregate, command::CommandId},
     journal::{
@@ -16,20 +14,20 @@ use std::future::Future;
 /// written one commit per transaction, and the journal of an aggregate type read in commit order
 /// (`feed_after`, `head`, `aggregate_ids_after`; see `journal::feed`).
 pub trait EventRepository: Send + Sync {
-    /// Returns all events for a single aggregate instance.
+    /// Every event of `aggregate_id`, in the order of its sequence.
     fn events<A: Aggregate>(
         &self,
         aggregate_id: &str,
     ) -> impl Future<Output = Result<Vec<SerializedEvent>, PersistenceError>> + Send;
 
-    /// Returns events strictly after `after_sequence`, ordered by aggregate sequence.
+    /// The events of `aggregate_id` whose sequence is above `after_sequence`, in order: what follows a snapshot.
     fn events_after<A: Aggregate>(
         &self,
         aggregate_id: &str,
         after_sequence: usize,
     ) -> impl Future<Output = Result<Vec<SerializedEvent>, PersistenceError>> + Send;
 
-    /// Returns the current snapshot for an aggregate instance.
+    /// The stored snapshot of `aggregate_id`, or `None` if it has none.
     fn snapshot<A: Aggregate>(
         &self,
         aggregate_id: &str,
@@ -44,7 +42,8 @@ pub trait EventRepository: Send + Sync {
         command_id: CommandId,
     ) -> impl Future<Output = Result<Option<usize>, PersistenceError>> + Send;
 
-    /// Commits the updated aggregate and accompanying events.
+    /// Writes `events` and, when given, `snapshot_update` in one transaction; a taken sequence or command id, or a
+    /// snapshot that moved since the load, fails the whole commit with [`PersistenceError::Conflict`].
     fn persist<A: Aggregate>(
         &self,
         events: &[SerializedEvent],

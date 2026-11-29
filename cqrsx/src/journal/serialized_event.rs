@@ -1,5 +1,3 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
     domain::{
         aggregate::Aggregate,
@@ -12,19 +10,19 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::convert::TryFrom;
 
-/// A serialized version of an event with its framework data and the application's metadata.
-/// Used by repositories to store and load events from a database.
+/// An event as an event repository stores it: the payload and the application's metadata as JSON, beside the fields
+/// the core reads without decoding them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SerializedEvent {
-    /// The id of the aggregate instance.
+    /// The id of the aggregate the event belongs to.
     pub aggregate_id: String,
-    /// The sequence number of the event for this aggregate instance.
+    /// The event's place in its aggregate's history: 1 for the first event, without gaps.
     pub sequence: usize,
-    /// The type of aggregate the event applies to.
+    /// `Aggregate::TYPE` of that aggregate.
     pub aggregate_type: String,
-    /// The type of event that is serialized.
+    /// `Events::event_type` of the payload.
     pub event_type: String,
-    /// The version of event that is serialized.
+    /// `Events::event_version` of the payload, or the version an upcaster brought it to.
     pub event_version: String,
     /// The id of the command that committed the event.
     pub command_id: CommandId,
@@ -32,9 +30,9 @@ pub struct SerializedEvent {
     pub correlation_id: CommandId,
     /// When the attempt that committed the event wrote it, in whole microseconds.
     pub recorded_at: DateTime<Utc>,
-    /// The serialized domain event.
+    /// The event itself, as JSON.
     pub payload: Value,
-    /// The application's metadata, serialized from a `HashMap<String, String>`.
+    /// The application's metadata: a JSON object of string values.
     pub metadata: Value,
 }
 
@@ -79,11 +77,7 @@ impl SerializedEvent {
 }
 
 pub(crate) fn serialize_events<A: Aggregate>(events: &[EventEnvelope<A>]) -> Result<Vec<SerializedEvent>, PersistenceError> {
-    let mut result = Vec::default();
-    for event in events {
-        result.push(SerializedEvent::try_from(event)?);
-    }
-    Ok(result)
+    events.iter().map(SerializedEvent::try_from).collect()
 }
 
 pub(crate) fn deserialize_events<A: Aggregate>(
@@ -97,22 +91,17 @@ impl<A: Aggregate> TryFrom<&EventEnvelope<A>> for SerializedEvent {
     type Error = PersistenceError;
 
     fn try_from(event: &EventEnvelope<A>) -> Result<Self, Self::Error> {
-        let aggregate_type = A::TYPE.to_string();
-        let event_type = event.payload.event_type().to_owned();
-        let event_version = event.payload.event_version().to_owned();
-        let payload = serde_json::to_value(&event.payload)?;
-        let metadata = serde_json::to_value(&event.metadata)?;
         Ok(Self {
             aggregate_id: event.aggregate_id.clone(),
             sequence: event.sequence,
-            aggregate_type,
-            event_type,
-            event_version,
+            aggregate_type: A::TYPE.to_string(),
+            event_type: event.payload.event_type().to_string(),
+            event_version: event.payload.event_version().to_string(),
             command_id: event.command_id,
             correlation_id: event.correlation_id,
             recorded_at: event.recorded_at,
-            payload,
-            metadata,
+            payload: serde_json::to_value(&event.payload)?,
+            metadata: serde_json::to_value(&event.metadata)?,
         })
     }
 }

@@ -1,37 +1,36 @@
 # cqrsx-framework
 
-The framework of [cqrsx](../cqrsx/README.md): the application's modules assembled into one running application over
+The framework of [cqrsx](https://github.com/akozel/cqrsx/blob/main/cqrsx/README.md): the application's modules assembled into one running application over
 PostgreSQL and MongoDB stores (in tests, over stores in memory), with its settings read from the environment and, with
 the feature `axum`, served until a signal. The stores are modules of the framework (`postgres`, `mongodb`) behind
 features. The framework holds no logic of its own: the components it assembles, the contracts of an application and the
 rules are in the README of the core, the crates and their boundaries in
-[`doc/crates.md`](../doc/crates.md).
+[`doc/crates.md`](https://github.com/akozel/cqrsx/blob/main/doc/crates.md).
 
 The application registers its pieces in modules and builds `Cqrsx` over the stores it names: `event_store(Postgres)` and
 `projections(Postgres)` or `projections(MongoDb)`; a test names `InMemory` for both.
-The [typical scenario](../doc/typical_scenario.md) follows a cancellation through a refund.
+The [typical scenario](https://github.com/akozel/cqrsx/blob/main/doc/typical_scenario.md) follows a cancellation through a refund.
 
 ## Quick start
 
-The crates are not published: an application takes them from git (or by `path`). An application with its journal in
-PostgreSQL, its views in MongoDB and an HTTP API, tested in memory:
+An application with its journal in PostgreSQL, its views in MongoDB and an HTTP API, tested in memory:
 
 ```toml
 [dependencies]
-cqrsx = { git = "https://github.com/akozel/cqrsx" }
-cqrsx-framework = { git = "https://github.com/akozel/cqrsx", features = ["projections-mongodb", "axum"] }
+cqrsx = "0.1"
+cqrsx-framework = { version = "0.1", features = ["projections-mongodb", "axum"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 uuid = { version = "1", features = ["serde", "v7"] }
 
 [dev-dependencies]
-cqrsx = { git = "https://github.com/akozel/cqrsx", features = ["test-utils"] }
-cqrsx-framework = { git = "https://github.com/akozel/cqrsx", features = ["test-utils"] }
+cqrsx = { version = "0.1", features = ["test-utils"] }
+cqrsx-framework = { version = "0.1", features = ["test-utils"] }
 ```
 
-This complete example is adapted from [`tests/framework/modules.rs`](tests/framework/modules.rs) and
-[`tests/framework/scenario.rs`](tests/framework/scenario.rs): a box office books a seat, a task records a ticket
+This complete example is adapted from [`tests/framework/modules.rs`](https://github.com/akozel/cqrsx/blob/main/cqrsx-framework/tests/framework/modules.rs) and
+[`tests/framework/scenario.rs`](https://github.com/akozel/cqrsx/blob/main/cqrsx-framework/tests/framework/scenario.rs): a box office books a seat, a task records a ticket
 in the fan's wallet, a second task mails it, and the hall view catches up. It runs without databases.
 
 ```rust
@@ -293,7 +292,7 @@ application's metadata with each of those events; the framework neither reads it
 
 ## Running on PostgreSQL
 
-The complete [`demo/back-end/src/main.rs`](../demo/back-end/src/main.rs) below uses the `projections-mongodb`
+The complete [`demo/back-end/src/main.rs`](https://github.com/akozel/cqrsx/blob/main/demo/back-end/src/main.rs) below uses the `projections-mongodb`
 and `axum` features; it is application source, not a standalone example. `DEMO_DEFAULTS` and the module roots
 are defined by `encore_backend`. The framework opens PostgreSQL pools and configures the MongoDB read side, then
 serves the module routes alongside the workers and projection processors. It creates no tables: the schemas are
@@ -338,8 +337,8 @@ async fn main() -> ExitCode {
 | `projections-postgres` | the views and the checkpoints of their processors in PostgreSQL: the marker `Postgres` of `Builder::projections`; includes `event-store-postgres` | no |
 | `projections-mongodb` | the views and the checkpoints of their processors in MongoDB: the marker `MongoDb` of `Builder::projections`, and the module `mongodb`; includes `event-store-postgres` | no |
 | `axum` | the HTTP API over axum 0.8: `Module::routes`, `Cqrsx::router` (with `TraceLayer`) and the server `axum::server`; the process (logger, shutdown signals, the coordinated stop of the server, the task runtime and the processors) is the crate's own, whatever the feature. `Cqrsx::run` takes any server (or `Cqrsx::no_server()` for a process without one), and `Module::endpoints` holds a module's endpoints in the type of a server the application brings (gRPC, MQTT); the routes of the modules are merged when the framework is assembled, so two modules routing one path fail `build` with axum's panic before any store is opened | no |
-| `operation-utils` | the operations that read without a bound or change the read side: `Cqrsx::history` and `Cqrsx::dispatcher`; `Views::{totals, verify, count_after, request_rebuild, request_rebuild_key}`; `ViewQuery::rebuild`. The criterion is the API rule in [components](../doc/components.md#naming-and-integration-rules) | no |
-| `test-utils` | the framework in memory: the marker `memory::InMemory` for `Builder::event_store` and `Builder::projections`, and the helpers of a test that drives it: `Cqrsx::{run_tasks, catch_up}` and the raw stores, `journal`, `outbox`, `checkpoints`, `documents::<V, A>` (the stores themselves come with the core's feature `test-utils`, which this one enables). An application enables it in `[dev-dependencies]`; the crate's own tests have it. The criterion is the API rule in [components](../doc/components.md#naming-and-integration-rules) | no |
+| `operation-utils` | the operations that read without a bound or change the read side: `Cqrsx::history` and `Cqrsx::dispatcher`; `Views::{totals, verify, count_after, request_rebuild, request_rebuild_key}`; `ViewQuery::rebuild`. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
+| `test-utils` | the framework in memory: the marker `memory::InMemory` for `Builder::event_store` and `Builder::projections`, and the helpers of a test that drives it: `Cqrsx::{run_tasks, catch_up}` and the raw stores, `journal`, `outbox`, `checkpoints`, `documents::<V, A>` (the stores themselves come with the core's feature `test-utils`, which this one enables). An application enables it in `[dev-dependencies]`; the crate's own tests have it. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
 
 The framework needs a store feature, `event-store-postgres` (the default) or `test-utils`: without both it does not compile
 (`compile_error!`), for there would be nothing to give `event_store(..)`. A builder has no default stores either:
@@ -443,7 +442,7 @@ way.
 
 `Cqrsx::with_settings(Settings::default()).event_store(InMemory).projections(InMemory)` assembles the application's
 modules over the stores in memory; the tools for an aggregate, a use case and a handler are in the
-[testing table of the core](../cqrsx/README.md#testing). `InMemory`, `run_tasks()`, `catch_up()` and the stores of the
+[testing table of the core](https://github.com/akozel/cqrsx/blob/main/cqrsx/README.md#testing). `InMemory`, `run_tasks()`, `catch_up()` and the stores of the
 framework in memory need the feature `test-utils` in the test's `[dev-dependencies]`.
 
 The two helpers answer with a `Result`, so a store that is down fails the test with its reason:
@@ -466,7 +465,7 @@ and thread, without its text (the standard hook still prints it to stderr).
 ### Applying the schemas
 
 The framework creates no tables. Before the first start apply the schemas of
-[`sql/`](sql/) in the order of their numbers (the documentation of the module `postgres` says how); each view kept in PostgreSQL also needs a table of its own, whose shape `PostgresViewRepository::new`
+[`sql/`](https://github.com/akozel/cqrsx/tree/main/cqrsx-framework/sql) in the order of their numbers (the documentation of the module `postgres` says how); each view kept in PostgreSQL also needs a table of its own, whose shape `PostgresViewRepository::new`
 gives. MongoDB needs nothing: a collection appears with its first document. At start the framework asks the database it
 opened for every table it will use with its columns, and MongoDB for the collections of its database: a schema not
 applied, a table of a view not created or a store that refuses fails the build instead of every command after the
@@ -489,7 +488,7 @@ index of one's own on `events` or `snapshots` turns its violations into the same
 
 A task that failed (its handler answered `fail`, or its last attempt `retry`) keeps its row in `transactional_outbox`
 with `status = 'failed'` and its `last_error`. Once the cause is fixed, the operator script
-[`requeue-failed-outbox.sql`](sql/requeue-failed-outbox.sql) (the constant
+[`requeue-failed-outbox.sql`](https://github.com/akozel/cqrsx/blob/main/cqrsx-framework/sql/requeue-failed-outbox.sql) (the constant
 `cqrsx_framework::postgres::REQUEUE_FAILED_OUTBOX_TASK`) returns it to `pending` with a fresh attempt budget; it keeps the id and
 the payload, so an idempotent receiver recognises the repeat. The failed tasks:
 
@@ -571,10 +570,10 @@ Deployment whatever the code, which `kubectl describe` and the alerts still show
 
 ## Further reading
 
-- [`../doc/components.md`](../doc/components.md): the inventory of components, the naming contract and the
+- [`doc/components.md`](https://github.com/akozel/cqrsx/blob/main/doc/components.md): the inventory of components, the naming contract and the
   integration rules in full.
-- [`../doc/guarantees.md`](../doc/guarantees.md): every guarantee of the framework, with the code that holds it and its
+- [`doc/guarantees.md`](https://github.com/akozel/cqrsx/blob/main/doc/guarantees.md): every guarantee of the framework, with the code that holds it and its
   tests.
-- [`../demo`](../demo/README.md): a complete application on the framework, with a UI, an X-ray of both databases and
+- [`demo/`](https://github.com/akozel/cqrsx/blob/main/demo/README.md): a complete application on the framework, with a UI, an X-ray of both databases and
   load tests.
-- [`../README.md`](../README.md): building, the local database, the test suite and coverage.
+- [The repository's README](https://github.com/akozel/cqrsx/blob/main/README.md): building, the local database, the test suite and coverage.

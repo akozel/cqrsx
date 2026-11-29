@@ -1,7 +1,5 @@
 //! The persisted projection of a view: [`ViewProjection`] folds committed events into stored documents and rebuilds them.
 
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use super::{
     PersistenceErrorObserver, View,
     repository::{StoredView, ViewMeta, ViewRepository},
@@ -23,8 +21,8 @@ use std::{
 /// Attempts to write a document on a revision conflict.
 const DEFAULT_WRITE_ATTEMPTS: NonZeroUsize = NonZeroUsize::new(16).unwrap();
 
-/// Builds and persists a materialized read model from committed events.
-/// Also provides read access to the stored view.
+/// The projection of a view into its repository: it folds the committed events of every aggregate into one stored
+/// document per aggregate and reads the documents back.
 ///
 /// A document takes only the next event of its aggregate: events it has applied are skipped, a gap fails the
 /// batch before anything is written (`PersistenceError::SequenceGap`). Delivery may therefore repeat events and
@@ -65,147 +63,64 @@ where
     V: View<A>,
     A: Aggregate,
 {
-    /// Creates a new `ViewProjection` using the provided `ViewRepository`.
+    /// Folds the events into the documents of `view_repository`, with 16 write attempts per document and no error
+    /// observer.
     ///
     /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// # use cqrsx::view::repository::StoredView;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
+    /// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::{EventEnvelope, Events}};
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Default, Serialize, Deserialize)]
+    /// # struct Concert;
+    /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    /// # struct SeatBooked;
+    /// # impl Events for SeatBooked {
     /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
+    /// #         "SeatBooked"
     /// #     }
     /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
+    /// #         "1.0"
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
+    /// # #[derive(Debug, thiserror::Error)]
+    /// # #[error("refused")]
+    /// # struct Refused;
+    /// # impl Decide<Concert> for () {
+    /// #     fn decide(self, _: &Concert, _: &()) -> Result<SeatBooked, Refused> {
+    /// #         Err(Refused)
+    /// #     }
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
+    /// # impl Aggregate for Concert {
+    /// #     const TYPE: &'static str = "concert";
     /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
+    /// #     type Command = ();
+    /// #     type Event = SeatBooked;
+    /// #     type Rejection = Refused;
+    /// #     type Rules = ();
+    /// #     fn apply(&mut self, _: SeatBooked) {}
     /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// #
-    /// # #[derive(Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyView;
-    /// #
-    /// # impl View<MyAggregate> for MyView {
-    /// #     const NAME: &'static str = "my_views";
-    /// #     fn apply(&mut self, _event: &EventEnvelope<MyAggregate>) {
-    /// #         todo!()
-    /// #     }
-    /// # }
-    /// #
-    /// # pub struct MyDatabaseConnection;
-    /// #
-    /// # pub struct MyViewRepository;
-    /// #
-    /// # impl MyViewRepository {
-    /// #     pub fn new(_db: MyDatabaseConnection) -> Self {
-    /// #         Self
-    /// #     }
-    /// # }
-    /// #
-    /// # impl ViewRepository<MyView, MyAggregate> for MyViewRepository {
-    /// #     async fn load(&self, _view_id: &str) -> Result<Option<MyView>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn load_stored(
-    /// #         &self,
-    /// #         _view_id: &str,
-    /// #     ) -> Result<Option<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn update_view(
-    /// #         &self,
-    /// #         _view: MyView,
-    /// #         _context: ViewMeta,
-    /// #     ) -> Result<(), PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn list(&self) -> Result<Vec<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn range(&self, _lower: &str, _upper: &str) -> Result<Vec<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// # }
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyDatabaseConnection;
-    /// # use example::MyView;
-    /// # use example::MyViewRepository;
-    /// # use std::sync::Arc;
-    /// # use cqrsx::view::projection::ViewProjection;
-    /// # fn config(my_db_connection: MyDatabaseConnection) {
-    /// let repo = Arc::new(MyViewRepository::new(my_db_connection));
-    /// let projection = ViewProjection::<MyViewRepository, MyView, MyAggregate>::new(repo);
-    /// # }
+    /// use cqrsx::{
+    ///     memory::view_repository::MemoryViewRepository,
+    ///     view::{View, projection::ViewProjection},
+    /// };
+    /// use std::sync::Arc;
+    ///
+    /// /// The number of seats sold for a concert.
+    /// #[derive(Debug, Default, Serialize, Deserialize)]
+    /// struct SeatsSold {
+    ///     count: u32,
+    /// }
+    ///
+    /// impl View<Concert> for SeatsSold {
+    ///     const NAME: &'static str = "seats_sold";
+    ///
+    ///     fn apply(&mut self, _event: &EventEnvelope<Concert>) {
+    ///         self.count += 1;
+    ///     }
+    /// }
+    ///
+    /// let repository = Arc::new(MemoryViewRepository::<SeatsSold, Concert>::default());
+    /// let projection = ViewProjection::new(repository);
+    /// # let _: &ViewProjection<_, SeatsSold, Concert> = &projection;
     /// ```
     pub fn new(view_repository: Arc<R>) -> Self {
         Self {
@@ -223,285 +138,113 @@ where
     ///
     /// _Example: an observer that logs every error._
     /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// # use cqrsx::view::repository::StoredView;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
+    /// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::{EventEnvelope, Events}};
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Default, Serialize, Deserialize)]
+    /// # struct Concert;
+    /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    /// # struct SeatBooked;
+    /// # impl Events for SeatBooked {
     /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
+    /// #         "SeatBooked"
     /// #     }
     /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
+    /// #         "1.0"
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
+    /// # #[derive(Debug, thiserror::Error)]
+    /// # #[error("refused")]
+    /// # struct Refused;
+    /// # impl Decide<Concert> for () {
+    /// #     fn decide(self, _: &Concert, _: &()) -> Result<SeatBooked, Refused> {
+    /// #         Err(Refused)
+    /// #     }
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
+    /// # impl Aggregate for Concert {
+    /// #     const TYPE: &'static str = "concert";
     /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
+    /// #     type Command = ();
+    /// #     type Event = SeatBooked;
+    /// #     type Rejection = Refused;
+    /// #     type Rules = ();
+    /// #     fn apply(&mut self, _: SeatBooked) {}
     /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// #
     /// # #[derive(Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyView;
-    /// #
-    /// # impl View<MyAggregate> for MyView {
-    /// #     const NAME: &'static str = "my_views";
-    /// #     fn apply(&mut self, _event: &EventEnvelope<MyAggregate>) {
-    /// #         todo!()
+    /// # struct SeatsSold {
+    /// #     count: u32,
+    /// # }
+    /// # impl cqrsx::view::View<Concert> for SeatsSold {
+    /// #     const NAME: &'static str = "seats_sold";
+    /// #     fn apply(&mut self, _event: &EventEnvelope<Concert>) {
+    /// #         self.count += 1;
     /// #     }
     /// # }
-    /// #
-    /// # pub struct MyDatabaseConnection;
-    /// #
-    /// # pub struct MyViewRepository;
-    /// #
-    /// # impl MyViewRepository {
-    /// #     pub fn new(_db: MyDatabaseConnection) -> Self {
-    /// #         Self
-    /// #     }
-    /// # }
-    /// #
-    /// # impl ViewRepository<MyView, MyAggregate> for MyViewRepository {
-    /// #     async fn load(&self, _view_id: &str) -> Result<Option<MyView>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn load_stored(
-    /// #         &self,
-    /// #         _view_id: &str,
-    /// #     ) -> Result<Option<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn update_view(
-    /// #         &self,
-    /// #         _view: MyView,
-    /// #         _context: ViewMeta,
-    /// #     ) -> Result<(), PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn list(&self) -> Result<Vec<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn range(&self, _lower: &str, _upper: &str) -> Result<Vec<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// # }
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyViewRepository;
-    /// # use example::MyView;
-    /// # use cqrsx::view::projection::ViewProjection;
-    /// # fn config(projection: ViewProjection<MyViewRepository,MyView,MyAggregate>) {
+    /// # use cqrsx::{memory::view_repository::MemoryViewRepository, view::projection::ViewProjection};
+    /// # use std::sync::Arc;
+    /// # let projection = ViewProjection::<_, SeatsSold, Concert>::new(Arc::new(MemoryViewRepository::default()));
     /// let projection = projection.with_error_observer(Box::new(|error| tracing::error!(%error, "view projection failed")));
-    /// # }
     /// ```
     pub fn with_error_observer(mut self, error_observer: Box<PersistenceErrorObserver>) -> Self {
         self.error_observer = Some(error_observer);
         self
     }
 
-    /// Loads and deserializes a view based on the provided view id.
-    /// Use this method to load a materialized view when requested by a user.
+    /// The stored document of `view_id`, or `None` before its first event: the read side of the view, what a query
+    /// returns.
     ///
     /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// # use cqrsx::view::repository::StoredView;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
+    /// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::{EventEnvelope, Events}};
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Default, Serialize, Deserialize)]
+    /// # struct Concert;
+    /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    /// # struct SeatBooked;
+    /// # impl Events for SeatBooked {
     /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
+    /// #         "SeatBooked"
     /// #     }
     /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
+    /// #         "1.0"
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
+    /// # #[derive(Debug, thiserror::Error)]
+    /// # #[error("refused")]
+    /// # struct Refused;
+    /// # impl Decide<Concert> for () {
+    /// #     fn decide(self, _: &Concert, _: &()) -> Result<SeatBooked, Refused> {
+    /// #         Err(Refused)
+    /// #     }
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
+    /// # impl Aggregate for Concert {
+    /// #     const TYPE: &'static str = "concert";
     /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
+    /// #     type Command = ();
+    /// #     type Event = SeatBooked;
+    /// #     type Rejection = Refused;
+    /// #     type Rules = ();
+    /// #     fn apply(&mut self, _: SeatBooked) {}
     /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// #
     /// # #[derive(Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyView;
-    /// #
-    /// # impl View<MyAggregate> for MyView {
-    /// #     const NAME: &'static str = "my_views";
-    /// #     fn apply(&mut self, _event: &EventEnvelope<MyAggregate>) {
-    /// #         todo!()
+    /// # struct SeatsSold {
+    /// #     count: u32,
+    /// # }
+    /// # impl cqrsx::view::View<Concert> for SeatsSold {
+    /// #     const NAME: &'static str = "seats_sold";
+    /// #     fn apply(&mut self, _event: &EventEnvelope<Concert>) {
+    /// #         self.count += 1;
     /// #     }
     /// # }
-    /// #
-    /// # pub struct MyDatabaseConnection;
-    /// #
-    /// # pub struct MyViewRepository;
-    /// #
-    /// # impl MyViewRepository {
-    /// #     pub fn new(_db: MyDatabaseConnection) -> Self {
-    /// #         Self
-    /// #     }
-    /// # }
-    /// #
-    /// # impl ViewRepository<MyView, MyAggregate> for MyViewRepository {
-    /// #     async fn load(&self, _view_id: &str) -> Result<Option<MyView>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn load_stored(
-    /// #         &self,
-    /// #         _view_id: &str,
-    /// #     ) -> Result<Option<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn update_view(
-    /// #         &self,
-    /// #         _view: MyView,
-    /// #         _context: ViewMeta,
-    /// #     ) -> Result<(), PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn list(&self) -> Result<Vec<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn range(&self, _lower: &str, _upper: &str) -> Result<Vec<StoredView<MyView>>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// # }
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyViewRepository;
-    /// # use example::MyView;
-    /// # use cqrsx::view::projection::ViewProjection;
-    /// # async fn config(mut projection: ViewProjection<MyViewRepository,MyView,MyAggregate>) {
-    /// let view = projection.load("customer-B24DA0").await.unwrap();
+    /// # use cqrsx::{memory::view_repository::MemoryViewRepository, view::projection::ViewProjection};
+    /// # use std::sync::Arc;
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let repository = Arc::new(MemoryViewRepository::<SeatsSold, Concert>::default());
+    /// repository.put("concert-7", 1, 3, &SeatsSold { count: 3 }).unwrap();
+    /// let projection = ViewProjection::new(repository);
+    ///
+    /// let sold: Option<SeatsSold> = projection.load("concert-7").await.unwrap();
+    /// assert_eq!(sold.map(|view| view.count), Some(3));
+    /// assert!(projection.load("concert-8").await.unwrap().is_none());
     /// # }
     /// ```
     pub async fn load(&self, view_id: &str) -> Result<Option<V>, PersistenceError> {
@@ -659,7 +402,7 @@ mod tests {
     use super::*;
     use crate::domain::command::CommandId;
     use crate::{
-        journal::store::tests::{TestAggregate, TestEvents},
+        journal::store::tests::{Counter, CounterEvent},
         view::repository::StoredView,
     };
     use chrono::{SubsecRound, Utc};
@@ -669,9 +412,9 @@ mod tests {
     /// The sequences applied, in order: equal to `1..=n` exactly when the document is a contiguous prefix.
     #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
     struct Projection(Vec<usize>);
-    impl View<TestAggregate> for Projection {
+    impl View<Counter> for Projection {
         const NAME: &'static str = "halls";
-        fn apply(&mut self, event: &EventEnvelope<TestAggregate>) {
+        fn apply(&mut self, event: &EventEnvelope<Counter>) {
             self.0.push(event.sequence);
         }
     }
@@ -712,7 +455,7 @@ mod tests {
             self.calls.lock().unwrap().clone()
         }
     }
-    impl ViewRepository<Projection, TestAggregate> for Repository {
+    impl ViewRepository<Projection, Counter> for Repository {
         async fn load(&self, _: &str) -> Result<Option<Projection>, PersistenceError> {
             panic!("ViewProjection must retain the version with load_stored")
         }
@@ -761,18 +504,18 @@ mod tests {
             panic!("ViewProjection never lists the documents")
         }
     }
-    fn event(sequence: usize) -> EventEnvelope<TestAggregate> {
+    fn event(sequence: usize) -> EventEnvelope<Counter> {
         EventEnvelope {
             aggregate_id: "source".into(),
             sequence,
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now().trunc_subsecs(6),
-            payload: TestEvents::SomethingWasDone,
+            payload: CounterEvent::Incremented,
             metadata: Default::default(),
         }
     }
-    fn events(range: RangeInclusive<usize>) -> Vec<EventEnvelope<TestAggregate>> {
+    fn events(range: RangeInclusive<usize>) -> Vec<EventEnvelope<Counter>> {
         range.map(event).collect()
     }
     fn prefix(range: RangeInclusive<usize>) -> Projection {
@@ -784,7 +527,7 @@ mod tests {
 
     #[test]
     fn a_projection_is_named_after_its_view() {
-        let projection = ViewProjection::<_, Projection, TestAggregate>::new(Arc::new(Repository::default()));
+        let projection = ViewProjection::<_, Projection, Counter>::new(Arc::new(Repository::default()));
         assert_eq!(projection.name(), "halls");
         assert_eq!(
             format!("{projection:?}"),
@@ -936,7 +679,7 @@ mod tests {
     async fn load_failure_returns_error_with_or_without_handler() {
         for handler in [false, true] {
             let repo = Arc::new(Repository::default()).fail(Failure::Load);
-            let mut projection = ViewProjection::<_, Projection, TestAggregate>::new(repo);
+            let mut projection = ViewProjection::<_, Projection, Counter>::new(repo);
             let errors = Arc::new(Mutex::new(Vec::new()));
             if handler {
                 let errors = errors.clone();
@@ -1074,8 +817,8 @@ mod tests {
         #[tokio::test]
         async fn a_shared_projection_rebuilds_like_the_one_instance() {
             let repo = Repository::seeded("view", prefix(1..=3), 7, 3);
-            let shared: Arc<dyn RebuildableProjection<TestAggregate>> = Arc::new(ViewProjection::new(repo.clone()));
-            let boxed: Box<dyn RebuildableProjection<TestAggregate>> = Box::new(shared.clone());
+            let shared: Arc<dyn RebuildableProjection<Counter>> = Arc::new(ViewProjection::new(repo.clone()));
+            let boxed: Box<dyn RebuildableProjection<Counter>> = Box::new(shared.clone());
             assert_eq!(boxed.name(), "halls");
             boxed.rebuild("view", &events(1..=4), 4).await.unwrap();
             assert_eq!(repo.saved(), (prefix(1..=4), context(8, 4)));
@@ -1108,7 +851,7 @@ mod tests {
         /// Replays the batches against the model "the applied sequences are `1..=applied`" and checks the
         /// stored document after every delivery: same prefix, same `last_sequence`, one version per write.
         async fn check(batches: Vec<Batch>) -> Result<(), TestCaseError> {
-            let repository = MemoryViewRepository::<Projection, TestAggregate>::default();
+            let repository = MemoryViewRepository::<Projection, Counter>::default();
             let projection = ViewProjection::new(Arc::new(repository.clone()));
             let (mut applied, mut version) = (0usize, 0i64);
             for batch in batches {

@@ -1,5 +1,3 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
     domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     journal::{
@@ -21,30 +19,68 @@ enum SnapshotPolicy {
 }
 
 impl SnapshotPolicy {
+    /// How many of the `num_events` new events the snapshot of this commit covers; 0 is no snapshot.
+    ///
+    /// The new events take the sequences after `current_sequence`. The snapshot ends at the last of them that is a
+    /// multiple of the interval; the events after it wait for the next snapshot.
     fn snapshot_prefix_len(&self, current_sequence: usize, num_events: usize) -> usize {
         match self {
             Self::Disabled => 0,
-            Self::Every(snapshot_interval) => {
-                let snapshot_interval = snapshot_interval.get();
-                let next_snapshot_at = snapshot_interval - (current_sequence % snapshot_interval);
-                if num_events < next_snapshot_at {
-                    0
-                } else {
-                    let addl_events_after_next_snapshot = num_events - next_snapshot_at;
-                    let addl_events_after_next_snapshot_to_apply =
-                        addl_events_after_next_snapshot - (addl_events_after_next_snapshot % snapshot_interval);
-                    next_snapshot_at + addl_events_after_next_snapshot_to_apply
+            Self::Every(interval) => {
+                let interval = interval.get();
+                let to_first_multiple = interval - current_sequence % interval;
+                match num_events.checked_sub(to_first_multiple) {
+                    None => 0,
+                    Some(past_first_multiple) => num_events - past_first_multiple % interval,
                 }
             }
         }
     }
 }
 
-/// Storage using a database backing.
+/// The aggregate store over an [`EventRepository`]: a load replays the aggregate's events, a commit appends the new
+/// ones. [`with_snapshots`](Self::with_snapshots) adds a snapshot of the state every so many events, from which a load
+/// starts; [`with_upcasters`](Self::with_upcasters) brings old versions of the events to their current form as they
+/// are read. A clone shares the upcasters and clones the repository.
 ///
-/// This defaults to an event-sourced store (i.e., events are the single source of truth),
-/// and can use snapshots when a large number of events belong to one aggregate instance. A clone shares the
-/// upcasters and clones the repository.
+/// ```
+/// # mod example {
+/// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::Events};
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// # pub struct Counted;
+/// # impl Events for Counted {
+/// #     fn event_type(&self) -> &'static str { "counted" }
+/// #     fn event_version(&self) -> &'static str { "1" }
+/// # }
+/// # #[derive(Debug, thiserror::Error)]
+/// # #[error("never")]
+/// # pub struct Never;
+/// # #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+/// # pub struct Counter;
+/// # impl Aggregate for Counter {
+/// #     const TYPE: &'static str = "counter";
+/// #     type Id = String;
+/// #     type Command = ();
+/// #     type Event = Counted;
+/// #     type Rejection = Never;
+/// #     type Rules = ();
+/// #     fn apply(&mut self, _: Counted) {}
+/// # }
+/// # impl Decide<Counter> for () {
+/// #     fn decide(self, _: &Counter, _: &()) -> Result<Counted, Never> { Ok(Counted) }
+/// # }
+/// # }
+/// # use example::Counter;
+/// use cqrsx::command::{executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy};
+/// use cqrsx::journal::store::EventSourcedStore;
+/// use cqrsx::memory::event_repository::MemoryEventRepository;
+/// use std::num::NonZeroUsize;
+///
+/// const SNAPSHOT_EVERY: NonZeroUsize = NonZeroUsize::new(100).unwrap();
+/// let store = EventSourcedStore::<_, Counter>::new(MemoryEventRepository::default()).with_snapshots(SNAPSHOT_EVERY);
+/// let executor = StoreCommandExecutor::new(store, (), AggregateConflictRetryPolicy::default(), LockLimits::default());
+/// ```
 #[must_use]
 pub struct EventSourcedStore<R, A>
 where
@@ -92,170 +128,7 @@ where
     R: EventRepository,
     A: Aggregate + Send + Sync,
 {
-    /// Creates a new `EventSourcedStore` from the provided event repository,
-    /// using events as the single source of truth until [`with_snapshots`](Self::with_snapshots) adds snapshots.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// #
-    /// # pub struct MyDatabaseConnection;
-    /// #
-    /// # pub struct MyEventRepository;
-    /// #
-    /// # impl MyEventRepository {
-    /// #     pub fn new(_db: MyDatabaseConnection) -> Self {
-    /// #         Self
-    /// #     }
-    /// # }
-    /// #
-    /// # impl EventRepository for MyEventRepository {
-    /// #     async fn events<A: Aggregate>(
-    /// #         &self,
-    /// #         _aggregate_id: &str,
-    /// #     ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn events_after<A: Aggregate>(
-    /// #         &self,
-    /// #         _aggregate_id: &str,
-    /// #         _after_sequence: usize,
-    /// #     ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn snapshot<A: Aggregate>(
-    /// #         &self,
-    /// #         _aggregate_id: &str,
-    /// #     ) -> Result<Option<SerializedSnapshot>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn sequence_of_command<A: Aggregate>(
-    /// #         &self,
-    /// #         _aggregate_id: &str,
-    /// #         _command_id: cqrsx::domain::command::CommandId,
-    /// #     ) -> Result<Option<usize>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn persist<A: Aggregate>(
-    /// #         &self,
-    /// #         _events: &[SerializedEvent],
-    /// #         _snapshot_update: Option<cqrsx::journal::snapshot::SerializedSnapshot>,
-    /// #     ) -> Result<(), PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn feed_after<A: Aggregate>(
-    /// #         &self,
-    /// #         _after: cqrsx::journal::feed::Position,
-    /// #         _limit: usize,
-    /// #     ) -> Result<Vec<cqrsx::journal::feed::FeedEntry>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn head<A: Aggregate>(&self) -> Result<cqrsx::journal::feed::Position, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn aggregate_ids_after<A: Aggregate>(
-    /// #         &self,
-    /// #         _after: &str,
-    /// #         _limit: usize,
-    /// #     ) -> Result<Vec<String>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// # }
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyService;
-    /// # use example::MyDatabaseConnection;
-    /// # use example::MyEventRepository;
-    /// # use cqrsx::command::{executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy};
-    /// # use cqrsx::journal::store::EventSourcedStore;
-    /// # fn config(my_db_connection: MyDatabaseConnection) {
-    /// let repo = MyEventRepository::new(my_db_connection);
-    /// let store = EventSourcedStore::<MyEventRepository,MyAggregate>::new(repo);
-    /// let service = MyService;
-    /// let executor = StoreCommandExecutor::new(store, service, AggregateConflictRetryPolicy::default(), LockLimits::default());
-    /// # }
-    /// ```
+    /// A store over `repo` without snapshots or upcasters: every load replays the aggregate's whole history.
     pub fn new(repo: R) -> Self {
         Self {
             repository: repo,
@@ -267,186 +140,16 @@ where
 
     /// Keeps a snapshot of the aggregate every `snapshot_interval` events, which is never zero: a load reads the
     /// snapshot and the events after it instead of the whole history.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// #
-    /// # pub struct MyDatabaseConnection;
-    /// #
-    /// # pub struct MyEventRepository;
-    /// #
-    /// # impl MyEventRepository {
-    /// #     pub fn new(_db: MyDatabaseConnection) -> Self {
-    /// #         Self
-    /// #     }
-    /// # }
-    /// #
-    /// # impl EventRepository for MyEventRepository {
-    /// #     async fn events<A: Aggregate>(
-    /// #         &self,
-    /// #         _aggregate_id: &str,
-    /// #     ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn events_after<A: Aggregate>(
-    /// #         &self,
-    /// #         _aggregate_id: &str,
-    /// #         _after_sequence: usize,
-    /// #     ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn snapshot<A: Aggregate>(
-    /// #         &self,
-    /// #         _aggregate_id: &str,
-    /// #     ) -> Result<Option<SerializedSnapshot>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn sequence_of_command<A: Aggregate>(
-    /// #         &self,
-    /// #         _aggregate_id: &str,
-    /// #         _command_id: cqrsx::domain::command::CommandId,
-    /// #     ) -> Result<Option<usize>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn persist<A: Aggregate>(
-    /// #         &self,
-    /// #         _events: &[SerializedEvent],
-    /// #         _snapshot_update: Option<cqrsx::journal::snapshot::SerializedSnapshot>,
-    /// #     ) -> Result<(), PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn feed_after<A: Aggregate>(
-    /// #         &self,
-    /// #         _after: cqrsx::journal::feed::Position,
-    /// #         _limit: usize,
-    /// #     ) -> Result<Vec<cqrsx::journal::feed::FeedEntry>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn head<A: Aggregate>(&self) -> Result<cqrsx::journal::feed::Position, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// #
-    /// #     async fn aggregate_ids_after<A: Aggregate>(
-    /// #         &self,
-    /// #         _after: &str,
-    /// #         _limit: usize,
-    /// #     ) -> Result<Vec<String>, PersistenceError> {
-    /// #         todo!()
-    /// #     }
-    /// # }
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyService;
-    /// # use example::MyDatabaseConnection;
-    /// # use example::MyEventRepository;
-    /// # use cqrsx::command::{executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy};
-    /// # use cqrsx::journal::store::EventSourcedStore;
-    /// # use std::num::NonZeroUsize;
-    /// # fn config(my_db_connection: MyDatabaseConnection) {
-    /// const SNAPSHOT_EVERY: NonZeroUsize = NonZeroUsize::new(100).unwrap();
-    /// let repo = MyEventRepository::new(my_db_connection);
-    /// let store = EventSourcedStore::<MyEventRepository,MyAggregate>::new(repo).with_snapshots(SNAPSHOT_EVERY);
-    /// let executor = StoreCommandExecutor::new(store, MyService, AggregateConflictRetryPolicy::default(), LockLimits::default());
-    /// # }
-    /// ```
     pub fn with_snapshots(mut self, snapshot_interval: NonZeroUsize) -> Self {
         self.snapshot_policy = SnapshotPolicy::Every(snapshot_interval);
         self
     }
 
-    /// Configures the aggregate store to use event upcasters when loading events.
-    /// The EventUpcasters within the Vec should be placed in the
-    /// order that they should be applied
-    ///
-    /// E.g., an upcaster for version 0.2.3 should be placed before an upcaster for version 0.2.4
-    pub fn with_upcasters(self, event_upcasters: Vec<Box<dyn EventUpcaster>>) -> Self {
-        Self {
-            repository: self.repository,
-            snapshot_policy: self.snapshot_policy,
-            event_upcasters: event_upcasters.into(),
-            _phantom: PhantomData,
-        }
+    /// Passes every event a load reads through `event_upcasters`, in the given order: each one gets the event as the
+    /// ones before it left it, so the upcaster of an older version comes before that of a newer one.
+    pub fn with_upcasters(mut self, event_upcasters: Vec<Box<dyn EventUpcaster>>) -> Self {
+        self.event_upcasters = event_upcasters.into();
+        self
     }
 }
 
@@ -472,8 +175,8 @@ where
                     let revision = snapshot.revision;
                     match snapshot.try_into() {
                         Err(PersistenceError::Deserialization(_)) => {
-                            // If aggregate structure changed, this will trigger loading all the events
-                            // and rebuilding fresh aggregate state.
+                            // A snapshot of an older shape of the aggregate does not decode: the load replays the
+                            // whole history, and the next snapshot replaces this one under the following revision.
                             let mut context = CommittedAggregate::empty(aggregate_id);
                             context.snapshot_revision = Some(revision);
                             context
@@ -559,13 +262,8 @@ where
     }
 
     /// Wraps a set of events with their sequence numbers and `stamp`, as persistence and publishing need them.
-    fn wrap_events(
-        aggregate_id: &str,
-        last_sequence: usize,
-        resultant_events: Vec<A::Event>,
-        stamp: &EventStamp,
-    ) -> Vec<EventEnvelope<A>> {
-        resultant_events
+    fn wrap_events(aggregate_id: &str, last_sequence: usize, events: Vec<A::Event>, stamp: &EventStamp) -> Vec<EventEnvelope<A>> {
+        events
             .into_iter()
             .enumerate()
             .map(|(offset, payload)| EventEnvelope {
@@ -583,13 +281,13 @@ where
 
 /// Last committed aggregate state and optimistic metadata for `EventSourcedStore`.
 pub struct CommittedAggregate<A: Aggregate> {
-    /// The aggregate ID of the aggregate instance that has been loaded.
+    /// The id of the loaded aggregate.
     pub aggregate_id: String,
-    /// The current state of the aggregate instance.
+    /// Its state: the snapshot, if any, with the events after it applied.
     pub aggregate: A,
-    /// The last committed event sequence number for this aggregate instance.
+    /// The sequence of its last committed event, 0 when it has none; a commit continues after it.
     pub last_sequence: usize,
-    /// The last committed snapshot revision for this aggregate instance.
+    /// The revision of its stored snapshot, `None` when it has none; the next snapshot takes the revision after it.
     pub snapshot_revision: Option<usize>,
     /// The command id and the sequence of every event the load applied (those after the snapshot), in order.
     applied_commands: Vec<(CommandId, usize)>,
@@ -647,206 +345,192 @@ impl<A: Aggregate> TryFrom<SerializedSnapshot> for CommittedAggregate<A> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-    // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
-    use crate::domain::command::CommandId;
+    use super::*;
     use crate::{
-        domain::{aggregate::Aggregate, command::Decide, event::Events},
+        domain::{
+            aggregate::Aggregate,
+            command::{CommandId, Decide},
+            event::Events,
+        },
         journal::{
-            PersistenceError, repository::EventRepository, serialized_event::SerializedEvent, snapshot::SerializedSnapshot,
+            PersistenceError,
+            feed::{FeedEntry, Position},
+            repository::EventRepository,
+            serialized_event::SerializedEvent,
+            snapshot::SerializedSnapshot,
         },
     };
     use chrono::{SubsecRound, Utc};
     use serde::{Deserialize, Serialize};
-    use std::{collections::HashMap, num::NonZeroUsize, sync::Mutex};
+    use std::{collections::HashMap, convert::Infallible, num::NonZeroUsize, sync::Mutex};
 
     /// A snapshot interval of `events` events, which is positive in every test.
     pub(crate) fn every(events: usize) -> NonZeroUsize {
         NonZeroUsize::new(events).expect("a snapshot interval of a test is positive")
     }
 
-    #[derive(Debug, Serialize, Deserialize, PartialEq, Clone)]
-    pub(crate) enum TestEvents {
-        Started,
-        SomethingWasDone,
+    /// The aggregate of these tests, which the tests of other modules borrow when any aggregate will do: `Opened`
+    /// leaves the count as it is, every `Incremented` adds one.
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    pub(crate) struct Counter {
+        pub(crate) count: usize,
     }
 
-    impl Events for TestEvents {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    pub(crate) enum CounterEvent {
+        Opened,
+        Incremented,
+    }
+
+    /// The version every counter event is written with.
+    pub(crate) const COUNTER_EVENT_VERSION: &str = "1";
+
+    impl Events for CounterEvent {
         fn event_type(&self) -> &'static str {
             match self {
-                Self::Started => "Started",
-                Self::SomethingWasDone => "SomethingWasDone",
+                Self::Opened => "opened",
+                Self::Incremented => "incremented",
             }
         }
         fn event_version(&self) -> &'static str {
-            EVENT_VERSION
+            COUNTER_EVENT_VERSION
         }
     }
 
-    #[derive(Debug, Serialize, Deserialize)]
-    pub(crate) enum TestCommands {
-        DoSomething,
-        BadCommand,
+    /// The one command of the counter, never refused.
+    #[derive(Debug)]
+    pub(crate) enum CounterCommand {
+        Increment,
     }
 
-    #[derive(Debug, thiserror::Error)]
-    #[error("{0}")]
-    pub(crate) struct TestError(String);
+    /// The counter needs no rules: a unit value stands for them.
+    #[derive(Clone, Debug)]
+    pub(crate) struct CounterRules;
 
-    impl From<&str> for TestError {
-        fn from(msg: &str) -> Self {
-            Self(msg.to_string())
-        }
-    }
-
-    #[derive(Clone)]
-    pub(crate) struct TestService;
-
-    #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-    pub(crate) struct TestAggregate {
-        pub(crate) something_happened: usize,
-    }
-
-    impl Aggregate for TestAggregate {
-        const TYPE: &'static str = "TestAggregate";
+    impl Aggregate for Counter {
+        const TYPE: &'static str = "counter";
         type Id = String;
-        type Command = TestCommands;
-        type Event = TestEvents;
-        type Rejection = TestError;
-        type Rules = TestService;
+        type Command = CounterCommand;
+        type Event = CounterEvent;
+        type Rejection = Infallible;
+        type Rules = CounterRules;
 
-        fn apply(&mut self, event: Self::Event) {
-            match event {
-                TestEvents::Started => {}
-                TestEvents::SomethingWasDone => {
-                    self.something_happened += 1;
-                }
+        fn apply(&mut self, event: CounterEvent) {
+            if event == CounterEvent::Incremented {
+                self.count += 1;
             }
         }
     }
 
-    impl Decide<TestAggregate> for TestCommands {
-        fn decide(self, _: &TestAggregate, _: &TestService) -> Result<TestEvents, TestError> {
+    impl Decide<Counter> for CounterCommand {
+        fn decide(self, _: &Counter, _: &CounterRules) -> Result<CounterEvent, Infallible> {
             match self {
-                TestCommands::DoSomething => Ok(TestEvents::SomethingWasDone),
-                TestCommands::BadCommand => Err("the expected error message".into()),
+                Self::Increment => Ok(CounterEvent::Incremented),
             }
         }
     }
 
-    pub(crate) struct MockRepo {
-        persist_error: Mutex<Option<PersistenceError>>,
-        events_result: Mutex<Option<Result<Vec<SerializedEvent>, PersistenceError>>>,
-        last_events_result: Mutex<Option<Result<Vec<SerializedEvent>, PersistenceError>>>,
-        snapshot_result: Mutex<Option<Result<Option<SerializedSnapshot>, PersistenceError>>>,
-        #[allow(clippy::type_complexity)]
-        persist_check:
-            Mutex<Option<Box<dyn FnOnce(&[SerializedEvent], Option<crate::journal::snapshot::SerializedSnapshot>) + Send>>>,
+    /// The one answer a test gives a read, taken by the first call.
+    type Scripted<T> = Mutex<Option<Result<T, PersistenceError>>>;
+
+    /// What a test does with the events and the snapshot a commit hands the repository.
+    type WriteCheck = Box<dyn FnOnce(&[SerializedEvent], Option<SerializedSnapshot>) + Send>;
+
+    /// A repository playing a script: each read returns once the answer the test gave it, the write goes to the test's
+    /// check or fails as told. A call the script lacks fails the test, so a test also states which calls a store makes.
+    #[derive(Default)]
+    pub(crate) struct ScriptedRepository {
+        history: Scripted<Vec<SerializedEvent>>,
+        tail: Scripted<Vec<SerializedEvent>>,
+        snapshot: Scripted<Option<SerializedSnapshot>>,
+        write: Scripted<WriteCheck>,
     }
 
-    impl MockRepo {
-        pub(crate) fn with_commit_error(error: PersistenceError) -> Self {
-            let repo = Self::with_commit(Box::new(|_, _| panic!("failed persist must not succeed")));
-            *repo.persist_error.lock().unwrap() = Some(error);
-            repo
-        }
-        pub(crate) fn with_events(result: Result<Vec<SerializedEvent>, PersistenceError>) -> Self {
+    impl ScriptedRepository {
+        /// The answer to `events`: the whole history, which a store without snapshots loads.
+        pub(crate) fn history(self, answer: Result<Vec<SerializedEvent>, PersistenceError>) -> Self {
             Self {
-                events_result: Mutex::new(Some(result)),
-                last_events_result: Mutex::new(None),
-                snapshot_result: Mutex::new(None),
-                persist_error: Mutex::new(None),
-                persist_check: Mutex::new(None),
+                history: Mutex::new(Some(answer)),
+                ..self
             }
         }
-        pub(crate) fn with_last_events(
-            last_events: Result<Vec<SerializedEvent>, PersistenceError>,
-            snapshot: Result<Option<SerializedSnapshot>, PersistenceError>,
+
+        /// The answer to `events_after`: the events a store with snapshots loads after its snapshot.
+        pub(crate) fn tail(self, answer: Result<Vec<SerializedEvent>, PersistenceError>) -> Self {
+            Self {
+                tail: Mutex::new(Some(answer)),
+                ..self
+            }
+        }
+
+        pub(crate) fn snapshot(self, answer: Result<Option<SerializedSnapshot>, PersistenceError>) -> Self {
+            Self {
+                snapshot: Mutex::new(Some(answer)),
+                ..self
+            }
+        }
+
+        /// The write succeeds after `check` has looked at it.
+        pub(crate) fn on_write(
+            self,
+            check: impl FnOnce(&[SerializedEvent], Option<SerializedSnapshot>) + Send + 'static,
         ) -> Self {
             Self {
-                events_result: Mutex::new(None),
-                last_events_result: Mutex::new(Some(last_events)),
-                snapshot_result: Mutex::new(Some(snapshot)),
-                persist_error: Mutex::new(None),
-                persist_check: Mutex::new(None),
+                write: Mutex::new(Some(Ok(Box::new(check)))),
+                ..self
             }
         }
-        pub(crate) fn with_snapshot(result: Result<Option<SerializedSnapshot>, PersistenceError>) -> Self {
+
+        pub(crate) fn failing_write(self, error: PersistenceError) -> Self {
             Self {
-                events_result: Mutex::new(None),
-                last_events_result: Mutex::new(None),
-                snapshot_result: Mutex::new(Some(result)),
-                persist_error: Mutex::new(None),
-                persist_check: Mutex::new(None),
-            }
-        }
-        #[allow(clippy::type_complexity)]
-        pub(crate) fn with_commit(
-            test_function: Box<dyn FnOnce(&[SerializedEvent], Option<crate::journal::snapshot::SerializedSnapshot>) + Send>,
-        ) -> Self {
-            Self {
-                events_result: Mutex::new(None),
-                last_events_result: Mutex::new(None),
-                snapshot_result: Mutex::new(None),
-                persist_error: Mutex::new(None),
-                persist_check: Mutex::new(Some(test_function)),
+                write: Mutex::new(Some(Err(error))),
+                ..self
             }
         }
     }
 
-    impl EventRepository for MockRepo {
-        async fn events<A: Aggregate>(&self, _aggregate_id: &str) -> Result<Vec<SerializedEvent>, PersistenceError> {
-            self.events_result.lock().unwrap().take().unwrap()
+    fn play<T>(script: &Scripted<T>, call: &str) -> Result<T, PersistenceError> {
+        script
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| panic!("the script has no answer to {call}"))
+    }
+
+    impl EventRepository for ScriptedRepository {
+        async fn events<A: Aggregate>(&self, _: &str) -> Result<Vec<SerializedEvent>, PersistenceError> {
+            play(&self.history, "events")
         }
-        async fn events_after<A: Aggregate>(
-            &self,
-            _aggregate_id: &str,
-            _after_sequence: usize,
-        ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-            self.last_events_result.lock().unwrap().take().unwrap()
+        async fn events_after<A: Aggregate>(&self, _: &str, _: usize) -> Result<Vec<SerializedEvent>, PersistenceError> {
+            play(&self.tail, "events_after")
         }
-        async fn snapshot<A: Aggregate>(&self, _aggregate_id: &str) -> Result<Option<SerializedSnapshot>, PersistenceError> {
-            self.snapshot_result.lock().unwrap().take().unwrap()
+        async fn snapshot<A: Aggregate>(&self, _: &str) -> Result<Option<SerializedSnapshot>, PersistenceError> {
+            play(&self.snapshot, "snapshot")
         }
-        async fn sequence_of_command<A: Aggregate>(
-            &self,
-            _aggregate_id: &str,
-            _command_id: CommandId,
-        ) -> Result<Option<usize>, PersistenceError> {
+        async fn sequence_of_command<A: Aggregate>(&self, _: &str, _: CommandId) -> Result<Option<usize>, PersistenceError> {
             Ok(None)
         }
         async fn persist<A: Aggregate>(
             &self,
             events: &[SerializedEvent],
-            snapshot_update: Option<crate::journal::snapshot::SerializedSnapshot>,
+            snapshot_update: Option<SerializedSnapshot>,
         ) -> Result<(), PersistenceError> {
-            if let Some(error) = self.persist_error.lock().unwrap().take() {
-                return Err(error);
-            }
-            let test = self.persist_check.lock().unwrap().take().unwrap();
-            test(events, snapshot_update);
+            let check = play(&self.write, "persist")?;
+            check(events, snapshot_update);
             Ok(())
         }
-
-        async fn feed_after<A: Aggregate>(
-            &self,
-            _: crate::journal::feed::Position,
-            _: usize,
-        ) -> Result<Vec<crate::journal::feed::FeedEntry>, PersistenceError> {
-            panic!("not called by these tests")
+        async fn feed_after<A: Aggregate>(&self, _: Position, _: usize) -> Result<Vec<FeedEntry>, PersistenceError> {
+            panic!("the aggregate store never reads the feed")
         }
-
-        async fn head<A: Aggregate>(&self) -> Result<crate::journal::feed::Position, PersistenceError> {
-            panic!("not called by these tests")
+        async fn head<A: Aggregate>(&self) -> Result<Position, PersistenceError> {
+            panic!("the aggregate store never reads the head of the feed")
         }
-
         async fn aggregate_ids_after<A: Aggregate>(&self, _: &str, _: usize) -> Result<Vec<String>, PersistenceError> {
-            panic!("not called by these tests")
+            panic!("the aggregate store never lists aggregates")
         }
     }
 
-    pub(crate) const TEST_AGGREGATE_ID: &str = "test-aggregate-C";
-    pub(crate) const EVENT_VERSION: &str = "1.0";
+    pub(crate) const COUNTER_ID: &str = "counter-1";
 
     /// A stamp with fresh ids and the time of now, whole microseconds, carrying `metadata`.
     pub(crate) fn test_stamp(metadata: HashMap<String, String>) -> EventStamp {
@@ -859,42 +543,47 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn test_serialized_event(seq: usize, event: TestEvents) -> SerializedEvent {
-        let event_type = event.event_type().to_owned();
-        let event_version = event.event_version().to_owned();
-        let payload = serde_json::to_value(event).unwrap();
+    /// `event` as the repository keeps it at `sequence` of the counter `COUNTER_ID`.
+    pub(crate) fn stored(sequence: usize, event: CounterEvent) -> SerializedEvent {
         SerializedEvent {
-            aggregate_id: TEST_AGGREGATE_ID.to_string(),
-            sequence: seq,
-            aggregate_type: "TestAggregate".to_string(),
-            event_type,
-            event_version,
+            aggregate_id: COUNTER_ID.to_owned(),
+            sequence,
+            aggregate_type: Counter::TYPE.to_owned(),
+            event_type: event.event_type().to_owned(),
+            event_version: event.event_version().to_owned(),
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now().trunc_subsecs(6),
-            payload,
-            metadata: serde_json::to_value(HashMap::<String, String>::new()).unwrap(),
+            payload: serde_json::to_value(event).unwrap(),
+            metadata: serde_json::json!({}),
         }
+    }
+
+    /// The snapshot of the counter `COUNTER_ID` in `state` after its event `last_sequence`, written as `revision`.
+    pub(crate) fn snapshot_of(state: &Counter, last_sequence: usize, revision: usize) -> SerializedSnapshot {
+        SerializedSnapshot {
+            aggregate_id: COUNTER_ID.to_owned(),
+            payload: serde_json::to_value(state).unwrap(),
+            last_sequence,
+            revision,
+        }
+    }
+
+    /// A store over `repository`, with a snapshot every two events when `snapshots`.
+    fn store(repository: ScriptedRepository, snapshots: bool) -> EventSourcedStore<ScriptedRepository, Counter> {
+        let store = EventSourcedStore::new(repository);
+        if snapshots { store.with_snapshots(every(2)) } else { store }
     }
 
     /// What a context knows of the commands: the events the load applied, and no others.
     mod command_ids_of_the_load {
         use super::*;
-        use crate::journal::AggregateStore;
+        use crate::journal::{AggregateContext, AggregateStore};
 
         fn event_of(command_id: CommandId, sequence: usize) -> SerializedEvent {
             SerializedEvent {
                 command_id,
-                ..test_serialized_event(sequence, TestEvents::SomethingWasDone)
-            }
-        }
-
-        fn snapshot_at(last_sequence: usize, payload: serde_json::Value) -> SerializedSnapshot {
-            SerializedSnapshot {
-                aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                payload,
-                last_sequence,
-                revision: 1,
+                ..stored(sequence, CounterEvent::Incremented)
             }
         }
 
@@ -905,9 +594,9 @@ pub(crate) mod tests {
         #[tokio::test]
         async fn a_load_without_snapshots_knows_the_command_of_every_event() {
             let [first, second, third, stranger] = ids();
-            let repo = MockRepo::with_events(Ok(vec![event_of(first, 1), event_of(second, 2), event_of(third, 3)]));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo);
-            let context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
+            let repository =
+                ScriptedRepository::default().history(Ok(vec![event_of(first, 1), event_of(second, 2), event_of(third, 3)]));
+            let context = store(repository, false).load_aggregate(COUNTER_ID).await.unwrap();
             let known = [first, second, third, stranger].map(|command_id| context.sequence_of_command(command_id));
             assert_eq!(known, [Some(1), Some(2), Some(3), None]);
         }
@@ -916,15 +605,10 @@ pub(crate) mod tests {
         async fn a_load_with_a_snapshot_knows_only_the_events_after_it() {
             let [on_the_snapshot, fourth, fifth] = ids();
             // The repository reads the events after the snapshot; the one on it is not among them.
-            let repo = MockRepo::with_last_events(
-                Ok(vec![event_of(fourth, 4), event_of(fifth, 5)]),
-                Ok(Some(snapshot_at(
-                    3,
-                    serde_json::to_value(TestAggregate { something_happened: 3 }).unwrap(),
-                ))),
-            );
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(3));
-            let context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
+            let repository = ScriptedRepository::default()
+                .snapshot(Ok(Some(snapshot_of(&Counter { count: 3 }, 3, 1))))
+                .tail(Ok(vec![event_of(fourth, 4), event_of(fifth, 5)]));
+            let context = store(repository, true).load_aggregate(COUNTER_ID).await.unwrap();
             let known = [on_the_snapshot, fourth, fifth].map(|command_id| context.sequence_of_command(command_id));
             assert_eq!(known, [None, Some(4), Some(5)]);
         }
@@ -932,14 +616,12 @@ pub(crate) mod tests {
         #[tokio::test]
         async fn an_empty_aggregate_knows_no_command() {
             for snapshots in [false, true] {
-                let repo = if snapshots {
-                    MockRepo::with_last_events(Ok(Vec::new()), Ok(None))
+                let repository = if snapshots {
+                    ScriptedRepository::default().snapshot(Ok(None)).tail(Ok(Vec::new()))
                 } else {
-                    MockRepo::with_events(Ok(Vec::new()))
+                    ScriptedRepository::default().history(Ok(Vec::new()))
                 };
-                let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo);
-                let store = if snapshots { store.with_snapshots(every(2)) } else { store };
-                let context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
+                let context = store(repository, snapshots).load_aggregate(COUNTER_ID).await.unwrap();
                 assert_eq!(
                     context.sequence_of_command(CommandId::generate()),
                     None,
@@ -951,12 +633,14 @@ pub(crate) mod tests {
         #[tokio::test]
         async fn a_snapshot_that_does_not_parse_leaves_the_whole_history_to_the_load() {
             let [first, second] = ids();
-            let repo = MockRepo::with_last_events(
-                Ok(vec![event_of(first, 1), event_of(second, 2)]),
-                Ok(Some(snapshot_at(2, serde_json::json!({ "incompatible": "structure" })))),
-            );
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
+            let unreadable = SerializedSnapshot {
+                payload: serde_json::json!({ "total": "two" }),
+                ..snapshot_of(&Counter::default(), 2, 1)
+            };
+            let repository = ScriptedRepository::default()
+                .snapshot(Ok(Some(unreadable)))
+                .tail(Ok(vec![event_of(first, 1), event_of(second, 2)]));
+            let context = store(repository, true).load_aggregate(COUNTER_ID).await.unwrap();
             assert_eq!(
                 [first, second].map(|command_id| context.sequence_of_command(command_id)),
                 [Some(1), Some(2)]
@@ -964,447 +648,268 @@ pub(crate) mod tests {
         }
     }
 
-    mod event_sourced_store_test {
-        use std::collections::HashMap;
+    /// Loading: the decoded events, and the aggregate built from its history or from its snapshot and the events after it.
+    mod load {
+        use super::*;
+        use crate::journal::{AggregateStore, store::CommittedAggregate};
 
-        use crate::domain::event::Events;
-        use crate::journal::AggregateStore;
-        use crate::journal::PersistenceError;
-        use crate::journal::store::CommittedAggregate;
-        use crate::journal::store::EventSourcedStore;
-        use crate::journal::store::tests::EVENT_VERSION;
-        use crate::journal::store::tests::MockRepo;
-        use crate::journal::store::tests::TEST_AGGREGATE_ID;
-        use crate::journal::store::tests::TestAggregate;
-        use crate::journal::store::tests::TestEvents;
-        use crate::journal::store::tests::test_serialized_event;
-        use crate::journal::store::tests::test_stamp;
+        fn is_the_read_failure<T>(result: Result<T, PersistenceError>) -> bool {
+            matches!(result, Err(PersistenceError::Connection(error)) if error.to_string() == "read failed")
+        }
 
-        #[tokio::test]
-        async fn load() {
-            let repo = MockRepo::with_events(Ok(vec![test_serialized_event(1, TestEvents::SomethingWasDone)]));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo);
-            let events = store.load_events(TEST_AGGREGATE_ID).await.unwrap();
-            let event = events.first().unwrap();
-            assert_eq!(1, event.sequence);
-            assert_eq!("SomethingWasDone", event.payload.event_type());
-            assert_eq!(EVENT_VERSION, event.payload.event_version());
+        fn read_failure() -> PersistenceError {
+            PersistenceError::Connection("read failed".into())
         }
 
         #[tokio::test]
-        async fn load_error() {
-            let repo = MockRepo::with_events(Err(PersistenceError::Conflict));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo);
-
-            match store.load_events(TEST_AGGREGATE_ID).await {
-                Err(PersistenceError::Conflict) => {}
-                _ => panic!("expected technical error"),
-            }
-        }
-
-        #[tokio::test]
-        async fn load_aggregate_new() {
-            let repo = MockRepo::with_events(Ok(vec![]));
-            let store = EventSourcedStore::new(repo);
-            let agg_context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
-            assert_eq!(None, agg_context.snapshot_revision);
-            assert_eq!(0, agg_context.last_sequence);
-            assert_eq!(TEST_AGGREGATE_ID, agg_context.aggregate_id);
-            assert_eq!(TestAggregate::default(), agg_context.aggregate);
-            assert_eq!(
-                format!("{agg_context:?}"),
-                format!(
-                    "CommittedAggregate {{ aggregate_id: {TEST_AGGREGATE_ID:?}, last_sequence: 0, snapshot_revision: None, .. }}"
-                )
-            );
-            assert_eq!(
-                format!("{:?}", store.with_snapshots(super::every(3))),
-                r#"EventSourcedStore { aggregate_type: "TestAggregate", snapshot_policy: Every(3), upcasters: 0, .. }"#
-            );
-        }
-
-        #[tokio::test]
-        async fn load_aggregate_existing() {
-            let repo = MockRepo::with_events(Ok(vec![
-                test_serialized_event(1, TestEvents::Started),
-                test_serialized_event(2, TestEvents::SomethingWasDone),
-            ]));
-            let store = EventSourcedStore::new(repo);
-            let snapshot_context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
-            assert_eq!(None, snapshot_context.snapshot_revision);
-            assert_eq!(2, snapshot_context.last_sequence);
-            assert_eq!(TEST_AGGREGATE_ID, snapshot_context.aggregate_id);
-            assert_eq!(TestAggregate { something_happened: 1 }, snapshot_context.aggregate);
-        }
-
-        #[tokio::test]
-        async fn load_aggregate_error() {
-            let repo = MockRepo::with_events(Err(PersistenceError::Conflict));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo);
-            let result = store.load_aggregate(TEST_AGGREGATE_ID).await;
-            match result {
-                Err(PersistenceError::Conflict) => {}
-                _ => panic!("expected aggregate conflict"),
-            }
-        }
-
-        #[tokio::test]
-        async fn commit() {
-            let repo = MockRepo::with_commit(Box::new(|events, snapshot_update| {
-                assert_eq!(3, events.len());
-                let event = events.get(2).unwrap();
-                assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-                assert_eq!(3, event.sequence);
-
-                assert!(snapshot_update.is_none());
-            }));
-            let store = EventSourcedStore::new(repo);
-            let context = CommittedAggregate {
-                aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                aggregate: TestAggregate::default(),
-                last_sequence: 0,
-                snapshot_revision: None,
-                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
-            };
-            let event_envelopes = store
-                .commit(
-                    vec![
-                        TestEvents::Started,
-                        TestEvents::SomethingWasDone,
-                        TestEvents::SomethingWasDone,
+        async fn the_events_come_decoded_in_the_order_of_the_repository() {
+            // The events are always the whole history, whatever the snapshots.
+            for snapshots in [false, true] {
+                let repository = ScriptedRepository::default().history(Ok(vec![
+                    stored(1, CounterEvent::Opened),
+                    stored(2, CounterEvent::Incremented),
+                ]));
+                let events = store(repository, snapshots).load_events(COUNTER_ID).await.unwrap();
+                let decoded: Vec<_> = events
+                    .into_iter()
+                    .map(|event| (event.aggregate_id, event.sequence, event.payload))
+                    .collect();
+                assert_eq!(
+                    decoded,
+                    [
+                        (COUNTER_ID.to_owned(), 1, CounterEvent::Opened),
+                        (COUNTER_ID.to_owned(), 2, CounterEvent::Incremented)
                     ],
-                    context,
-                    test_stamp(HashMap::default()),
-                    &[],
-                )
-                .await
-                .unwrap();
-            assert_eq!(3, event_envelopes.len());
-            let event = event_envelopes.first().unwrap();
-            assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-            assert_eq!(TestEvents::Started, event.payload);
-            assert_eq!(TestEvents::SomethingWasDone, event_envelopes.get(2).unwrap().payload);
+                    "snapshots: {snapshots}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_failed_read_reaches_the_caller_unchanged() {
+            for snapshots in [false, true] {
+                let repository = ScriptedRepository::default().history(Err(read_failure()));
+                assert!(
+                    is_the_read_failure(store(repository, snapshots).load_events(COUNTER_ID).await),
+                    "the events, snapshots: {snapshots}"
+                );
+            }
+            let repository = ScriptedRepository::default().history(Err(read_failure()));
+            assert!(is_the_read_failure(store(repository, false).load_aggregate(COUNTER_ID).await));
+            // With snapshots the snapshot is read first; its failure ends the load before the events.
+            let repository = ScriptedRepository::default().snapshot(Err(read_failure()));
+            assert!(is_the_read_failure(store(repository, true).load_aggregate(COUNTER_ID).await));
+        }
+
+        #[tokio::test]
+        async fn an_aggregate_without_events_is_its_default_state() {
+            for snapshots in [false, true] {
+                let repository = if snapshots {
+                    ScriptedRepository::default().snapshot(Ok(None)).tail(Ok(Vec::new()))
+                } else {
+                    ScriptedRepository::default().history(Ok(Vec::new()))
+                };
+                let context = store(repository, snapshots).load_aggregate(COUNTER_ID).await.unwrap();
+                assert_eq!(
+                    (
+                        context.aggregate_id.as_str(),
+                        context.last_sequence,
+                        context.snapshot_revision
+                    ),
+                    (COUNTER_ID, 0, None),
+                    "snapshots: {snapshots}"
+                );
+                assert_eq!(context.aggregate, Counter::default());
+            }
+        }
+
+        #[test]
+        fn a_store_and_a_context_print_what_identifies_them() {
+            let context = CommittedAggregate::<Counter>::empty(COUNTER_ID);
+            assert_eq!(
+                format!("{context:?}"),
+                r#"CommittedAggregate { aggregate_id: "counter-1", last_sequence: 0, snapshot_revision: None, .. }"#
+            );
+            let store = EventSourcedStore::<_, Counter>::new(ScriptedRepository::default()).with_snapshots(every(3));
+            assert_eq!(
+                format!("{store:?}"),
+                r#"EventSourcedStore { aggregate_type: "counter", snapshot_policy: Every(3), upcasters: 0, .. }"#
+            );
+        }
+
+        #[tokio::test]
+        async fn without_snapshots_the_whole_history_builds_the_state() {
+            let repository = ScriptedRepository::default().history(Ok(vec![
+                stored(1, CounterEvent::Opened),
+                stored(2, CounterEvent::Incremented),
+                stored(3, CounterEvent::Incremented),
+            ]));
+            let context = store(repository, false).load_aggregate(COUNTER_ID).await.unwrap();
+            assert_eq!(context.aggregate, Counter { count: 2 });
+            assert_eq!(
+                (
+                    context.aggregate_id.as_str(),
+                    context.last_sequence,
+                    context.snapshot_revision
+                ),
+                (COUNTER_ID, 3, None)
+            );
+        }
+
+        #[tokio::test]
+        async fn the_events_after_a_snapshot_continue_its_state() {
+            let repository = ScriptedRepository::default()
+                .snapshot(Ok(Some(snapshot_of(&Counter { count: 5 }, 6, 3))))
+                .tail(Ok(vec![stored(7, CounterEvent::Incremented)]));
+            let context = store(repository, true).load_aggregate(COUNTER_ID).await.unwrap();
+            assert_eq!(context.aggregate, Counter { count: 6 });
+            assert_eq!(
+                (
+                    context.aggregate_id.as_str(),
+                    context.last_sequence,
+                    context.snapshot_revision
+                ),
+                (COUNTER_ID, 7, Some(3))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_snapshot_of_an_older_shape_keeps_its_revision_and_the_history_rebuilds_the_state() {
+            // The state no longer reads the snapshot: the load starts from the default state and reads the events from
+            // the first, and the next snapshot replaces this one by its revision.
+            let unreadable = SerializedSnapshot {
+                payload: serde_json::json!({ "total": "two" }),
+                ..snapshot_of(&Counter::default(), 2, 4)
+            };
+            let repository = ScriptedRepository::default().snapshot(Ok(Some(unreadable))).tail(Ok(vec![
+                stored(1, CounterEvent::Incremented),
+                stored(2, CounterEvent::Incremented),
+            ]));
+            let context = store(repository, true).load_aggregate(COUNTER_ID).await.unwrap();
+            assert_eq!(context.aggregate, Counter { count: 2 });
+            assert_eq!((context.last_sequence, context.snapshot_revision), (2, Some(4)));
         }
     }
 
-    mod snapshotted_store_test {
-        use std::collections::HashMap;
+    /// Committing: each new event follows the last sequence, and a commit that reaches a multiple of the interval writes
+    /// the snapshot of the state at the last such sequence.
+    mod commit {
+        use super::CounterEvent::{Incremented, Opened};
+        use super::*;
+        use crate::journal::{AggregateStore, store::CommittedAggregate};
 
-        use serde_json::json;
-
-        use crate::domain::event::Events;
-        use crate::journal::AggregateStore;
-        use crate::journal::PersistenceError;
-        use crate::journal::snapshot::SerializedSnapshot;
-        use crate::journal::store::CommittedAggregate;
-        use crate::journal::store::EventSourcedStore;
-        use crate::journal::store::tests::EVENT_VERSION;
-        use crate::journal::store::tests::MockRepo;
-        use crate::journal::store::tests::TEST_AGGREGATE_ID;
-        use crate::journal::store::tests::TestAggregate;
-        use crate::journal::store::tests::TestEvents;
-        use crate::journal::store::tests::every;
-        use crate::journal::store::tests::test_serialized_event;
-        use crate::journal::store::tests::test_stamp;
-
-        #[tokio::test]
-        async fn load() {
-            let repo = MockRepo::with_events(Ok(vec![test_serialized_event(1, TestEvents::SomethingWasDone)]));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let events = store.load_events(TEST_AGGREGATE_ID).await.unwrap();
-            let event = events.first().unwrap();
-            assert_eq!(1, event.sequence);
-            assert_eq!("SomethingWasDone", event.payload.event_type());
-            assert_eq!(EVENT_VERSION, event.payload.event_version());
+        struct Case {
+            name: &'static str,
+            /// A snapshot every two events, or none.
+            snapshots: bool,
+            last_sequence: usize,
+            revision: Option<usize>,
+            events: Vec<CounterEvent>,
+            snapshot: Option<SerializedSnapshot>,
         }
 
         #[tokio::test]
-        async fn load_error() {
-            let repo = MockRepo::with_events(Err(PersistenceError::Conflict));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let result = store.load_events(TEST_AGGREGATE_ID).await.unwrap_err();
-            match result {
-                PersistenceError::Conflict => {}
-                _ => panic!("expected technical error"),
-            }
-        }
-
-        #[tokio::test]
-        async fn load_aggregate_new() {
-            let repo = MockRepo::with_last_events(Ok(vec![]), Ok(None));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let snapshot_context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
-            assert_eq!(None, snapshot_context.snapshot_revision);
-            assert_eq!(0, snapshot_context.last_sequence);
-            assert_eq!(TEST_AGGREGATE_ID, snapshot_context.aggregate_id);
-            assert_eq!(TestAggregate::default(), snapshot_context.aggregate);
-        }
-
-        #[tokio::test]
-        async fn load_aggregate_existing() {
-            let repo = MockRepo::with_last_events(
-                Ok(vec![test_serialized_event(4, TestEvents::SomethingWasDone)]),
-                Ok(Some(SerializedSnapshot {
-                    aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                    payload: serde_json::to_value(TestAggregate { something_happened: 3 }).unwrap(),
-                    last_sequence: 3,
-                    revision: 2,
-                })),
-            );
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let snapshot_context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
-            assert_eq!(Some(2), snapshot_context.snapshot_revision);
-            assert_eq!(4, snapshot_context.last_sequence);
-            assert_eq!(TEST_AGGREGATE_ID, snapshot_context.aggregate_id);
-            assert_eq!(TestAggregate { something_happened: 4 }, snapshot_context.aggregate);
-        }
-
-        #[tokio::test]
-        async fn load_aggregate_error() {
-            let repo = MockRepo::with_snapshot(Err(PersistenceError::Conflict));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let result = store.load_aggregate(TEST_AGGREGATE_ID).await;
-            match result {
-                Err(PersistenceError::Conflict) => {}
-                _ => panic!("expected technical error"),
-            }
-        }
-
-        #[tokio::test]
-        async fn load_aggregate_after_deserialize_error() {
-            let repo = MockRepo::with_last_events(
-                Ok(vec![
-                    test_serialized_event(1, TestEvents::SomethingWasDone),
-                    test_serialized_event(2, TestEvents::SomethingWasDone),
-                ]),
-                Ok(Some(SerializedSnapshot {
-                    aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                    payload: serde_json::to_value(json!({
-                        "incompatible": "structure", // should reapply events
-                    }))
-                    .unwrap(),
+        async fn the_events_follow_the_last_sequence_and_the_snapshot_lands_on_the_last_multiple_of_the_interval() {
+            let cases = [
+                Case {
+                    name: "no snapshots: the events alone",
+                    snapshots: false,
+                    last_sequence: 0,
+                    revision: None,
+                    events: vec![Opened, Incremented, Incremented],
+                    snapshot: None,
+                },
+                Case {
+                    name: "the first event stops short of sequence 2",
+                    snapshots: true,
+                    last_sequence: 0,
+                    revision: Some(0),
+                    events: vec![Opened],
+                    snapshot: None,
+                },
+                Case {
+                    name: "sequence 3 stops short of sequence 4",
+                    snapshots: true,
                     last_sequence: 2,
-                    revision: 1,
-                })),
-            );
-
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let snapshot_context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
-            assert_eq!(Some(1), snapshot_context.snapshot_revision);
-            assert_eq!(2, snapshot_context.last_sequence);
-            assert_eq!(TEST_AGGREGATE_ID, snapshot_context.aggregate_id);
-            assert_eq!(TestAggregate { something_happened: 2 }, snapshot_context.aggregate);
-        }
-
-        #[tokio::test]
-        async fn commit_one_event() {
-            let repo = MockRepo::with_commit(Box::new(|events, snapshot_update| {
-                assert_eq!(1, events.len());
-                let event = events.first().unwrap();
-                assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-                assert_eq!(1, event.sequence);
-
-                assert_eq!(None, snapshot_update);
-            }));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let context = CommittedAggregate {
-                aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                aggregate: TestAggregate::default(),
-                last_sequence: 0,
-                snapshot_revision: Some(0),
-                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
-            };
-            let event_envelopes = store
-                .commit(vec![TestEvents::Started], context, test_stamp(HashMap::default()), &[])
-                .await
-                .unwrap();
-            assert_eq!(1, event_envelopes.len());
-            let event = event_envelopes.first().unwrap();
-            assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-            assert_eq!(TestEvents::Started, event.payload);
-        }
-
-        #[tokio::test]
-        async fn commit_one_event_with_previous() {
-            let repo = MockRepo::with_commit(Box::new(|events, snapshot_update| {
-                assert_eq!(1, events.len());
-                let event = events.first().unwrap();
-                assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-                assert_eq!(3, event.sequence);
-
-                assert_eq!(None, snapshot_update);
-            }));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let context = CommittedAggregate {
-                aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                aggregate: TestAggregate::default(),
-                last_sequence: 2,
-                snapshot_revision: Some(1),
-                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
-            };
-            let event_envelopes = store
-                .commit(
-                    vec![TestEvents::SomethingWasDone],
-                    context,
-                    test_stamp(HashMap::default()),
-                    &[],
-                )
-                .await
-                .unwrap();
-            assert_eq!(1, event_envelopes.len());
-            let event = event_envelopes.first().unwrap();
-            assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-            assert_eq!(TestEvents::SomethingWasDone, event.payload);
-        }
-
-        #[tokio::test]
-        async fn commit_three_events() {
-            let repo = MockRepo::with_commit(Box::new(|events, snapshot_update| {
-                assert_eq!(3, events.len());
-                let event = events.get(2).unwrap();
-                assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-                assert_eq!(3, event.sequence);
-
-                let snapshot_update = snapshot_update.unwrap();
-                let aggregate_id = snapshot_update.aggregate_id;
-                let aggregate = snapshot_update.payload;
-                let revision = snapshot_update.revision;
-                assert_eq!(TEST_AGGREGATE_ID, aggregate_id.as_str());
-                assert_eq!(1, revision);
-                assert_eq!(json!(TestAggregate { something_happened: 1 }), aggregate);
-            }));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let context = CommittedAggregate {
-                aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                aggregate: TestAggregate::default(),
-                last_sequence: 0,
-                snapshot_revision: Some(0),
-                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
-            };
-            let event_envelopes = store
-                .commit(
-                    vec![
-                        TestEvents::Started,
-                        TestEvents::SomethingWasDone,
-                        TestEvents::SomethingWasDone,
-                    ],
-                    context,
-                    test_stamp(HashMap::default()),
-                    &[],
-                )
-                .await
-                .unwrap();
-            assert_eq!(3, event_envelopes.len());
-            let event = event_envelopes.first().unwrap();
-            assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-            assert_eq!(TestEvents::Started, event.payload);
-            assert_eq!(TestEvents::SomethingWasDone, event_envelopes.get(2).unwrap().payload);
-        }
-
-        #[tokio::test]
-        async fn commit_two_with_existing() {
-            let repo = MockRepo::with_commit(Box::new(|events, snapshot_update| {
-                assert_eq!(2, events.len());
-                let event = events.get(1).unwrap();
-                assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-                assert_eq!(3, event.sequence);
-
-                let snapshot_update = snapshot_update.unwrap();
-                let aggregate_id = snapshot_update.aggregate_id;
-                let aggregate = snapshot_update.payload;
-                let revision = snapshot_update.revision;
-                assert_eq!(TEST_AGGREGATE_ID, aggregate_id.as_str());
-                assert_eq!(2, revision);
-                assert_eq!(json!(TestAggregate { something_happened: 1 }), aggregate);
-            }));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let context = CommittedAggregate {
-                aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                aggregate: TestAggregate::default(),
-                last_sequence: 1,
-                snapshot_revision: Some(1),
-                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
-            };
-            let event_envelopes = store
-                .commit(
-                    vec![TestEvents::SomethingWasDone, TestEvents::SomethingWasDone],
-                    context,
-                    test_stamp(HashMap::default()),
-                    &[],
-                )
-                .await
-                .unwrap();
-            assert_eq!(2, event_envelopes.len());
-            let first_event = event_envelopes.first().unwrap();
-            assert_eq!(TEST_AGGREGATE_ID, first_event.aggregate_id);
-            assert_eq!(TestEvents::SomethingWasDone, first_event.payload);
-            let last_event = event_envelopes.get(1).unwrap();
-            assert_eq!(TEST_AGGREGATE_ID, last_event.aggregate_id);
-            assert_eq!(TestEvents::SomethingWasDone, last_event.payload);
-        }
-
-        #[tokio::test]
-        async fn commit_five() {
-            let repo = MockRepo::with_commit(Box::new(|events, snapshot_update| {
-                assert_eq!(5, events.len());
-                let event = events.get(4).unwrap();
-                assert_eq!(TEST_AGGREGATE_ID, event.aggregate_id);
-                assert_eq!(5, event.sequence);
-
-                let snapshot_update = snapshot_update.unwrap();
-                let aggregate_id = snapshot_update.aggregate_id;
-                let aggregate = snapshot_update.payload;
-                let revision = snapshot_update.revision;
-                assert_eq!(TEST_AGGREGATE_ID, aggregate_id.as_str());
-                assert_eq!(1, revision);
-                assert_eq!(json!(TestAggregate { something_happened: 3 }), aggregate);
-            }));
-            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
-            let context = CommittedAggregate {
-                aggregate_id: TEST_AGGREGATE_ID.to_string(),
-                aggregate: TestAggregate::default(),
-                last_sequence: 0,
-                snapshot_revision: Some(0),
-                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
-            };
-            let event_envelopes = store
-                .commit(
-                    vec![
-                        TestEvents::Started,
-                        TestEvents::SomethingWasDone,
-                        TestEvents::SomethingWasDone,
-                        TestEvents::SomethingWasDone,
-                        TestEvents::SomethingWasDone,
-                    ],
-                    context,
-                    test_stamp(HashMap::default()),
-                    &[],
-                )
-                .await
-                .unwrap();
-            assert_eq!(5, event_envelopes.len());
-            let first_event = event_envelopes.first().unwrap();
-            assert_eq!(TEST_AGGREGATE_ID, first_event.aggregate_id);
-            assert_eq!(TestEvents::Started, first_event.payload);
-            let last_event = event_envelopes.get(4).unwrap();
-            assert_eq!(TEST_AGGREGATE_ID, last_event.aggregate_id);
-            assert_eq!(TestEvents::SomethingWasDone, last_event.payload);
+                    revision: Some(1),
+                    events: vec![Incremented],
+                    snapshot: None,
+                },
+                Case {
+                    name: "sequence 2 reached by the second of three events",
+                    snapshots: true,
+                    last_sequence: 0,
+                    revision: Some(0),
+                    events: vec![Opened, Incremented, Incremented],
+                    snapshot: Some(snapshot_of(&Counter { count: 1 }, 2, 1)),
+                },
+                Case {
+                    name: "sequence 2 reached by the first event, the second waits for sequence 4",
+                    snapshots: true,
+                    last_sequence: 1,
+                    revision: Some(1),
+                    events: vec![Incremented, Incremented],
+                    snapshot: Some(snapshot_of(&Counter { count: 1 }, 2, 2)),
+                },
+                Case {
+                    name: "sequences 2 and 4 both reached: one snapshot, at 4",
+                    snapshots: true,
+                    last_sequence: 0,
+                    revision: Some(0),
+                    events: vec![Opened, Incremented, Incremented, Incremented, Incremented],
+                    snapshot: Some(snapshot_of(&Counter { count: 3 }, 4, 1)),
+                },
+            ];
+            for case in cases {
+                let name = case.name;
+                let sequences: Vec<usize> = (case.last_sequence + 1..=case.last_sequence + case.events.len()).collect();
+                let persisted: Vec<(String, usize)> =
+                    sequences.iter().map(|&sequence| (COUNTER_ID.to_owned(), sequence)).collect();
+                let expected_snapshot = case.snapshot;
+                let repository = ScriptedRepository::default().on_write(move |events, snapshot| {
+                    let written: Vec<(String, usize)> = events
+                        .iter()
+                        .map(|event| (event.aggregate_id.clone(), event.sequence))
+                        .collect();
+                    assert_eq!(written, persisted, "{name}: the events written");
+                    assert_eq!(snapshot, expected_snapshot, "{name}: the snapshot written");
+                });
+                let context = CommittedAggregate {
+                    last_sequence: case.last_sequence,
+                    snapshot_revision: case.revision,
+                    ..CommittedAggregate::empty(COUNTER_ID)
+                };
+                let committed = store(repository, case.snapshots)
+                    .commit(case.events.clone(), context, test_stamp(HashMap::new()), &[])
+                    .await
+                    .unwrap();
+                let returned: Vec<(String, usize, CounterEvent)> = committed
+                    .into_iter()
+                    .map(|envelope| (envelope.aggregate_id, envelope.sequence, envelope.payload))
+                    .collect();
+                let expected: Vec<(String, usize, CounterEvent)> = sequences
+                    .into_iter()
+                    .zip(case.events)
+                    .map(|(sequence, event)| (COUNTER_ID.to_owned(), sequence, event))
+                    .collect();
+                assert_eq!(returned, expected, "{name}: the envelopes returned");
+            }
         }
     }
 
     #[tokio::test]
     async fn a_repository_without_an_outbox_refuses_tasks_before_writing_anything() {
-        let repo = MockRepo::with_commit(Box::new(|_, _| panic!("a refused commit must not persist")));
-        let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo);
+        // No write in the script: reaching the repository's write fails the test.
+        let store = EventSourcedStore::<_, Counter>::new(ScriptedRepository::default());
         let task = crate::task::NewTask::from_payload(
             crate::task::format::TaskFormat::try_new("notify", 1).unwrap(),
             serde_json::json!({}),
         )
         .unwrap();
-        let context = super::CommittedAggregate::empty(TEST_AGGREGATE_ID);
+        let context = super::CommittedAggregate::empty(COUNTER_ID);
         let result = crate::journal::AggregateStore::commit(
             &store,
-            vec![TestEvents::Started],
+            vec![CounterEvent::Opened],
             context,
             test_stamp(HashMap::new()),
             &[task],
@@ -1418,16 +923,6 @@ pub(crate) mod tests {
             "the event repository has no outbox: its commits cannot publish tasks"
         );
     }
-
-    use super::*;
-    #[test]
-    fn test_source_of_truth() {
-        assert_eq!(0, SnapshotPolicy::Disabled.snapshot_prefix_len(5, 3));
-        assert_eq!(0, SnapshotPolicy::Every(every(5)).snapshot_prefix_len(5, 3));
-        assert_eq!(3, SnapshotPolicy::Every(every(4)).snapshot_prefix_len(5, 3));
-        assert_eq!(3, SnapshotPolicy::Every(every(4)).snapshot_prefix_len(5, 4));
-        assert_eq!(7, SnapshotPolicy::Every(every(4)).snapshot_prefix_len(5, 8));
-    }
 }
 
 #[cfg(test)]
@@ -1437,6 +932,28 @@ mod contract_tests {
     use crate::journal::serialized_event::tests::property_config;
     use proptest::prelude::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn a_snapshot_covers_the_new_events_up_to_the_last_multiple_of_the_interval() {
+        assert_eq!(SnapshotPolicy::Disabled.snapshot_prefix_len(3, 9), 0, "no snapshots");
+        // (sequence before the commit, new events, interval) → the new events the snapshot covers
+        for (sequence, count, interval, covered) in [
+            (0, 2, 3, 0),  // sequences 1–2: no multiple of 3
+            (0, 3, 3, 3),  // sequences 1–3: 3
+            (1, 2, 3, 2),  // sequences 2–3: 3
+            (2, 6, 3, 4),  // sequences 3–8: 3 and 6, the last is 6
+            (2, 7, 3, 7),  // sequences 3–9: 3, 6 and 9
+            (6, 2, 3, 0),  // sequences 7–8: none, 6 is already behind
+            (10, 1, 1, 1), // every event is a multiple of 1
+            (4, 0, 2, 0),  // nothing committed, nothing covered
+        ] {
+            assert_eq!(
+                SnapshotPolicy::Every(every(interval)).snapshot_prefix_len(sequence, count),
+                covered,
+                "after {sequence}, {count} events, every {interval}"
+            );
+        }
+    }
 
     proptest! {
         #![proptest_config(property_config())]
@@ -1449,25 +966,27 @@ mod contract_tests {
     }
     #[tokio::test]
     async fn persist_and_tail_technical_failures_are_not_conflicts() {
-        let store = EventSourcedStore::<_, TestAggregate>::new(MockRepo::with_commit_error(PersistenceError::Connection(
-            "persist failed".into(),
-        )));
+        let store = EventSourcedStore::<_, Counter>::new(
+            ScriptedRepository::default().failing_write(PersistenceError::Connection("persist failed".into())),
+        );
         let context = CommittedAggregate::empty("a");
         assert!(
-            matches!(store.commit(vec![TestEvents::Started], context, test_stamp(HashMap::new()), &[]).await, Err(PersistenceError::Connection(e)) if e.to_string() == "persist failed")
+            matches!(store.commit(vec![CounterEvent::Opened], context, test_stamp(HashMap::new()), &[]).await, Err(PersistenceError::Connection(e)) if e.to_string() == "persist failed")
         );
-        let store = EventSourcedStore::<_, TestAggregate>::new(MockRepo::with_last_events(
-            Err(PersistenceError::Unexpected("tail failed".into())),
-            Ok(None),
-        ))
+        let store = EventSourcedStore::<_, Counter>::new(
+            ScriptedRepository::default()
+                .snapshot(Ok(None))
+                .tail(Err(PersistenceError::Unexpected("tail failed".into()))),
+        )
         .with_snapshots(every(2));
         assert!(
             matches!(store.load_aggregate("a").await, Err(PersistenceError::Unexpected(e)) if e.to_string() == "tail failed")
         );
-        let mut bad = test_serialized_event(1, TestEvents::Started);
+        let mut bad = stored(1, CounterEvent::Opened);
         bad.payload = serde_json::json!({"unknown":true});
-        let store = EventSourcedStore::<_, TestAggregate>::new(MockRepo::with_last_events(Ok(vec![bad.clone()]), Ok(None)))
-            .with_snapshots(every(2));
+        let store =
+            EventSourcedStore::<_, Counter>::new(ScriptedRepository::default().snapshot(Ok(None)).tail(Ok(vec![bad.clone()])))
+                .with_snapshots(every(2));
         assert!(matches!(
             store.load_aggregate("a").await,
             Err(PersistenceError::Deserialization(_))
@@ -1476,17 +995,18 @@ mod contract_tests {
         // without snapshots; no state of the half-loaded aggregate reaches the caller.
         bad.sequence = 2;
         let history = vec![
-            test_serialized_event(1, TestEvents::SomethingWasDone),
+            stored(1, CounterEvent::Incremented),
             bad,
-            test_serialized_event(3, TestEvents::SomethingWasDone),
+            stored(3, CounterEvent::Incremented),
         ];
-        let store = EventSourcedStore::<_, TestAggregate>::new(MockRepo::with_last_events(Ok(history.clone()), Ok(None)))
-            .with_snapshots(every(2));
+        let store =
+            EventSourcedStore::<_, Counter>::new(ScriptedRepository::default().snapshot(Ok(None)).tail(Ok(history.clone())))
+                .with_snapshots(every(2));
         assert!(matches!(
             store.load_aggregate("a").await,
             Err(PersistenceError::Deserialization(_))
         ));
-        let store = EventSourcedStore::<_, TestAggregate>::new(MockRepo::with_events(Ok(history)));
+        let store = EventSourcedStore::<_, Counter>::new(ScriptedRepository::default().history(Ok(history)));
         assert!(matches!(
             store.load_aggregate("a").await,
             Err(PersistenceError::Deserialization(_))
@@ -1497,14 +1017,14 @@ mod contract_tests {
         let metadata = HashMap::from([("trace".into(), "🦀".into())]);
         let stamp = test_stamp(metadata.clone());
         let expected = stamp.clone();
-        let store = EventSourcedStore::<_, TestAggregate>::new(MockRepo::with_commit(Box::new(move |events, snapshot| {
+        let store = EventSourcedStore::<_, Counter>::new(ScriptedRepository::default().on_write(move |events, snapshot| {
             assert!(snapshot.is_none());
             assert_eq!(events.len(), 2);
             for (i, event) in events.iter().enumerate() {
                 assert_eq!(event.aggregate_id, "id");
                 assert_eq!(event.sequence, 10 + i);
-                assert_eq!(event.aggregate_type, TestAggregate::TYPE);
-                assert_eq!(event.event_version, EVENT_VERSION);
+                assert_eq!(event.aggregate_type, Counter::TYPE);
+                assert_eq!(event.event_version, COUNTER_EVENT_VERSION);
                 assert_eq!(
                     (event.command_id, event.correlation_id, event.recorded_at),
                     (expected.command_id, expected.correlation_id, expected.recorded_at)
@@ -1512,15 +1032,15 @@ mod contract_tests {
                 assert_eq!(event.metadata, serde_json::json!(expected.metadata));
                 assert_eq!(
                     event.payload,
-                    serde_json::json!([TestEvents::Started, TestEvents::SomethingWasDone][i])
+                    serde_json::json!([CounterEvent::Opened, CounterEvent::Incremented][i])
                 );
             }
-        })));
+        }));
         let mut context = CommittedAggregate::empty("id");
         context.last_sequence = 9;
         let result = store
             .commit(
-                vec![TestEvents::Started, TestEvents::SomethingWasDone],
+                vec![CounterEvent::Opened, CounterEvent::Incremented],
                 context,
                 stamp.clone(),
                 &[],
@@ -1542,7 +1062,7 @@ mod contract_tests {
 
 #[cfg(test)]
 mod serialization_failure_tests {
-    use super::tests::{MockRepo, test_stamp};
+    use super::tests::{ScriptedRepository, test_stamp};
     use super::*;
     use crate::domain::{command::Decide, event::Events};
     use serde::{Deserialize, Serialize, Serializer};
@@ -1594,9 +1114,8 @@ mod serialization_failure_tests {
     #[tokio::test]
     async fn serialization_failure_precedes_any_repository_write() {
         for snapshot in [false, true] {
-            let repo = MockRepo::with_commit(Box::new(|_, _| {
-                panic!("serialization failure must prevent repository writes")
-            }));
+            let repo =
+                ScriptedRepository::default().on_write(|_, _| panic!("serialization failure must prevent repository writes"));
             let store = if snapshot {
                 EventSourcedStore::<_, State>::new(repo).with_snapshots(NonZeroUsize::MIN)
             } else {
@@ -1620,7 +1139,7 @@ mod serialization_failure_tests {
     #[tokio::test]
     async fn sequence_and_snapshot_version_overflow_precede_apply_serialization_and_persist() {
         for (sequence, version, count) in [(usize::MAX, None, 1), (usize::MAX - 1, None, 2), (0, Some(usize::MAX), 1)] {
-            let repo = MockRepo::with_commit(Box::new(|_, _| panic!("invalid batch reached persist")));
+            let repo = ScriptedRepository::default().on_write(|_, _| panic!("invalid batch reached persist"));
             let store = EventSourcedStore::<_, Guarded>::new(repo).with_snapshots(NonZeroUsize::MIN);
             let context = CommittedAggregate {
                 aggregate_id: "overflow".into(),
@@ -1638,31 +1157,31 @@ mod serialization_failure_tests {
     }
     #[tokio::test]
     async fn last_representable_sequence_and_snapshot_version_are_committed() {
-        use super::tests::{TestAggregate, TestEvents};
+        use super::tests::{Counter, CounterEvent};
         for snapshot in [false, true] {
-            let repo = MockRepo::with_commit(Box::new(move |events, update| {
+            let repo = ScriptedRepository::default().on_write(move |events, update| {
                 assert_eq!(events[0].sequence, usize::MAX);
                 if snapshot {
                     assert_eq!(update.unwrap().revision, usize::MAX);
                 } else {
                     assert!(update.is_none());
                 }
-            }));
+            });
             let store = if snapshot {
-                EventSourcedStore::<_, TestAggregate>::new(repo).with_snapshots(NonZeroUsize::MIN)
+                EventSourcedStore::<_, Counter>::new(repo).with_snapshots(NonZeroUsize::MIN)
             } else {
                 EventSourcedStore::new(repo)
             };
             let context = CommittedAggregate {
                 aggregate_id: "max".into(),
-                aggregate: TestAggregate::default(),
+                aggregate: Counter::default(),
                 last_sequence: usize::MAX - 1,
                 snapshot_revision: Some(usize::MAX - 1),
                 ..CommittedAggregate::empty("max")
             };
             assert_eq!(
                 store
-                    .commit(vec![TestEvents::SomethingWasDone], context, test_stamp(HashMap::new()), &[])
+                    .commit(vec![CounterEvent::Incremented], context, test_stamp(HashMap::new()), &[])
                     .await
                     .unwrap()[0]
                     .sequence,

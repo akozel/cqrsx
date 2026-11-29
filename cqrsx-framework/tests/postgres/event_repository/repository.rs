@@ -1,10 +1,14 @@
-use cqrsx::journal::snapshot::SerializedSnapshot;
-// Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
+//! The event repository and the aggregate store over it on a real database: whole batches, snapshot revisions,
+//! commits read back, upcasters, and a repository without an outbox.
 use super::support::Database;
-use super::support::repository::*;
-use crate::{CommandId, SubsecRound, Utc, event, stamp};
-use cqrsx::journal::{PersistenceError, serialized_event::SerializedEvent};
+use crate::{CommandId, Delta, Ledger, SubsecRound, Utc, event_for, stamp};
+use cqrsx::domain::aggregate::Aggregate;
+use cqrsx::journal::{
+    AggregateStore, PersistenceError, repository::EventRepository, serialized_event::SerializedEvent,
+    snapshot::SerializedSnapshot, store::EventSourcedStore, upcaster::NumericVersionUpcaster,
+};
+use cqrsx_framework::postgres::event_repository::PostgresEventRepository;
+use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 
 // Characterization of the open snapshot issue, not the desired future contract.
@@ -26,7 +30,7 @@ impl cqrsx::domain::event::Events for Appended {
     }
 }
 
-impl cqrsx::domain::aggregate::Aggregate for History {
+impl Aggregate for History {
     const TYPE: &'static str = "snapshot_reapplication_characterization";
     type Id = String;
     type Command = i32;
@@ -59,69 +63,24 @@ async fn snapshot_command_applies_one_event_once() {
     assert_eq!(context.aggregate.entries, vec![7]);
     db.close().await;
 }
-use cqrsx::journal::repository::EventRepository;
-use cqrsx_framework::postgres::event_repository::PostgresEventRepository;
 
+/// A batch is written whole or not at all: one event of it on a taken sequence refuses the others with it.
 #[tokio::test]
-async fn event_repositories() {
+async fn a_batch_with_one_taken_sequence_writes_none_of_its_events() {
     let db = Database::new().await;
-    let pool = db.pool.clone();
-    let id = uuid::Uuid::new_v4().to_string();
-    let event_repo: PostgresEventRepository = PostgresEventRepository::new(pool.clone());
-    let events = event_repo.events::<TestAggregate>(&id).await.unwrap();
-    assert!(events.is_empty());
+    let repository = PostgresEventRepository::new(db.pool.clone());
+    let ledger = uuid::Uuid::new_v4().to_string();
+    assert!(repository.events::<Ledger>(&ledger).await.unwrap().is_empty());
 
-    event_repo
-        .persist::<TestAggregate>(
-            &[
-                test_serialized_event(&id, 1, &TestEvent::Created(Created { id: id.clone() })),
-                test_serialized_event(
-                    &id,
-                    2,
-                    &TestEvent::Tested(Tested {
-                        test_name: "a test was run".to_string(),
-                    }),
-                ),
-            ],
-            None,
-        )
-        .await
-        .unwrap();
-    let events = event_repo.events::<TestAggregate>(&id).await.unwrap();
-    assert_eq!(2, events.len());
-    events.iter().for_each(|e| assert_eq!(&id, &e.aggregate_id));
+    let history = [event_for(&ledger, 1, 10), event_for(&ledger, 2, -3)];
+    repository.persist::<Ledger>(&history, None).await.unwrap();
+    assert_eq!(repository.events::<Ledger>(&ledger).await.unwrap(), history);
 
-    // Optimistic lock error
-    let result = event_repo
-        .persist::<TestAggregate>(
-            &[
-                test_serialized_event(
-                    &id,
-                    3,
-                    &TestEvent::SomethingElse(SomethingElse {
-                        description: "this should not persist".to_string(),
-                    }),
-                ),
-                test_serialized_event(
-                    &id,
-                    2,
-                    &TestEvent::SomethingElse(SomethingElse {
-                        description: "bad sequence number".to_string(),
-                    }),
-                ),
-            ],
-            None,
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(result, PersistenceError::Conflict),
-        "invalid error result found during insert: {result}"
-    );
-
-    let events = event_repo.events::<TestAggregate>(&id).await.unwrap();
-    assert_eq!(2, events.len());
-
+    // Sequence 3 is free, sequence 2 is not.
+    let overlapping = [event_for(&ledger, 3, 5), event_for(&ledger, 2, 8)];
+    let refused = repository.persist::<Ledger>(&overlapping, None).await.unwrap_err();
+    assert!(matches!(refused, PersistenceError::Conflict), "{refused}");
+    assert_eq!(repository.events::<Ledger>(&ledger).await.unwrap(), history);
     db.close().await;
 }
 
@@ -136,10 +95,10 @@ async fn events_after_every_watermark_share_one_prepared_statement() {
         .unwrap();
     let repository = PostgresEventRepository::new(pool.clone());
     let id = uuid::Uuid::new_v4().to_string();
-    let events: Vec<_> = (1..=12).map(|sequence| event(&id, sequence)).collect();
-    repository.persist::<TestAggregate>(&events, None).await.unwrap();
+    let events: Vec<_> = (1..=12).map(|sequence| event_for(&id, sequence, 1)).collect();
+    repository.persist::<Ledger>(&events, None).await.unwrap();
     for after in 0..10 {
-        let found = repository.events_after::<TestAggregate>(&id, after).await.unwrap();
+        let found = repository.events_after::<Ledger>(&id, after).await.unwrap();
         let sequences: Vec<_> = found.iter().map(|event| event.sequence).collect();
         assert_eq!(
             sequences,
@@ -168,232 +127,122 @@ async fn events_after_every_watermark_share_one_prepared_statement() {
     db.close().await;
 }
 
+/// Revision 1 creates the snapshot of an aggregate, each later revision replaces the one just before it; a revision
+/// written over another than its predecessor is a conflict that leaves the stored snapshot as it was.
 #[tokio::test]
-async fn snapshot_repositories() {
+async fn a_snapshot_revision_replaces_only_its_predecessor() {
     let db = Database::new().await;
-    let pool = db.pool.clone();
-    let id = uuid::Uuid::new_v4().to_string();
-    let event_repo: PostgresEventRepository = PostgresEventRepository::new(pool.clone());
-    let snapshot = event_repo.snapshot::<TestAggregate>(&id).await.unwrap();
-    assert_eq!(None, snapshot);
+    let repository = PostgresEventRepository::new(db.pool.clone());
+    let ledger = uuid::Uuid::new_v4().to_string();
+    assert_eq!(repository.snapshot::<Ledger>(&ledger).await.unwrap(), None);
+    let snapshot = |revision: usize, state: Ledger| SerializedSnapshot {
+        aggregate_id: ledger.clone(),
+        payload: serde_json::to_value(state).unwrap(),
+        last_sequence: 0,
+        revision,
+    };
 
-    let test_description = "some test snapshot here".to_string();
-    let test_tests = vec!["testA".to_string(), "testB".to_string()];
-    event_repo
-        .persist::<TestAggregate>(
-            &[],
-            Some(SerializedSnapshot {
-                aggregate_id: id.clone(),
-                payload: serde_json::to_value(TestAggregate {
-                    id: id.clone(),
-                    description: test_description.clone(),
-                    tests: test_tests.clone(),
-                })
-                .unwrap(),
-                last_sequence: 0,
-                revision: 1,
-            }),
-        )
-        .await
-        .unwrap();
+    let created = snapshot(1, Ledger(vec![2, 3]));
+    let replaced = snapshot(2, Ledger(vec![2, 3, -1]));
+    for written in [&created, &replaced] {
+        repository.persist::<Ledger>(&[], Some(written.clone())).await.unwrap();
+        assert_eq!(repository.snapshot::<Ledger>(&ledger).await.unwrap().as_ref(), Some(written));
+    }
 
-    let snapshot = event_repo.snapshot::<TestAggregate>(&id).await.unwrap();
-    assert_eq!(
-        Some(serialized_snapshot(
-            id.clone(),
-            0,
-            1,
-            serde_json::to_value(TestAggregate {
-                id: id.clone(),
-                description: test_description.clone(),
-                tests: test_tests.clone(),
-            })
-            .unwrap()
-        )),
-        snapshot
-    );
-
-    // sequence iterated, does update
-    event_repo
-        .persist::<TestAggregate>(
-            &[],
-            Some(SerializedSnapshot {
-                aggregate_id: id.clone(),
-                payload: serde_json::to_value(TestAggregate {
-                    id: id.clone(),
-                    description: "a test description that should be saved".to_string(),
-                    tests: test_tests.clone(),
-                })
-                .unwrap(),
-                last_sequence: 0,
-                revision: 2,
-            }),
-        )
-        .await
-        .unwrap();
-
-    let snapshot = event_repo.snapshot::<TestAggregate>(&id).await.unwrap();
-    assert_eq!(
-        Some(serialized_snapshot(
-            id.clone(),
-            0,
-            2,
-            serde_json::to_value(TestAggregate {
-                id: id.clone(),
-                description: "a test description that should be saved".to_string(),
-                tests: test_tests.clone(),
-            })
-            .unwrap()
-        )),
-        snapshot
-    );
-
-    // sequence out of order or not iterated, does not update
-    let result = event_repo
-        .persist::<TestAggregate>(
-            &[],
-            Some(SerializedSnapshot {
-                aggregate_id: id.clone(),
-                payload: serde_json::to_value(TestAggregate {
-                    id: id.clone(),
-                    description: "a test description that should not be saved".to_string(),
-                    tests: test_tests.clone(),
-                })
-                .unwrap(),
-                last_sequence: 0,
-                revision: 2,
-            }),
-        )
+    // Another revision 2 expects revision 1 in the table, which revision 2 has replaced already.
+    let stale = repository
+        .persist::<Ledger>(&[], Some(snapshot(2, Ledger(vec![9]))))
         .await
         .unwrap_err();
-    assert!(
-        matches!(result, PersistenceError::Conflict),
-        "invalid error result found during insert: {result}"
-    );
-
-    let snapshot = event_repo.snapshot::<TestAggregate>(&id).await.unwrap();
-    assert_eq!(
-        Some(serialized_snapshot(
-            id.clone(),
-            0,
-            2,
-            serde_json::to_value(TestAggregate {
-                id: id.clone(),
-                description: "a test description that should be saved".to_string(),
-                tests: test_tests.clone(),
-            })
-            .unwrap()
-        )),
-        snapshot
-    );
-
-    db.close().await;
-}
-use super::support::repository::customer::Customer;
-use super::support::repository::customer::CustomerEvent;
-use cqrsx::journal::AggregateStore;
-use cqrsx::journal::store::EventSourcedStore;
-use cqrsx::journal::upcaster::NumericVersionUpcaster;
-use serde_json::Value;
-async fn simple_commit_and_load_test(aggregate_store: EventSourcedStore<PostgresEventRepository, Customer>) {
-    let id = uuid::Uuid::new_v4().to_string();
-    assert_eq!(0, aggregate_store.load_events(id.as_str()).await.unwrap().len());
-    let context = aggregate_store.load_aggregate(id.as_str()).await.unwrap();
-
-    aggregate_store
-        .commit(
-            vec![CustomerEvent::NameAdded {
-                name: "test_event_A".to_string(),
-            }],
-            context,
-            stamp(),
-            &[],
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(1, aggregate_store.load_events(id.as_str()).await.unwrap().len());
-    let context = aggregate_store.load_aggregate(id.as_str()).await.unwrap();
-    aggregate_store
-        .commit(
-            vec![CustomerEvent::EmailUpdated {
-                new_email: "email A".to_string(),
-            }],
-            context,
-            stamp(),
-            &[],
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(2, aggregate_store.load_events(id.as_str()).await.unwrap().len());
-    let context = aggregate_store.load_aggregate(id.as_str()).await.unwrap();
-
-    aggregate_store
-        .commit(
-            vec![CustomerEvent::EmailUpdated {
-                new_email: "email B".to_string(),
-            }],
-            context,
-            stamp(),
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(3, aggregate_store.load_events(id.as_str()).await.unwrap().len());
-}
-fn new_test_aggregate_store(pool: sqlx::PgPool) -> EventSourcedStore<PostgresEventRepository, Customer> {
-    let repo = PostgresEventRepository::new(pool);
-    EventSourcedStore::<PostgresEventRepository, Customer>::new(repo)
-}
-
-#[tokio::test]
-async fn commit_and_load_events() {
-    let db = Database::new().await;
-    let pool = db.pool.clone();
-    let repo = PostgresEventRepository::new(pool);
-    let aggregate_store = EventSourcedStore::<PostgresEventRepository, Customer>::new(repo);
-
-    simple_commit_and_load_test(aggregate_store).await;
-
+    assert!(matches!(stale, PersistenceError::Conflict), "{stale}");
+    assert_eq!(repository.snapshot::<Ledger>(&ledger).await.unwrap(), Some(replaced));
     db.close().await;
 }
 
+/// Each commit of the store lands in PostgreSQL behind the ones before it, and the next load replays all of them.
 #[tokio::test]
-async fn upcasted_event() {
+async fn every_commit_extends_the_history_the_next_load_replays() {
     let db = Database::new().await;
-    let pool = db.pool.clone();
+    let store = EventSourcedStore::<_, Ledger>::new(PostgresEventRepository::new(db.pool.clone()));
+    let ledger = uuid::Uuid::new_v4().to_string();
+    assert!(store.load_events(&ledger).await.unwrap().is_empty());
+
+    let deltas = [4, -1, 9];
+    for (committed, delta) in deltas.into_iter().enumerate() {
+        let context = store.load_aggregate(&ledger).await.unwrap();
+        assert_eq!(context.last_sequence, committed);
+        assert_eq!(context.aggregate, Ledger(deltas[..committed].to_vec()));
+        store.commit(vec![Delta(delta)], context, stamp(), &[]).await.unwrap();
+        assert_eq!(store.load_events(&ledger).await.unwrap().len(), committed + 1);
+    }
+    let loaded = store.load_aggregate(&ledger).await.unwrap();
+    assert_eq!((loaded.last_sequence, loaded.aggregate), (3, Ledger(deltas.to_vec())));
+    db.close().await;
+}
+
+/// A label whose event is at version 2; version 1 of the event named its field `title`. The versions have one
+/// component, as an upcaster writes its target version as given.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Label {
+    text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Labelled {
+    text: String,
+}
+
+impl cqrsx::domain::event::Events for Labelled {
+    fn event_type(&self) -> &'static str {
+        "labelled"
+    }
+    fn event_version(&self) -> &'static str {
+        "2"
+    }
+}
+
+impl Aggregate for Label {
+    const TYPE: &'static str = "upcast_label";
+    type Id = String;
+    type Command = String;
+    type Event = Labelled;
+    type Rejection = std::convert::Infallible;
+    type Rules = ();
+
+    fn apply(&mut self, event: Labelled) {
+        self.text = event.text;
+    }
+}
+
+impl cqrsx::domain::command::Decide<Label> for String {
+    fn decide(self, _: &Label, _: &()) -> Result<Labelled, std::convert::Infallible> {
+        Ok(Labelled { text: self })
+    }
+}
+
+/// An event stored in an older format reaches the aggregate through the store's upcaster, which gives it the current
+/// version and shape.
+#[tokio::test]
+async fn an_upcaster_turns_a_stored_old_event_into_the_one_the_aggregate_applies() {
+    let db = Database::new().await;
     sqlx::query(
-        "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, \
-         recorded_at, payload, metadata) \
-         VALUES ($1, $2, 1, 'NameAdded', '0.1.0', gen_random_uuid(), gen_random_uuid(), now(), $3, '{}')",
+        "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, \
+         correlation_id, recorded_at, payload, metadata) \
+         VALUES ($1, 'legacy', 1, 'labelled', '1', gen_random_uuid(), gen_random_uuid(), now(), $2, '{}')",
     )
-    .bind("Customer")
-    .bind("previous_event_in_need_of_upcast")
-    .bind(serde_json::json!({"NameAdded": {"legacy_name": "original"}}))
-    .execute(&pool)
+    .bind(Label::TYPE)
+    .bind(json!({"title": "draft"}))
+    .execute(&db.pool)
     .await
     .unwrap();
-    let upcaster = NumericVersionUpcaster::try_new(
-        "NameAdded",
-        "1.0.1",
-        Box::new(|mut event| match event.get_mut("NameAdded").unwrap() {
-            Value::Object(object) => {
-                object.insert("name".to_string(), Value::String("UNKNOWN".to_string()));
-                event
-            }
-            _ => panic!("not the expected object"),
-        }),
-    )
-    .unwrap();
-    let aggregate_store = new_test_aggregate_store(pool).with_upcasters(vec![Box::new(upcaster)]);
+    let title_to_text =
+        NumericVersionUpcaster::try_new("labelled", "2", Box::new(|old: Value| json!({"text": old["title"]}))).unwrap();
+    let store = EventSourcedStore::<_, Label>::new(PostgresEventRepository::new(db.pool.clone()))
+        .with_upcasters(vec![Box::new(title_to_text)]);
 
-    let id = "previous_event_in_need_of_upcast".to_string();
-    let result = aggregate_store.load_aggregate(id.as_str()).await.unwrap();
-    assert_eq!(1, result.last_sequence);
-    assert_eq!(None, result.snapshot_revision);
-    assert_eq!(result.aggregate.name, "UNKNOWN");
-
+    let context = store.load_aggregate("legacy").await.unwrap();
+    assert_eq!(context.aggregate.text, "draft");
+    assert_eq!((context.last_sequence, context.snapshot_revision), (1, None));
     db.close().await;
 }
 

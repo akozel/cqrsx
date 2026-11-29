@@ -1,24 +1,23 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::journal::serialized_event::{EventFormat, SerializedEvent};
 use serde_json::Value;
 use std::{
     fmt::{self, Debug, Display, Formatter},
-    num::ParseIntError,
+    mem,
     str::FromStr,
 };
 
-/// Used to upcast an event from an older type or version to the current form. This is needed
-/// to change the structure of events whose older versions are already persisted.
+/// Brings a stored event of an older version to its current form while the journal is read: the journal keeps every
+/// event as it was written, and the upcasters let the present code decode the old ones.
 pub trait EventUpcaster: Send + Sync {
-    /// Examines an event type and version to decide whether the event should be upcast.
+    /// Whether this upcaster applies to an event of `format`, judged from its type and version alone.
     fn can_upcast(&self, format: EventFormat<'_>) -> bool;
 
-    /// Modifies the serialized event to conform to the new structure.
+    /// The event in the form this upcaster produces; called only for an event whose format
+    /// [`can_upcast`](Self::can_upcast) accepted.
     fn upcast(&self, event: SerializedEvent) -> SerializedEvent;
 }
 
-/// A helper type for creating the upcaster function for a `NumericVersionUpcaster`.
+/// The change a [`NumericVersionUpcaster`] makes to the payload of an event it upcasts.
 pub type EventPayloadTransform = dyn Fn(Value) -> Value + Send + Sync;
 
 /// Numeric event version used by `NumericVersionUpcaster`, rather than SemVer.
@@ -37,102 +36,80 @@ pub struct NumericVersion {
 }
 
 impl Display for NumericVersion {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
     }
 }
+
 impl FromStr for NumericVersion {
     type Err = NumericVersionError;
 
-    fn from_str(event_version: &str) -> Result<Self, Self::Err> {
-        let mut split_version = event_version.split('.').fuse();
-        // `split` yields at least one component, maybe empty: an empty major version does not parse.
-        let major = u32::from_str(split_version.next().unwrap_or_default())?;
-        let minor = split_version.next().map_or(Ok(0), u32::from_str)?;
-        let patch = split_version.next().map_or(Ok(0), u32::from_str)?;
+    fn from_str(version: &str) -> Result<Self, Self::Err> {
+        // At most the first three components are parsed; the rest of the string stays unread.
+        let mut components = version
+            .splitn(4, '.')
+            .map(|component| component.parse::<u32>().map_err(|_| NumericVersionError));
+        // `splitn` yields a first component even for an empty string, and an empty one does not parse.
+        let major = components.next().unwrap_or(Err(NumericVersionError))?;
+        let minor = components.next().unwrap_or(Ok(0))?;
+        let patch = components.next().unwrap_or(Ok(0))?;
         Ok(Self { major, minor, patch })
     }
 }
 
-#[derive(Debug, PartialOrd, PartialEq, Eq)]
 /// The first three numeric version components could not be parsed.
+#[derive(Debug, PartialOrd, PartialEq, Eq)]
 pub struct NumericVersionError;
 
-impl From<ParseIntError> for NumericVersionError {
-    fn from(_: ParseIntError) -> Self {
-        Self
-    }
-}
-
-/// This upcasts any event that has the same `event_type` and an `event_version` that is less than the
-/// version configured on the upcaster.
+/// Upcasts the events of one type whose version is below its target version: their payload goes through the
+/// transform, and their version becomes the target, written as [`try_new`](Self::try_new) was given it (so `"2"`
+/// stays `"2"` and matches an `Events::event_version` of `"2"`). Events of other types, of the target version or
+/// above, and events whose version is not numeric pass unchanged.
 ///
 /// ```
-/// use cqrsx::journal::upcaster::EventUpcaster;
-/// use cqrsx::journal::upcaster::NumericVersionUpcaster;
-/// use serde_json::Value;
-/// use cqrsx::journal::serialized_event::SerializedEvent;
-/// use cqrsx::domain::command::CommandId;
 /// use chrono::DateTime;
+/// use cqrsx::domain::command::CommandId;
+/// use cqrsx::journal::serialized_event::SerializedEvent;
+/// use cqrsx::journal::upcaster::{EventUpcaster, NumericVersionUpcaster};
+/// use serde_json::{Value, json};
+///
+/// // Version 2 of `deposited` names its currency; the deposits of version 1 were all in euros.
+/// let upcaster = NumericVersionUpcaster::try_new(
+///     "deposited",
+///     "2",
+///     Box::new(|mut payload: Value| {
+///         payload["currency"] = json!("EUR");
+///         payload
+///     }),
+/// )
+/// .unwrap();
 ///
 /// let command_id = CommandId::generate();
-/// let recorded_at = DateTime::UNIX_EPOCH;
-/// let upcast_function = Box::new(|payload: Value| match payload {
-///             Value::Object(mut object_map) => {
-///                 object_map.insert("country".to_string(), "USA".into());
-///                 Value::Object(object_map)
-///             }
-///             _ => {
-///                 panic!("the event payload is not an object")
-///             }
-///         });
-/// let upcaster = NumericVersionUpcaster::try_new("EventX", "2.3.4", upcast_function).unwrap();
-///
-/// let payload: Value = serde_json::from_str(
-///             r#"{
-///                     "zip code": 98103,
-///                     "state": "Washington"
-///                    }"#,
-///         ).unwrap();
-/// let event = SerializedEvent {
-///     aggregate_id: String::new(),
-///     sequence: 0,
-///     aggregate_type: String::new(),
-///     event_type: String::new(),
-///     event_version: String::new(),
+/// let stored = |event_type: &str, event_version: &str, payload: Value| SerializedEvent {
+///     aggregate_id: "account-7".to_string(),
+///     sequence: 3,
+///     aggregate_type: "account".to_string(),
+///     event_type: event_type.to_string(),
+///     event_version: event_version.to_string(),
 ///     command_id,
 ///     correlation_id: command_id,
-///     recorded_at,
+///     recorded_at: DateTime::UNIX_EPOCH,
 ///     payload,
-///     metadata: Value::default(),
-/// };
-/// let upcasted_event = upcaster.upcast(event);
-///
-/// let expected_payload: Value = serde_json::from_str(
-///             r#"{
-///                     "zip code": 98103,
-///                     "state": "Washington",
-///                     "country": "USA"
-///                    }"#,
-///         ).unwrap();
-/// let expected_event = SerializedEvent {
-///     aggregate_id: String::new(),
-///     sequence: 0,
-///     aggregate_type: String::new(),
-///     event_type: String::new(),
-///     event_version: "2.3.4".to_string(),
-///     command_id,
-///     correlation_id: command_id,
-///     recorded_at,
-///     payload: expected_payload,
-///     metadata: Value::default(),
+///     metadata: json!({}),
 /// };
 ///
-/// assert_eq!(upcasted_event, expected_event);
+/// let old = stored("deposited", "1.4", json!({ "amount": 5 }));
+/// assert!(upcaster.can_upcast(old.format()));
+/// assert_eq!(upcaster.upcast(old), stored("deposited", "2", json!({ "amount": 5, "currency": "EUR" })));
+///
+/// assert!(!upcaster.can_upcast(stored("deposited", "2", json!({})).format()));
+/// assert!(!upcaster.can_upcast(stored("withdrawn", "1", json!({})).format()));
 /// ```
 pub struct NumericVersionUpcaster {
     event_type: String,
     target_version: NumericVersion,
+    /// The target version as given: what an upcast event carries, so that it decodes against `Events::event_version`.
+    written_version: String,
     transform: Box<EventPayloadTransform>,
 }
 
@@ -157,6 +134,7 @@ impl NumericVersionUpcaster {
         Ok(Self {
             event_type: event_type.to_string(),
             target_version: NumericVersion::from_str(target_version)?,
+            written_version: target_version.to_string(),
             transform,
         })
     }
@@ -164,201 +142,136 @@ impl NumericVersionUpcaster {
 
 impl EventUpcaster for NumericVersionUpcaster {
     fn can_upcast(&self, format: EventFormat<'_>) -> bool {
-        if format.event_type != self.event_type {
-            return false;
-        }
-        let Ok(event_version) = NumericVersion::from_str(format.event_version) else {
-            return false;
-        };
-        self.target_version > event_version
+        format.event_type == self.event_type
+            && NumericVersion::from_str(format.event_version).is_ok_and(|version| version < self.target_version)
     }
 
-    fn upcast(&self, event: SerializedEvent) -> SerializedEvent {
-        let upcasted_payload = (self.transform)(event.payload);
-        SerializedEvent {
-            aggregate_id: event.aggregate_id,
-            sequence: event.sequence,
-            aggregate_type: event.aggregate_type,
-            event_type: event.event_type,
-            event_version: self.target_version.to_string(),
-            command_id: event.command_id,
-            correlation_id: event.correlation_id,
-            recorded_at: event.recorded_at,
-            payload: upcasted_payload,
-            metadata: event.metadata,
-        }
+    fn upcast(&self, mut event: SerializedEvent) -> SerializedEvent {
+        event.payload = (self.transform)(mem::take(&mut event.payload));
+        event.event_version.clone_from(&self.written_version);
+        event
     }
 }
 
 #[cfg(test)]
-mod test {
-    use std::str::FromStr;
-
+mod tests {
+    use super::*;
     use crate::domain::command::CommandId;
-    use crate::journal::serialized_event::{EventFormat, SerializedEvent};
     use chrono::DateTime;
-    use serde_json::Value;
     use serde_json::json;
 
-    use crate::journal::upcaster::EventPayloadTransform;
-    use crate::journal::upcaster::EventUpcaster;
-    use crate::journal::upcaster::NumericVersion;
-    use crate::journal::upcaster::NumericVersionError;
-    use crate::journal::upcaster::NumericVersionUpcaster;
+    /// `text` read as a version and written back, or the refusal.
+    fn read(text: &str) -> Result<String, NumericVersionError> {
+        text.parse::<NumericVersion>().map(|version| version.to_string())
+    }
 
-    fn semantic_version(major: u32, minor: u32, patch: u32) -> NumericVersion {
-        NumericVersion { major, minor, patch }
+    /// An upcaster of `PriceChanged` to 1.4.2, whose prices became an amount with a currency.
+    fn to_1_4_2() -> NumericVersionUpcaster {
+        NumericVersionUpcaster::try_new(
+            "PriceChanged",
+            "1.4.2",
+            Box::new(|price| json!({ "amount": price, "currency": "EUR" })),
+        )
+        .unwrap()
     }
 
     #[test]
-    fn parse_version() {
-        assert_eq!(semantic_version(2, 0, 0), NumericVersion::from_str("2").unwrap());
-        assert_eq!(semantic_version(2, 3, 0), NumericVersion::from_str("2.3").unwrap());
-        assert_eq!(semantic_version(2, 3, 4), NumericVersion::from_str("2.3.4").unwrap());
-        assert_eq!(semantic_version(2, 3, 4), NumericVersion::from_str("2.3.4.5").unwrap());
+    fn missing_components_read_as_zero_and_components_after_the_third_are_ignored() {
+        for (text, version) in [
+            ("7", "7.0.0"),
+            ("7.1", "7.1.0"),
+            ("7.1.9", "7.1.9"),
+            ("0.10.0", "0.10.0"),
+            ("7.1.9.12", "7.1.9"),
+            ("7.1.9.rc1", "7.1.9"),
+        ] {
+            assert_eq!(read(text), Ok(version.to_owned()), "{text}");
+        }
     }
 
     #[test]
-    fn parse_version_invalid() {
-        assert_eq!(Err(NumericVersionError), NumericVersion::from_str("not_a_version"));
-        assert_eq!(Err(NumericVersionError), NumericVersion::from_str(""));
-        assert_eq!(Err(NumericVersionError), NumericVersion::from_str("2."));
-        assert_eq!(Err(NumericVersionError), NumericVersion::from_str("2.3."));
+    fn a_first_three_component_that_is_not_an_unsigned_number_is_refused() {
+        for text in ["", "v1", "-1", "1.", "1..2", "1.2.", "1.x", "1.2.three", "1.2.3-beta"] {
+            assert_eq!(read(text), Err(NumericVersionError), "{text:?}");
+        }
     }
 
     #[test]
-    fn simple_upcaster_can_upcast() {
-        let upcaster = NumericVersionUpcaster::try_new("EventX", "2.3.4", Box::new(|event| event)).unwrap();
-        let can_upcast = |event_type, event_version| {
+    fn only_the_older_versions_of_its_own_event_type_are_upcast() {
+        let upcaster = to_1_4_2();
+        let applies = |event_type, event_version| {
             upcaster.can_upcast(EventFormat {
                 event_type,
                 event_version,
             })
         };
-        assert!(can_upcast("EventX", "1.12.35"));
-        assert!(can_upcast("EventX", "2.3.3"));
-        assert!(!can_upcast("AnotherEvent", "1.12.35"));
-        assert!(!can_upcast("EventX", "2.3.4"));
-        assert!(!can_upcast("EventX", "2.3.5"));
-        assert!(!can_upcast("EventX", "2.4.0"));
-        assert!(!can_upcast("EventX", "3.0.0"));
-        assert!(!can_upcast("EventX", "not_a_version"));
+        // Major first, then minor, then patch: 0.9.30 is older than 1.4.2 whatever its later components.
+        for older in ["0.9.30", "1", "1.3.99", "1.4.1"] {
+            assert!(applies("PriceChanged", older), "{older} is older");
+        }
+        for not_older in ["1.4.2", "1.4.2.7", "1.4.3", "1.5", "2"] {
+            assert!(!applies("PriceChanged", not_older), "{not_older} is not older");
+        }
+        assert!(!applies("PriceRemoved", "0.1"), "another event type");
+        assert!(!applies("PriceChanged", "beta"), "a version that does not read");
         assert_eq!(
             format!("{upcaster:?}"),
-            r#"NumericVersionUpcaster { event_type: "EventX", target_version: NumericVersion { major: 2, minor: 3, patch: 4 }, .. }"#
+            r#"NumericVersionUpcaster { event_type: "PriceChanged", target_version: NumericVersion { major: 1, minor: 4, patch: 2 }, .. }"#
         );
     }
 
     #[test]
-    fn semantic_version_upcaster_can_upcast() {
-        assert!(NumericVersionUpcaster::try_new("EventX", "2.3.4", test_upcast()).is_ok());
-    }
-
-    #[test]
-    fn semantic_version_upcaster_invalid_version() {
-        for invalid in ["not_a_version", "", "2."] {
+    fn an_upcaster_refuses_a_target_that_is_not_a_version() {
+        for target in ["", "1.", "next"] {
             assert!(
                 matches!(
-                    NumericVersionUpcaster::try_new("EventX", invalid, test_upcast()),
+                    NumericVersionUpcaster::try_new("PriceChanged", target, Box::new(|payload| payload)),
                     Err(NumericVersionError)
                 ),
-                "{invalid:?} is refused"
+                "{target:?}"
             );
         }
     }
 
     #[test]
-    fn semantic_version_upcaster_upcast() {
-        let upcaster = NumericVersionUpcaster::try_new("EventX", "2.3.4", test_upcast()).unwrap();
-        let payload: Value = serde_json::from_str(
-            r#"{
-    "id": 4829,
-    "name": "George Steinbrenner"
-}"#,
-        )
-        .unwrap();
+    fn the_target_version_is_written_as_it_was_given() {
+        for target in ["2", "2.0", "2.0.0", "2.0.0.1"] {
+            let upcaster = NumericVersionUpcaster::try_new("PriceChanged", target, Box::new(|payload| payload)).unwrap();
+            let event = SerializedEvent {
+                aggregate_id: "item-7".to_owned(),
+                sequence: 1,
+                aggregate_type: "item".to_owned(),
+                event_type: "PriceChanged".to_owned(),
+                event_version: "1".to_owned(),
+                command_id: CommandId::generate(),
+                correlation_id: CommandId::generate(),
+                recorded_at: DateTime::UNIX_EPOCH,
+                payload: json!(1250),
+                metadata: json!({}),
+            };
+            assert_eq!(upcaster.upcast(event).event_version, target);
+        }
+    }
+
+    #[test]
+    fn an_upcast_rewrites_the_payload_and_the_version_and_keeps_every_other_field() {
         let event = SerializedEvent {
-            aggregate_id: String::new(),
-            sequence: 0,
-            aggregate_type: String::new(),
-            event_type: String::new(),
-            event_version: String::new(),
+            aggregate_id: "item-7".to_owned(),
+            sequence: 3,
+            aggregate_type: "item".to_owned(),
+            event_type: "PriceChanged".to_owned(),
+            event_version: "1.2".to_owned(),
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: DateTime::UNIX_EPOCH,
-            payload,
-            metadata: Value::default(),
+            payload: json!(1250),
+            metadata: json!({ "source": "import" }),
         };
-
-        let upcasted_event = upcaster.upcast(event);
-
-        let expected: Value = serde_json::from_str(r#"{"id":"CUST4829","name":"George Steinbrenner"}"#).unwrap();
-        assert_eq!(expected, upcasted_event.payload);
-    }
-    #[test]
-    fn semantic_version_upcaster_upcast_for_documentation() {
-        let upcast_function = Box::new(|payload: Value| {
-            if let Value::Object(mut object_map) = payload {
-                object_map.insert("country".to_string(), "USA".into());
-                Value::Object(object_map)
-            } else {
-                panic!("the event payload is not an object")
-            }
-        });
-        let upcaster = NumericVersionUpcaster::try_new("EventX", "2.3.4", upcast_function).unwrap();
-
-        let payload: Value = serde_json::from_str(
-            r#"{
-                    "zip code": 98103,
-                    "state": "Washington"
-                   }"#,
-        )
-        .unwrap();
-        let command_id = CommandId::generate();
-        let event = SerializedEvent {
-            aggregate_id: String::new(),
-            sequence: 0,
-            aggregate_type: String::new(),
-            event_type: String::new(),
-            event_version: String::new(),
-            command_id,
-            correlation_id: command_id,
-            recorded_at: DateTime::UNIX_EPOCH,
-            payload,
-            metadata: Value::default(),
+        let expected = SerializedEvent {
+            event_version: "1.4.2".to_owned(),
+            payload: json!({ "amount": 1250, "currency": "EUR" }),
+            ..event.clone()
         };
-        let upcasted_event = upcaster.upcast(event);
-
-        let expected_payload: Value = serde_json::from_str(
-            r#"{
-                    "zip code": 98103,
-                    "state": "Washington",
-                    "country": "USA"
-                   }"#,
-        )
-        .unwrap();
-        let expected_event = SerializedEvent {
-            aggregate_id: String::new(),
-            sequence: 0,
-            aggregate_type: String::new(),
-            event_type: String::new(),
-            event_version: "2.3.4".to_string(),
-            command_id,
-            correlation_id: command_id,
-            recorded_at: DateTime::UNIX_EPOCH,
-            payload: expected_payload,
-            metadata: Value::default(),
-        };
-
-        assert_eq!(upcasted_event, expected_event);
-    }
-
-    fn test_upcast() -> Box<EventPayloadTransform> {
-        Box::new(|mut payload| {
-            let current_id = payload.get("id").unwrap().to_string();
-            let updated_id = format!("CUST{current_id}");
-            *payload.get_mut("id").unwrap() = json!(updated_id);
-            payload
-        })
+        assert_eq!(to_1_4_2().upcast(event), expected);
     }
 }

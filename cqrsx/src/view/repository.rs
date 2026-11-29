@@ -1,23 +1,22 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{domain::aggregate::Aggregate, journal::PersistenceError, view::View};
 use std::future::Future;
 
-/// Handles the database access needed for a ViewProjection.
+/// The store of a view's documents, one per aggregate: what [`ViewProjection`](super::projection::ViewProjection)
+/// reads and writes, and what the queries read.
 pub trait ViewRepository<V, A>: Send + Sync
 where
     V: View<A>,
     A: Aggregate,
 {
-    /// Returns the current view instance.
+    /// The document of `view_id`, or `None` when the view has none yet.
     fn load(&self, view_id: &str) -> impl Future<Output = Result<Option<V>, PersistenceError>> + Send;
 
-    /// Returns the current view instance with its id, revision and last applied event, used by the `ViewProjection`
-    /// to update views with committed events.
+    /// The document of `view_id` with what a write needs next to it (id, revision, last applied event): the
+    /// projection's read before it applies events.
     fn load_stored(&self, view_id: &str) -> impl Future<Output = Result<Option<StoredView<V>>, PersistenceError>> + Send;
 
-    /// Updates the view instance and its metadata, used by the `ViewProjection` to update
-    /// views with committed events.
+    /// Writes `view` as the document `context.id` with `context.last_sequence`, if the stored revision is still
+    /// `context.revision` (0: no document yet); otherwise `PersistenceError::Conflict`, and the projection reloads.
     fn update_view(&self, view: V, context: ViewMeta) -> impl Future<Output = Result<(), PersistenceError>> + Send;
 
     /// Every document, ordered by id: by the bytes of the ids (the order of `str`), whatever the store's collation.
@@ -42,9 +41,9 @@ pub struct StoredView<V> {
 /// The stored document's id, revision and last event: what a write needs besides the view.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewMeta {
-    /// Unique identifier of the view instance that is being modified.
+    /// The id of the document: the id of its aggregate.
     pub id: String,
-    /// The current revision of the view instance, used for optimistic locking.
+    /// The revision the document was read at, 0 for a new one; a write succeeds only while it is unchanged.
     pub revision: i64,
     /// The last event of the view's aggregate applied to this document; 0 for a new document.
     /// A document takes only event `last_sequence + 1` (see `ViewProjection`), so a repository
@@ -53,7 +52,7 @@ pub struct ViewMeta {
 }
 
 impl ViewMeta {
-    /// Convenience function to create a new [`ViewMeta`].
+    /// The context of the document `id` read at `revision` with events up to `last_sequence` applied.
     pub fn new(id: String, revision: i64, last_sequence: usize) -> Self {
         Self {
             id,

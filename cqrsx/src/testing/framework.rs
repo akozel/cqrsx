@@ -1,5 +1,3 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 //! The given/when/then test of an aggregate: [`TestFramework`].
 
 use crate::{
@@ -8,8 +6,77 @@ use crate::{
 };
 use std::fmt;
 
-/// A framework for rigorously testing the aggregate logic, one of the *most important*
-/// parts of any DDD system: the history it is given, the command that decides on its fold.
+/// The given/when/then test of an aggregate's rules: the history it is given, the command that decides on the fold
+/// of that history, and the check of the decision ([`AggregateResultValidator`]). No store and no runtime take part,
+/// so a test runs the rules alone.
+///
+/// # Examples
+/// ```
+/// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::Events};
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Default, Serialize, Deserialize)]
+/// # struct Concert {
+/// #     booked: Vec<String>,
+/// # }
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// # enum ConcertEvent {
+/// #     SeatBooked { seat: String },
+/// # }
+/// # impl Events for ConcertEvent {
+/// #     fn event_type(&self) -> &'static str {
+/// #         "SeatBooked"
+/// #     }
+/// #     fn event_version(&self) -> &'static str {
+/// #         "1.0"
+/// #     }
+/// # }
+/// # struct BookSeat {
+/// #     seat: String,
+/// # }
+/// # #[derive(Debug, PartialEq, thiserror::Error)]
+/// # #[error("seat {0} is already booked")]
+/// # struct SeatTaken(String);
+/// # impl Aggregate for Concert {
+/// #     const TYPE: &'static str = "concert";
+/// #     type Id = String;
+/// #     type Command = BookSeat;
+/// #     type Event = ConcertEvent;
+/// #     type Rejection = SeatTaken;
+/// #     type Rules = ();
+/// #     fn apply(&mut self, event: ConcertEvent) {
+/// #         let ConcertEvent::SeatBooked { seat } = event;
+/// #         self.booked.push(seat);
+/// #     }
+/// # }
+/// # impl Decide<Concert> for BookSeat {
+/// #     fn decide(self, concert: &Concert, _: &()) -> Result<ConcertEvent, SeatTaken> {
+/// #         if concert.booked.contains(&self.seat) {
+/// #             return Err(SeatTaken(self.seat));
+/// #         }
+/// #         Ok(ConcertEvent::SeatBooked { seat: self.seat })
+/// #     }
+/// # }
+/// # fn booked(seat: &str) -> ConcertEvent {
+/// #     ConcertEvent::SeatBooked { seat: seat.into() }
+/// # }
+/// # fn book(seat: &str) -> BookSeat {
+/// #     BookSeat { seat: seat.into() }
+/// # }
+/// use cqrsx::testing::framework::TestFramework;
+///
+/// // The first booking of a seat succeeds.
+/// TestFramework::<Concert>::new(())
+///     .given_no_previous_events()
+///     .when(book("A1"))
+///     .then_expect_event(&booked("A1"));
+///
+/// // The history is the given events and those added to them.
+/// TestFramework::<Concert>::new(())
+///     .given(vec![booked("A1")])
+///     .and(vec![booked("A2")])
+///     .when(book("A2"))
+///     .then_expect_error(&SeatTaken("A2".into()));
+/// ```
 #[must_use = "a test checks nothing until `when` decides a command and its validator checks the result"]
 pub struct TestFramework<A: Aggregate> {
     rules: A::Rules,
@@ -27,7 +94,7 @@ impl<A: Aggregate> fmt::Debug for TestFramework<A> {
 }
 
 impl<A: Aggregate> TestFramework<A> {
-    /// Create a test framework using the provided rules, with no previous events.
+    /// A test of the aggregate under `rules`, with an empty history.
     pub fn new(rules: A::Rules) -> Self {
         Self {
             rules,
@@ -35,377 +102,24 @@ impl<A: Aggregate> TestFramework<A> {
         }
     }
 
-    /// Initiates an aggregate test with no previous events.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyService;
-    /// use cqrsx::testing::framework::TestFramework;
-    ///
-    /// let framework = TestFramework::<MyAggregate>::new(MyService)
-    ///     .given_no_previous_events();
-    /// ```
+    /// Starts from an empty history: the command decides on `A::default()`.
     pub fn given_no_previous_events(self) -> Self {
         self.given(Vec::new())
     }
 
-    /// Initiates an aggregate test with a collection of previous events: the history, replacing what was given
-    /// before.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyService;
-    /// # use example::MyEvents;
-    /// use cqrsx::testing::framework::TestFramework;
-    ///
-    /// let framework = TestFramework::<MyAggregate>::new(MyService)
-    ///     .given(vec![MyEvents::SomethingWasDone]);
-    /// ```
+    /// Sets the history the command decides on, replacing any events given before.
     pub fn given(self, events: Vec<A::Event>) -> Self {
         Self { events, ..self }
     }
 
-    /// Adds additional events to an aggregate test.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyService;
-    /// # use example::MyEvents;
-    /// use cqrsx::testing::framework::TestFramework;
-    ///
-    /// let framework = TestFramework::<MyAggregate>::new(MyService)
-    ///     .given(vec![MyEvents::SomethingWasDone])
-    ///     .and(vec![MyEvents::SomethingElseWasDone]);
-    /// ```
+    /// Appends `events` to the history.
     pub fn and(mut self, events: Vec<A::Event>) -> Self {
         self.events.extend(events);
         self
     }
 
-    /// Decides `command` on the fold of the events given and provides a validator object to test against.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyService;
-    /// # use example::MyCommands;
-    /// use cqrsx::testing::framework::TestFramework;
-    ///
-    /// let validator = TestFramework::<MyAggregate>::new(MyService)
-    ///     .given_no_previous_events()
-    ///     .when(MyCommands::DoSomething);
-    /// ```
+    /// Folds the history into a fresh aggregate with [`Aggregate::apply`] and lets `command` decide on it; the
+    /// returned validator checks the decision.
     pub fn when(self, command: A::Command) -> AggregateResultValidator<A> {
         let mut state = A::default();
         for event in self.events {

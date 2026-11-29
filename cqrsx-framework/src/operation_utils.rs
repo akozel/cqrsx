@@ -1,6 +1,6 @@
 //! The operations of the feature `operation-utils`: what changes the read side or reads without a bound, and the
 //! mechanism that runs tasks. Their criterion, and what stays public without the feature, is the API rule of the
-//! framework in [`doc/components.md`](../../doc/components.md#naming-and-integration-rules).
+//! framework in [`doc/components.md`](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules).
 use crate::{
     Cqrsx,
     views::{CheckpointFuture, JournalTotals, PersistenceFuture, RegisteredView, ViewQuery, Views, ViewsError},

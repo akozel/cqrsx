@@ -5,11 +5,11 @@ It provides aggregates and command handling, event and snapshot persistence,
 projections, a transactional outbox, and a durable task queue with retries.
 PostgreSQL stores data, and Tokio runs background tasks.
 
-The workspace has seven crates: the core [`cqrsx`](cqrsx/README.md), the framework
-[`cqrsx-framework`](cqrsx-framework/README.md), which assembles an application from the core's components, the stores, the
-test tools and the derive macros. What each holds and the rules of their boundaries are in
-[Crates and their boundaries](doc/crates.md). The crates are not published: the library is unreleased and its API
-changes freely.
+The workspace has four crates: the core [`cqrsx`](cqrsx/README.md), the framework
+[`cqrsx-framework`](cqrsx-framework/README.md), which assembles an application from the core's components over the
+stores, the derive macros [`cqrsx-macros`](cqrsx-macros/README.md) and the test fixtures of the workspace. The first
+three are published on crates.io under one version. What each holds, the rules of their boundaries and how they are
+published are in [Crates and their boundaries](doc/crates.md).
 
 Where to start: the [quick start](cqrsx-framework/README.md#quick-start) of the framework, the rules of an application in
 the [core's README](cqrsx/README.md), an application step by step in the [typical scenario](doc/typical_scenario.md),
@@ -105,3 +105,10 @@ cargo install cargo-llvm-cov --locked
 CI requires **97%** line coverage for the workspace and for the core, the stores and the framework on their own; the
 coverage commands are in the same list. They need the Podman API socket configured in the Tests section. Add
 `--html --open` to one of them to browse the report (`target/llvm-cov/html/index.html`).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE): free to use, change and distribute, commercially as well.
+A distribution of the code or of a work built on it keeps the copyright notice and carries the text of
+[`NOTICE`](NOTICE) (in its own `NOTICE` file, its documentation or wherever it shows third-party notices). Every
+published crate carries both files.

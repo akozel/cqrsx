@@ -1,7 +1,8 @@
 # Crates and their boundaries
 
-The workspace (`Cargo.toml`) has four crates; the demo application `demo/` is a workspace of its own. Every crate is
-`publish = false`: the library is unreleased, an application takes it by path or from git, and its API changes freely.
+The workspace (`Cargo.toml`) has four crates; the demo application `demo/` is a workspace of its own. `cqrsx-macros`,
+`cqrsx` and `cqrsx-framework` are published on crates.io ([Publishing](#publishing)); `cqrsx-fixtures` is
+`publish = false`.
 
 ```text
 cqrsx-macros ← cqrsx ← cqrsx-framework ← the application
@@ -75,3 +76,18 @@ cqrsx-macros -> cqrsx
   `lib.rs` includes as the crate's documentation; `cqrsx-fixtures` has a single `//!` in `lib.rs`. The rules of an
   application are in the [README of the core](../cqrsx/README.md), the components and the names in
   [Components and terminology](components.md).
+
+## Publishing
+
+The three published crates are released together, under one version: the expansions of `cqrsx-macros` name the items of
+`cqrsx` of the same release. While the version is `0.x`, a release that breaks the API raises the minor version.
+
+- **Version.** A release sets it in the `[package]` of the three crates and in the `version` of `cqrsx` and
+  `cqrsx-macros` in `[workspace.dependencies]` of the root `Cargo.toml`.
+- **What a package carries.** The license and the repository come from `[workspace.package]`; the
+  `[package.metadata.docs.rs]` of `cqrsx` and `cqrsx-framework` has docs.rs document every feature. `LICENSE` and
+  `NOTICE` in each published crate are symbolic links to the files of the root, which `cargo package` packs as plain
+  files. `cqrsx-fixtures` and the crates' dev-dependencies on themselves are declared by `path` alone, so the published
+  manifests leave them out.
+- **Release.** `cargo publish --workspace --dry-run --locked` packs the three crates and builds each from its archive;
+  `cargo publish --workspace --locked` then uploads them in the order of their dependencies.

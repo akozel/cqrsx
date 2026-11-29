@@ -1,6 +1,4 @@
 //! Event history and snapshot reads, including checked row decoding.
-// Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 use super::{PostgresEventRepository, decode_count, decode_usize, encode_bigint, row_decode_error};
 use crate::{postgres::error::PostgresRepositoryError, views::JournalTotals};
 use chrono::{DateTime, Utc};
@@ -36,7 +34,7 @@ impl PostgresEventRepository {
     /// }
     /// ```
     pub async fn totals<A: Aggregate>(&self) -> Result<JournalTotals, PersistenceError> {
-        let row = sqlx::query(self.sql.count_events())
+        let row = sqlx::query(&self.sql.count_events)
             .bind(A::TYPE)
             .fetch_one(&self.pool)
             .await
@@ -65,7 +63,7 @@ impl PostgresEventRepository {
             return Err(PostgresRepositoryError::Unexpected("count cap must be positive".into()).into());
         }
         let cap = i64::try_from(cap).map_err(|error| PostgresRepositoryError::Unexpected(Box::new(error)))?;
-        let row = sqlx::query(self.sql.count_after())
+        let row = sqlx::query(&self.sql.count_after)
             .bind(A::TYPE)
             .bind(after.to_string())
             .bind(cap)
@@ -79,16 +77,13 @@ impl PostgresEventRepository {
         &self,
         aggregate_id: &str,
     ) -> Result<Option<SerializedSnapshot>, PersistenceError> {
-        let Some(row) = sqlx::query(self.sql.select_snapshot())
+        let row = sqlx::query(&self.sql.select_snapshot)
             .bind(A::TYPE)
             .bind(aggregate_id)
             .fetch_optional(&self.pool)
             .await
-            .map_err(PostgresRepositoryError::from)?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(decode_snapshot_row(&row)?))
+            .map_err(PostgresRepositoryError::from)?;
+        Ok(row.as_ref().map(decode_snapshot_row).transpose()?)
     }
 
     /// The sequence of the event of `command_id` on the aggregate, by the unique index on the command: one indexed query.
@@ -97,7 +92,7 @@ impl PostgresEventRepository {
         aggregate_id: &str,
         command_id: CommandId,
     ) -> Result<Option<usize>, PersistenceError> {
-        let Some(row) = sqlx::query(self.sql.sequence_of_command())
+        let Some(row) = sqlx::query(&self.sql.sequence_of_command)
             .bind(A::TYPE)
             .bind(aggregate_id)
             .bind(Uuid::from(command_id))
@@ -115,12 +110,7 @@ impl PostgresEventRepository {
         &self,
         query: Query<'_, Postgres, PgArguments>,
     ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-        let mut rows = query.fetch(&self.pool);
-        let mut result = Vec::default();
-        while let Some(row) = rows.try_next().await.map_err(PostgresRepositoryError::from)? {
-            result.push(decode_event_row(&row)?);
-        }
-        Ok(result)
+        self.decode_rows(query, decode_event_row).await
     }
 
     /// One page of the journal of `A`: the events after `after` below the snapshot horizon, and the
@@ -132,29 +122,30 @@ impl PostgresEventRepository {
     ) -> Result<Vec<FeedEntry>, PersistenceError> {
         let page_limit = page_limit(limit)?;
         let mut page = self
-            .fetch_feed(
-                sqlx::query(self.sql.feed_page())
+            .decode_rows(
+                sqlx::query(&self.sql.feed_page)
                     .bind(A::TYPE)
                     .bind(after.to_string())
                     .bind(page_limit),
+                decode_feed_row,
             )
             .await?;
         if page.len() == limit
             && let Some(last) = page.last()
         {
-            let tail = sqlx::query(self.sql.feed_tail())
+            let tail = sqlx::query(&self.sql.feed_tail)
                 .bind(A::TYPE)
                 .bind(last.position.to_string())
                 .bind(last.event.aggregate_id.clone())
                 .bind(encode_bigint(last.event.sequence)?);
-            page.extend(self.fetch_feed(tail).await?);
+            page.extend(self.decode_rows(tail, decode_feed_row).await?);
         }
         Ok(page)
     }
 
     /// The greatest position written for `A`; `Position::START` without events.
     pub(super) async fn journal_head<A: Aggregate>(&self) -> Result<Position, PersistenceError> {
-        let row = sqlx::query(self.sql.head())
+        let row = sqlx::query(&self.sql.head)
             .bind(A::TYPE)
             .fetch_optional(&self.pool)
             .await
@@ -174,25 +165,27 @@ impl PostgresEventRepository {
         limit: usize,
     ) -> Result<Vec<String>, PersistenceError> {
         let page_limit = page_limit(limit)?;
-        let mut rows = sqlx::query(self.sql.aggregate_ids_after())
+        let query = sqlx::query(&self.sql.aggregate_ids_after)
             .bind(A::TYPE)
             .bind(after)
-            .bind(page_limit)
-            .fetch(&self.pool);
-        let mut ids = Vec::new();
-        while let Some(row) = rows.try_next().await.map_err(PostgresRepositoryError::from)? {
-            ids.push(row.try_get("aggregate_id").map_err(row_decode_error)?);
-        }
-        Ok(ids)
+            .bind(page_limit);
+        self.decode_rows(query, |row| row.try_get("aggregate_id").map_err(row_decode_error))
+            .await
     }
 
-    async fn fetch_feed(&self, query: Query<'_, Postgres, PgArguments>) -> Result<Vec<FeedEntry>, PersistenceError> {
+    /// Runs `query` and decodes each row with `decode` as it arrives, in the order of the result: the rows are never
+    /// held all at once, and the first row that does not decode ends the read with its error.
+    async fn decode_rows<T>(
+        &self,
+        query: Query<'_, Postgres, PgArguments>,
+        decode: impl Fn(&PgRow) -> Result<T, PostgresRepositoryError>,
+    ) -> Result<Vec<T>, PersistenceError> {
         let mut rows = query.fetch(&self.pool);
-        let mut result = Vec::default();
+        let mut decoded = Vec::new();
         while let Some(row) = rows.try_next().await.map_err(PostgresRepositoryError::from)? {
-            result.push(decode_feed_row(&row)?);
+            decoded.push(decode(&row)?);
         }
-        Ok(result)
+        Ok(decoded)
     }
 }
 

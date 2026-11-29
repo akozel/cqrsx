@@ -178,7 +178,7 @@ mod tests {
     use crate::projection::EventHandler;
     use crate::{
         domain::event::EventEnvelope,
-        journal::store::tests::{TestAggregate, TestEvents},
+        journal::store::tests::{Counter, CounterEvent},
         view::projection::ViewProjection,
     };
     use chrono::{SubsecRound, Utc};
@@ -187,14 +187,14 @@ mod tests {
     #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
     struct Sequences(Vec<usize>);
 
-    impl View<TestAggregate> for Sequences {
+    impl View<Counter> for Sequences {
         const NAME: &'static str = "sequences";
-        fn apply(&mut self, event: &EventEnvelope<TestAggregate>) {
+        fn apply(&mut self, event: &EventEnvelope<Counter>) {
             self.0.push(event.sequence);
         }
     }
 
-    type Repository = MemoryViewRepository<Sequences, TestAggregate>;
+    type Repository = MemoryViewRepository<Sequences, Counter>;
 
     async fn listed(repository: &Repository) -> Vec<(String, i64, usize, Sequences)> {
         repository
@@ -266,7 +266,7 @@ mod tests {
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now().trunc_subsecs(6),
-            payload: TestEvents::SomethingWasDone,
+            payload: CounterEvent::Incremented,
             metadata: Default::default(),
         };
         projection.handle("b", &[event]).await.unwrap();
@@ -358,11 +358,11 @@ mod tests {
                 Err(serde::ser::Error::custom("unserializable"))
             }
         }
-        impl View<TestAggregate> for Unserializable {
+        impl View<Counter> for Unserializable {
             const NAME: &'static str = "unserializable";
-            fn apply(&mut self, _: &EventEnvelope<TestAggregate>) {}
+            fn apply(&mut self, _: &EventEnvelope<Counter>) {}
         }
-        let repository = MemoryViewRepository::<Unserializable, TestAggregate>::default();
+        let repository = MemoryViewRepository::<Unserializable, Counter>::default();
         assert!(repository.put("a", 1, 0, &Unserializable).is_err());
         assert!(
             repository

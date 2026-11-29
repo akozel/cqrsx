@@ -1,152 +1,59 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::domain::{aggregate::Aggregate, command::CommandId};
 use chrono::{DateTime, Utc};
 pub use cqrsx_macros::{Event, Events};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, fmt};
 
-/// An aggregate's `Events` represents any business change in the state of an `Aggregate`: the enum of its events,
-/// one event type per variant.
+/// The events of one aggregate: an enum with one variant per kind of change, the type of [`Aggregate::Event`].
 ///
-/// Events are immutable, and when
-/// [event sourcing](https://martinfowler.com/eaaDev/EventSourcing.html)
-/// is used they are the single source of truth.
+/// An event records a change that has already happened, so its name is in the past tense (`SeatBooked`,
+/// `BookingCancelled`). Committed events are never changed: the aggregate's state is rebuilt from them, and a new
+/// meaning is a new version that an upcaster reads.
 ///
-/// The name of an event should always be in the past tense, e.g.,
-/// - AdminPrivilegesGranted
-/// - EmailAddressChanged
-/// - DependencyAdded
+/// Each event reports the name and version stored with it. With one event type per variant
+/// (`SeatBooked(SeatBooked)`), `#[derive(Events)]` implements this trait from the [`Event`] of each variant's type;
+/// the example below implements it by hand for variants with fields of their own.
 ///
-/// To simplify serialization, an event should be an enum, and each variant should carry any
-/// important information. With one event type per variant (`SeatBooked(SeatBooked)`),
-/// `#[derive(Events)]` implements this trait from the [`Event`] of each variant's type;
-/// the example below implements it by hand.
-///
-/// The `Events` trait provides the event type and version (`A::Event` of an `Aggregate` is such an enum, while
-/// the trait [`Event`] is one event type); events must also derive a
-/// number of standard traits.
-/// - `Clone` - events may be cloned throughout the framework, particularly when applied to event_handlers
-/// - `Serialize` and `Deserialize` - required for persistence
-/// - `PartialEq` and `Debug` - needed for effective testing
+/// The bounds serve the framework: `Clone` because a commit applies the events to a snapshot and also returns them
+/// in their envelopes, `Serialize` and `DeserializeOwned` for the journal, `PartialEq` and `Debug` for the checks
+/// of the test tools.
 ///
 /// # Examples
 /// ```
-/// # mod example {
-/// # use async_trait::async_trait;
-/// # use serde::Deserialize;
-/// # use serde::Serialize;
-/// # use serde_json::Value;
-/// # use cqrsx::domain::aggregate::Aggregate;
-/// # use cqrsx::domain::event::Events;
-/// # use cqrsx::domain::event::EventEnvelope;
-/// # use cqrsx::projection::EventHandler;
-/// # use cqrsx::view::View;
-/// # use cqrsx::domain::command::Decide;
-/// # use cqrsx::journal::repository::EventRepository;
-/// # use cqrsx::journal::PersistenceError;
-/// # use cqrsx::journal::serialized_event::SerializedEvent;
-/// # use cqrsx::journal::snapshot::SerializedSnapshot;
-/// # use cqrsx::view::repository::ViewMeta;
-/// # use cqrsx::view::repository::ViewRepository;
-/// #
-/// # #[derive(Serialize, Deserialize, Default)]
-/// # pub struct Customer {
-/// #     pub customer_id: String,
-/// #     pub name: String,
-/// #     pub email: String,
-/// #     pub data_populated: bool,
-/// # }
-/// #
-/// # impl Aggregate for Customer {
-/// #     const TYPE: &'static str = "Customer";
-/// #     type Id = String;
-/// #     type Command = CustomerCommand;
-/// #     type Event = CustomerEvent;
-/// #     type Rejection = CustomerError;
-/// #     type Rules = CustomerService;
-/// #
-/// #     fn apply(&mut self, event: Self::Event) {
-/// #         match event {
-/// #             CustomerEvent::NameAdded { name: changed_name } => self.name = changed_name,
-/// #             CustomerEvent::EmailUpdated { new_email } => self.email = new_email,
-/// #             CustomerEvent::CustomerDataPopulated => self.data_populated = true,
-/// #         }
-/// #     }
-/// # }
-/// #
-/// # impl Decide<Customer> for CustomerCommand {
-/// #     fn decide(self, customer: &Customer, _rules: &CustomerService) -> Result<CustomerEvent, CustomerError> {
-/// #         match self {
-/// #             CustomerCommand::AddCustomerName { .. } if customer.name.as_str() != "" => {
-/// #                 Err("a name has already been added for this customer".into())
-/// #             }
-/// #             CustomerCommand::AddCustomerName { name: changed_name } => Ok(CustomerEvent::NameAdded {
-/// #                 name: changed_name.to_string(),
-/// #             }),
-/// #             CustomerCommand::UpdateEmail { new_email } => Ok(CustomerEvent::EmailUpdated {
-/// #                 new_email: new_email.to_string(),
-/// #             }),
-/// #         }
-/// #     }
-/// # }
-/// #
-/// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, thiserror::Error)]
-/// # #[error("{0}")]
-/// # pub struct CustomerError(String);
-/// #
-/// # impl From<&str> for CustomerError {
-/// #     fn from(message: &str) -> Self {
-/// #         Self(message.to_string())
-/// #     }
-/// # }
-/// #
-/// # #[derive(Clone, Default)]
-/// # pub struct CustomerService;
-/// #
-/// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-/// # pub enum CustomerEvent {
-/// #     NameAdded { name: String },
-/// #     EmailUpdated { new_email: String },
-/// #     CustomerDataPopulated,
-/// # }
-/// #
-/// # impl Events for CustomerEvent {
-/// #     fn event_type(&self) -> &'static str {
-/// #         match self {
-/// #             Self::NameAdded { .. } => "NameAdded",
-/// #             Self::EmailUpdated { .. } => "EmailUpdated",
-/// #             CustomerEvent::CustomerDataPopulated => "CustomerDataPoplated",
-/// #         }
-/// #     }
-/// #
-/// #     fn event_version(&self) -> &'static str {
-/// #         "1.0"
-/// #     }
-/// # }
-/// #
-/// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-/// # pub enum CustomerCommand {
-/// #     AddCustomerName { name: String },
-/// #     UpdateEmail { new_email: String },
-/// # }
-/// # }
-/// # use example::Customer;
-/// # use cqrsx::domain::aggregate::Aggregate;
-/// # use cqrsx::domain::event::Events;
-/// # use serde::Serialize;
-/// # use serde::Deserialize;
-/// #[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
-/// pub enum CustomerEvent {
-///     NameChanged{ changed_name: String },
-///     EmailUpdated{ new_email: String },
+/// use cqrsx::domain::event::Events;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// pub enum ConcertEvent {
+///     SeatBooked { seat: String },
+///     BookingCancelled { seat: String, refund: u32 },
 /// }
+///
+/// impl Events for ConcertEvent {
+///     fn event_type(&self) -> &'static str {
+///         match self {
+///             Self::SeatBooked { .. } => "SeatBooked",
+///             Self::BookingCancelled { .. } => "BookingCancelled",
+///         }
+///     }
+///
+///     fn event_version(&self) -> &'static str {
+///         match self {
+///             Self::SeatBooked { .. } => "1.0",
+///             Self::BookingCancelled { .. } => "2.0",
+///         }
+///     }
+/// }
+///
+/// let cancelled = ConcertEvent::BookingCancelled { seat: "B4".into(), refund: 80 };
+/// assert_eq!((cancelled.event_type(), cancelled.event_version()), ("BookingCancelled", "2.0"));
 /// ```
 pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug + Sync + Send {
-    /// A name specifying the event, used for event upcasting: a constant of the type, so encoding and decoding an
-    /// event never allocate it.
+    /// The stored name of this event's kind, which upcasters match on: the same `&'static str` for every event of the
+    /// kind, so decoding checks a stored event against it without allocating.
     fn event_type(&self) -> &'static str;
-    /// A version of the `event_type`, used for event upcasting; a constant as well.
+    /// The stored version of the event's kind, which tells an upcaster whether the payload has the current shape; a
+    /// constant as well.
     fn event_version(&self) -> &'static str;
 }
 
@@ -252,26 +159,19 @@ pub trait Event {
     const VERSION: &'static str;
 }
 
-/// `EventEnvelope` is a data structure that encapsulates an event with its pertinent
-/// information.
-/// All of the associated data will be transported and persisted together and will be available
-/// for event_handlers.
+/// A committed event with its place in the journal and the data of the command that wrote it: what a commit
+/// returns and what event handlers receive.
 ///
-/// Within any system an event must be unique based on the compound key composed of its:
-/// - [`Aggregate::TYPE`]
-/// - `aggregate_id`
-/// - `sequence`
-///
-/// Thus an `EventEnvelope` provides a uniqueness value along with an event `payload`. `command_id`,
-/// `correlation_id` and `recorded_at` are the framework's data of the event; `metadata` is the application's.
-/// `Clone`, `Debug` and `PartialEq` need only the event's, not the aggregate's.
+/// [`Aggregate::TYPE`], `aggregate_id` and `sequence` identify an event: no two events of a journal share all three.
+/// `command_id`, `correlation_id` and `recorded_at` are the framework's data of the event; `metadata` is the
+/// application's. `Clone`, `Debug` and `PartialEq` need only the event's, not the aggregate's.
 pub struct EventEnvelope<A>
 where
     A: Aggregate,
 {
-    /// The id of the aggregate instance.
+    /// The aggregate the event belongs to.
     pub aggregate_id: String,
-    /// The sequence number for an aggregate instance.
+    /// The position of the event in its aggregate's stream, from 1.
     pub sequence: usize,
     /// The id of the command that committed the event.
     pub command_id: CommandId,
@@ -280,7 +180,7 @@ where
     pub correlation_id: CommandId,
     /// When the attempt that committed the event wrote it, in whole microseconds.
     pub recorded_at: DateTime<Utc>,
-    /// The event payload with all business information.
+    /// The event itself.
     pub payload: A::Event,
     /// The application's metadata, given with the command; the framework does not read it.
     pub metadata: HashMap<String, String>,
