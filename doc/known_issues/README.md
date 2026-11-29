@@ -7,3 +7,4 @@ the same change as its fix.
 | # | Issue |
 |---|---|
 | 01 | [The history pool is opened without the feature `operation-utils`](01_history_pool_without_operation_utils.md) |
+| 02 | [The health check tells only that the process is alive](02_health_without_readiness.md) |

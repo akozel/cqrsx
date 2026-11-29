@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 use {
+    chrono::{SubsecRound, Utc},
+    cqrsx::command::metadata::CommandMetadata,
     cqrsx::command::{CommandError, executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy},
+    cqrsx::domain::command::CommandId,
     cqrsx::domain::event::EventEnvelope,
     cqrsx::journal::AggregateStore,
     cqrsx::journal::repository::EventRepository,
@@ -20,18 +23,18 @@ mod snapshots {
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
                 let repo=MemoryEventRepository::default();
                 let mut model=vec![1;initial];
-                let seed:Vec<_>=model.iter().enumerate().map(|(i,v)|SerializedEvent::try_from(&EventEnvelope::<Ledger>{aggregate_id:"history".into(),sequence:i+1,payload:Delta(*v),metadata:HashMap::new()}).unwrap()).collect();
+                let seed:Vec<_>=model.iter().enumerate().map(|(i,v)|SerializedEvent::try_from(&EventEnvelope::<Ledger>{aggregate_id:"history".into(),sequence:i+1,command_id:CommandId::generate(),correlation_id:CommandId::generate(),recorded_at:Utc::now().trunc_subsecs(6),payload:Delta(*v),metadata:HashMap::new()}).unwrap()).collect();
                 repo.persist::<Ledger>(&seed,None).await.unwrap();
                 let (mut watermark,mut version)=(0,0);
                 for batch in batches {
-                    // Through the framework every value is a command of its own and a commit of its own; directly, the
-                    // batch is one commit.
-                    let commits:Vec<Vec<i32>>=if framework { batch.iter().map(|v|vec![*v]).collect() } else { vec![batch] };
+                    // A command commits one event of an aggregate: every value is a commit of its own, through the
+                    // framework or straight to the store.
+                    let commits:Vec<Vec<i32>>=batch.iter().map(|v|vec![*v]).collect();
                     for batch in commits {
                         let before=model.len();
                         let store=EventSourcedStore::<_,Ledger>::new(repo.clone()).with_snapshots(std::num::NonZeroUsize::new(interval).unwrap());
-                        if framework { StoreCommandExecutor::new(store,Services::default(),AggregateConflictRetryPolicy::default(),LockLimits::default()).execute(&"history".into(),Command::Adjust(batch[0])).await.unwrap(); }
-                        else { let context=store.load_aggregate("history").await.unwrap(); store.commit(batch.iter().map(|v|Delta(*v)).collect(), context, HashMap::new(), &[]).await.unwrap(); }
+                        if framework { StoreCommandExecutor::new(store,Services::default(),AggregateConflictRetryPolicy::default(),LockLimits::default()).execute(&"history".into(),CommandId::generate(),Command::Adjust(batch[0])).await.unwrap(); }
+                        else { let context=store.load_aggregate("history").await.unwrap(); store.commit(batch.iter().map(|v|Delta(*v)).collect(), context, crate::support::stamp(HashMap::new()), &[]).await.unwrap(); }
                         model.extend(batch);
                         let boundaries:Vec<_>=(before+1..=model.len()).filter(|n|n%interval==0).collect();
                         if let Some(last)=boundaries.last() { watermark = *last;version+=1; }
@@ -66,15 +69,18 @@ mod memory {
                 let mut balances = [0i64; 3];
                 let mut accepted: [Vec<i32>; 3] = Default::default();
                 let mut metadata_history: [Vec<HashMap<String,String>>; 3] = Default::default();
+                let mut command_ids: [Vec<CommandId>; 3] = Default::default();
                 for (id, delta, trace) in history {
                     let key = format!("account-{id}");
                     let candidate = balances[id] + i64::from(delta);
                     let valid = candidate >= 0;
                     let metadata = HashMap::from([("trace".into(), trace)]);
-                    let result = framework.execute_with_metadata(&key, Command::Adjust(delta), metadata.clone()).await;
+                    let command_id = CommandId::generate();
+                    let result = framework.execute_with_metadata(&key, command_id, Command::Adjust(delta), CommandMetadata::default().with_entries(metadata.clone())).await;
                     if valid {
                         result.unwrap(); balances[id] = candidate;
                         metadata_history[id].push(metadata);
+                        command_ids[id].push(command_id);
                         accepted[id].push(delta);
                     } else { assert!(matches!(result, Err(CommandError::Rejected(Rejected)))); }
                     for other in 0..3 {
@@ -88,6 +94,7 @@ mod memory {
                             assert_eq!(envelope.aggregate_id, other_key); assert_eq!(envelope.sequence, i+1);
                             assert_eq!(envelope.payload, Delta(accepted[other][i]));
                             assert_eq!(envelope.metadata, metadata_history[other][i]);
+                            assert_eq!((envelope.command_id, envelope.correlation_id), (command_ids[other][i], command_ids[other][i]));
                         }
                     }
                 }
@@ -143,7 +150,10 @@ mod upcasting {
         assert_eq!(clone.load_aggregate("k").await.unwrap().aggregate.history, [0, 5]);
         // A commit through the clone is visible through the original: one journal.
         let context = clone.load_aggregate("k").await.unwrap();
-        clone.commit(vec![Delta(2)], context, HashMap::new(), &[]).await.unwrap();
+        clone
+            .commit(vec![Delta(2)], context, crate::support::stamp(HashMap::new()), &[])
+            .await
+            .unwrap();
         assert_eq!(store.load_aggregate("k").await.unwrap().aggregate.history, [0, 5, 2]);
     }
 }

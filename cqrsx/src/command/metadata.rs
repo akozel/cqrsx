@@ -1,60 +1,77 @@
-//! The metadata of a command: who caused it ([`Causation`]) and when it was issued, stored with every event it
-//! commits.
-use crate::{command::causation::Causation, task::attempt::TaskAttempt};
-use chrono::{SecondsFormat, Utc};
+//! What a caller may give with a command besides its id: the chain it continues and the application's metadata.
+use crate::{
+    command::causation::{CORRELATION_ID, Causation},
+    domain::command::CommandId,
+    task::attempt::TaskAttempt,
+};
+use serde_json::Value;
 use std::collections::HashMap;
 
-/// Event metadata key of when the command was issued: RFC 3339 in UTC with microseconds, so every value has the same
-/// width and sorts as text (`2026-10-17T09:12:03.123456Z`).
-pub const RECORDED_AT: &str = "recorded_at";
-
-/// Who issued a command, how it relates to earlier work ([`Causation`]: for a root the three ids are equal; a command
-/// a task issues inherits the task's correlation id and points its causation id at the task), plus when
-/// ([`RECORDED_AT`]). Its map ([`to_map`](Self::to_map)) travels through
-/// [`execute_with_metadata`](crate::command::CommandExecutor::execute_with_metadata) and is stored with every
-/// event the command commits; the core stamps the causation on the tasks it plans.
+/// What a caller may give with a command besides its id: the chain the command continues and the application's
+/// metadata.
+///
+/// By default the command starts a chain (its correlation id is its own id) and has no metadata. A command a task's
+/// handler issues continues the task's chain ([`from_task`](Self::from_task)): the task's correlation id. The
+/// application's entries ([`with_entries`](Self::with_entries)) are stored with every event the command commits; the
+/// framework neither reads them nor names their keys. The core stamps the command's causation on the tasks it plans.
 ///
 /// ```
-/// use cqrsx::command::metadata::{CommandMetadata, RECORDED_AT};
+/// use cqrsx::command::metadata::CommandMetadata;
 ///
-/// let metadata = CommandMetadata::root("ui");
-/// let map = metadata.to_map();
-/// assert_eq!(map["source"], "ui");
-/// assert_eq!(map["command_id"], map["correlation_id"]);
-/// assert_eq!(map[RECORDED_AT].len(), "2026-10-17T09:12:03.123456Z".len());
+/// let metadata = CommandMetadata::default();
+/// assert_eq!(metadata.correlation_id(), None);
+/// assert!(metadata.entries().is_empty());
+///
+/// let metadata = metadata.with_entries([("channel", "ui"), ("trace_id", "t-1")]);
+/// assert_eq!(metadata.entries()["channel"], "ui");
+/// assert_eq!(metadata.entries().len(), 2);
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CommandMetadata {
-    pub causation: Causation,
-    pub recorded_at: String,
+    correlation_id: Option<CommandId>,
+    entries: HashMap<String, String>,
 }
 
 impl CommandMetadata {
-    fn now() -> String {
-        Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
-    }
-
-    /// A command that starts a chain, issued by `source` (`"ui"` for the HTTP API).
-    pub fn root(source: impl Into<String>) -> Self {
-        Self {
-            causation: Causation::root(source),
-            recorded_at: Self::now(),
-        }
-    }
-
-    /// A command issued while handling `attempt` ([`Causation::from_task`]).
+    /// A command issued while handling `attempt`: continues the task's chain. A task without a valid correlation id
+    /// (made by hand, or by a producer outside the convention) starts its chain with its own task id.
     pub fn from_task(attempt: &TaskAttempt) -> Self {
+        let correlation_id = attempt
+            .metadata()
+            .get(CORRELATION_ID)
+            .and_then(Value::as_str)
+            .and_then(|id| id.parse::<CommandId>().ok())
+            .unwrap_or_else(|| CommandId::from(attempt.task_id()));
         Self {
-            causation: Causation::from_task(attempt),
-            recorded_at: Self::now(),
+            correlation_id: Some(correlation_id),
+            entries: HashMap::new(),
         }
     }
 
-    /// What every committed event stores: the four causation keys and [`RECORDED_AT`].
-    pub fn to_map(&self) -> HashMap<String, String> {
-        let mut map = self.causation.event_metadata();
-        map.insert(RECORDED_AT.to_owned(), self.recorded_at.clone());
-        map
+    /// Adds the application's metadata; a key given again replaces the earlier value.
+    #[must_use]
+    pub fn with_entries<K: Into<String>, V: Into<String>>(mut self, entries: impl IntoIterator<Item = (K, V)>) -> Self {
+        self.entries
+            .extend(entries.into_iter().map(|(key, value)| (key.into(), value.into())));
+        self
+    }
+
+    /// The chain the command continues; `None` when it starts one (its correlation id is then its own id).
+    pub fn correlation_id(&self) -> Option<CommandId> {
+        self.correlation_id
+    }
+
+    /// The application's metadata, stored with every event the command commits.
+    pub fn entries(&self) -> &HashMap<String, String> {
+        &self.entries
+    }
+
+    /// The causation of the command `command_id` issued with this metadata.
+    pub(crate) fn causation(&self, command_id: CommandId) -> Causation {
+        Causation {
+            command_id,
+            correlation_id: self.correlation_id.unwrap_or(command_id),
+        }
     }
 }
 
@@ -62,44 +79,75 @@ impl CommandMetadata {
 mod tests {
     use super::*;
     use crate::task::format::TaskFormat;
-    use std::collections::BTreeSet;
     use uuid::Uuid;
 
-    #[test]
-    fn ui_metadata_uses_one_id_for_all_three_roles_and_fixed_width_time() {
-        let metadata = CommandMetadata::root("ui");
-        let causation = &metadata.causation;
-        assert_eq!(causation.command_id, causation.correlation_id);
-        assert_eq!(causation.command_id, causation.causation_id);
-        assert_eq!(causation.source, "ui");
-        assert_eq!(metadata.recorded_at.len(), "2026-10-17T09:12:03.123456Z".len());
-        let map = metadata.to_map();
-        assert_eq!(
-            map.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-            BTreeSet::from(["causation_id", "command_id", "correlation_id", "recorded_at", "source"]),
-            "wire contract of events.metadata"
-        );
-        assert_eq!(map["command_id"], causation.command_id.to_string());
-        assert_eq!(map["source"], "ui");
-        assert_eq!(map["recorded_at"], metadata.recorded_at);
-    }
-
-    #[test]
-    fn task_metadata_inherits_correlation_and_points_causation_at_the_task() {
-        let correlation = Uuid::now_v7();
-        let task = TaskAttempt::try_new(
+    fn attempt(metadata: Value) -> TaskAttempt {
+        TaskAttempt::try_new(
             Uuid::new_v4(),
             TaskFormat::try_new("encore_record_ticket", 1).unwrap(),
             serde_json::json!({}),
-            serde_json::json!({ "correlation_id": correlation }),
+            metadata,
             1,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn a_default_command_starts_a_chain_and_has_no_entries() {
+        let metadata = CommandMetadata::default();
+        assert_eq!(metadata.correlation_id(), None);
+        assert!(metadata.entries().is_empty());
+        let id = CommandId::generate();
+        assert_eq!(
+            metadata.causation(id),
+            Causation {
+                command_id: id,
+                correlation_id: id,
+            }
+        );
+    }
+
+    #[test]
+    fn entries_add_pairs_replace_a_repeated_key_and_accumulate_over_calls() {
+        let metadata = CommandMetadata::default()
+            .with_entries([("channel", "ui"), ("trace_id", "t-1")])
+            .with_entries([("channel", "api")])
+            .with_entries([("tenant".to_owned(), "acme".to_owned())]);
+        assert_eq!(
+            metadata.entries(),
+            &HashMap::from([
+                ("channel".to_owned(), "api".to_owned()),
+                ("trace_id".to_owned(), "t-1".to_owned()),
+                ("tenant".to_owned(), "acme".to_owned()),
+            ])
+        );
+        assert_eq!(metadata.correlation_id(), None, "entries do not touch the chain");
+    }
+
+    #[test]
+    fn a_command_from_a_task_continues_the_chain_of_the_task() {
+        let correlation = CommandId::generate();
+        let task = attempt(serde_json::json!({ CORRELATION_ID: correlation.to_string(), "tenant": "t-1" }));
         let metadata = CommandMetadata::from_task(&task);
-        assert_eq!(metadata.causation.correlation_id, correlation);
-        assert_eq!(metadata.causation.causation_id, task.task_id());
-        assert_ne!(metadata.causation.command_id, correlation);
-        assert_eq!(metadata.causation.source, "task:encore_record_ticket");
-        assert_eq!(metadata.to_map()["source"], "task:encore_record_ticket");
+        assert_eq!(metadata.correlation_id(), Some(correlation));
+        assert!(metadata.entries().is_empty());
+        let command_id = CommandId::generate();
+        let causation = metadata.causation(command_id);
+        assert_eq!(causation.command_id, command_id);
+        assert_eq!(causation.correlation_id, correlation);
+        assert_ne!(causation.command_id, causation.correlation_id);
+    }
+
+    #[test]
+    fn a_task_without_a_valid_correlation_id_starts_the_chain_with_its_own_id() {
+        for metadata in [
+            serde_json::json!({}),
+            serde_json::json!({ CORRELATION_ID: 42 }),
+            serde_json::json!({ CORRELATION_ID: "not-a-uuid" }),
+        ] {
+            let task = attempt(metadata);
+            let causation = CommandMetadata::from_task(&task).causation(CommandId::generate());
+            assert_eq!(Uuid::from(causation.correlation_id), task.task_id());
+        }
     }
 }

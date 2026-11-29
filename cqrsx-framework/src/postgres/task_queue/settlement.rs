@@ -88,7 +88,7 @@ pub(super) async fn settle(
         WHERE o.id = owned.id AND owned.lease_until > clock_timestamp()
         RETURNING o.status
     "#).bind(task.attempt().task_id()).bind(task.lease().token()).bind(parameters.status).bind(milliseconds(parameters.delay, QueueRequestError::InvalidRetryDelay)?)
-        .bind(parameters.last_error.map(|reason| reason.chars().take(2048).collect::<String>()))
+        .bind(parameters.last_error.as_deref().map(crate::diagnostics::last_error))
         .fetch_optional(&queue.pool).await.map_err(|error| storage_error(&error, "settle"))?;
     let status = row
         .map(|row| row.try_get::<String, _>("status"))

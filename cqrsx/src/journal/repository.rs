@@ -1,7 +1,7 @@
 // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
@@ -34,6 +34,15 @@ pub trait EventRepository: Send + Sync {
         &self,
         aggregate_id: &str,
     ) -> impl Future<Output = Result<Option<SerializedSnapshot>, PersistenceError>> + Send;
+
+    /// The sequence of the event the command `command_id` committed on the aggregate `aggregate_id` of type `A`, if it
+    /// committed one. A command commits at most one event of an aggregate (the journal's unique key), wherever the
+    /// aggregate's snapshot stands.
+    fn sequence_of_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> impl Future<Output = Result<Option<usize>, PersistenceError>> + Send;
 
     /// Commits the updated aggregate and accompanying events.
     fn persist<A: Aggregate>(

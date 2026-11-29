@@ -64,6 +64,14 @@ impl Decide<Shelf> for ShelfCommand {
     }
 }
 
+/// The causation of a command that starts a chain.
+fn root(command_id: CommandId) -> Causation {
+    Causation {
+        command_id,
+        correlation_id: command_id,
+    }
+}
+
 /// Plans `per_item` tasks carrying the item of every put; refuses the item `refuse`.
 #[derive(Clone)]
 struct ShelfPlanner {
@@ -106,8 +114,8 @@ fn put(item: impl Into<String>) -> ShelfCommand {
 /// Checks that every outbox row of shelf `id` joins the event it was committed with, carries that event's
 /// item and has the id derived from that event's command; returns the numbers of events and of tasks.
 async fn tasks_match_their_events(pool: &PgPool, id: &str) -> (usize, usize) {
-    let events: Vec<(i64, Value, Value)> = sqlx::query_as(
-        "SELECT sequence, payload::jsonb, metadata::jsonb FROM events WHERE aggregate_type = $1 AND aggregate_id = $2 ORDER BY sequence",
+    let events: Vec<(i64, Value, Uuid)> = sqlx::query_as(
+        "SELECT sequence, payload::jsonb, command_id FROM events WHERE aggregate_type = $1 AND aggregate_id = $2 ORDER BY sequence",
     )
     .bind(Shelf::TYPE)
     .bind(id)
@@ -124,13 +132,12 @@ async fn tasks_match_their_events(pool: &PgPool, id: &str) -> (usize, usize) {
     .await
     .unwrap();
     for (task_id, sequence, payload) in &tasks {
-        let (_, event, metadata) = events
+        let (_, event, command_id) = events
             .iter()
             .find(|(event_sequence, _, _)| event_sequence == sequence)
             .unwrap_or_else(|| panic!("task {task_id} has no event {sequence}"));
         assert_eq!(payload["value"], event["item"], "the task carries its own event's item");
-        let metadata: HashMap<String, String> = serde_json::from_value(metadata.clone()).unwrap();
-        let causation = Causation::from_event_metadata(&metadata).unwrap().unwrap();
+        let causation = root(CommandId::from(*command_id));
         assert_eq!(
             *task_id,
             causation.task_id(Shelf::TYPE, id, &format(), 0),
@@ -180,8 +187,7 @@ async fn stress_two_nodes_publish_only_the_tasks_of_their_committed_decisions() 
     for index in 0..40 {
         let node = nodes[index % 2].clone();
         commands.spawn(async move {
-            let metadata = Causation::root("node").event_metadata();
-            node.execute_with_metadata(&"shared".into(), put(format!("v{index}")), metadata)
+            node.execute(&"shared".into(), CommandId::generate(), put(format!("v{index}")))
                 .await
         });
     }
@@ -218,9 +224,8 @@ async fn forty_parallel_commands_through_one_executor_each_publish_their_own_tas
     for index in 0..40 {
         let executor = executor.clone();
         commands.spawn(async move {
-            let metadata = Causation::root("ui").event_metadata();
             executor
-                .execute_with_metadata(&"hot".into(), put(format!("v{index}")), metadata)
+                .execute(&"hot".into(), CommandId::generate(), put(format!("v{index}")))
                 .await
         });
     }
@@ -240,9 +245,8 @@ async fn stress_a_dropped_command_commits_its_event_and_its_tasks_together_or_no
         let command = tokio::spawn({
             let executor = executor.clone();
             async move {
-                let metadata = Causation::root("ui").event_metadata();
                 executor
-                    .execute_with_metadata(&"dropped".into(), put(format!("dropped-{round}")), metadata)
+                    .execute(&"dropped".into(), CommandId::generate(), put(format!("dropped-{round}")))
                     .await
             }
         });
@@ -254,9 +258,8 @@ async fn stress_a_dropped_command_commits_its_event_and_its_tasks_together_or_no
         wait_until_finished(&db.pool, "written_events").await;
         let (events, tasks) = tasks_match_their_events(&db.pool, "dropped").await;
         assert_eq!(events, tasks, "round {round}: the event and its task, or neither");
-        let metadata = Causation::root("ui").event_metadata();
         executor
-            .execute_with_metadata(&"dropped".into(), put(format!("next-{round}")), metadata)
+            .execute(&"dropped".into(), CommandId::generate(), put(format!("next-{round}")))
             .await
             .expect("the lock was released and the next command commits");
         let (events, tasks) = tasks_match_their_events(&db.pool, "dropped").await;
@@ -266,7 +269,7 @@ async fn stress_a_dropped_command_commits_its_event_and_its_tasks_together_or_no
 }
 
 #[tokio::test]
-async fn refused_plans_write_nothing_and_a_plan_without_tasks_needs_no_causation() {
+async fn a_refused_plan_writes_nothing_and_a_plan_without_tasks_commits_its_event() {
     let db = Database::new().await;
     let planner = ShelfPlanner {
         per_item: 1,
@@ -274,24 +277,13 @@ async fn refused_plans_write_nothing_and_a_plan_without_tasks_needs_no_causation
     };
     let executor = shelves(&db.pool, 1, 3, planner);
     let before = database_state(&db.pool).await;
-    let metadata = Causation::root("ui").event_metadata();
     assert_eq!(
-        executor
-            .execute_with_metadata(&"s".into(), put("bad"), metadata.clone())
-            .await,
+        executor.execute(&"s".into(), CommandId::generate(), put("bad")).await,
         Err(CommandError::Unavailable),
         "a planner error refuses the command"
     );
-    let malformed = HashMap::from([("command_id".to_owned(), "cmd-1".to_owned())]);
-    assert_eq!(
-        executor
-            .execute_with_metadata(&"s".into(), put("good"), malformed.clone())
-            .await,
-        Err(CommandError::Unavailable),
-        "a causation that does not parse refuses a decision with tasks"
-    );
     assert_eq!(database_state(&db.pool).await, before);
-    // A decision its planner plans no task for: the same causation does not stand in its way.
+    // A decision its planner plans no task for.
     let untasked = shelves(
         &db.pool,
         1,
@@ -302,23 +294,31 @@ async fn refused_plans_write_nothing_and_a_plan_without_tasks_needs_no_causation
         },
     );
     let report = untasked
-        .execute_with_metadata(&"s".into(), put("quiet"), malformed)
+        .execute(&"s".into(), CommandId::generate(), put("quiet"))
         .await
         .unwrap();
-    assert!(report.tasks.is_empty(), "and lets a decision without tasks through");
+    assert!(report.tasks.is_empty(), "lets a decision without tasks through");
     assert_eq!(tasks_match_their_events(&db.pool, "s").await, (1, 0));
     db.close().await;
 }
 
 #[tokio::test]
-async fn without_causation_a_task_keeps_its_random_id_and_carries_no_stamp() {
+async fn a_task_planned_by_a_command_without_metadata_has_a_derived_id_and_names_the_command_as_its_command_and_chain() {
     let db = Database::new().await;
     let executor = shelves(&db.pool, 10, 1, ShelfPlanner::one_per_item());
-    let report = executor.execute(&"s".into(), put("plain")).await.unwrap();
+    let command_id = CommandId::generate();
+    let report = executor.execute(&"s".into(), command_id, put("plain")).await.unwrap();
     let id = report.tasks[0].id();
-    assert_eq!(id.get_version_num(), 4);
+    assert_eq!(id, root(command_id).task_id(Shelf::TYPE, "s", &format(), 0));
+    assert_eq!(id.get_version_num(), 5, "derived, not random");
     let saved = row(&db.pool, id).await;
-    assert_eq!(saved.get::<Value, _>("metadata"), json!({}));
+    assert_eq!(
+        saved.get::<Value, _>("metadata"),
+        json!({
+            "command_id": command_id.to_string(),
+            "correlation_id": command_id.to_string(),
+        })
+    );
     assert_eq!(saved.get::<Value, _>("payload"), json!({ "value": "plain" }));
     db.close().await;
 }
@@ -327,21 +327,18 @@ async fn without_causation_a_task_keeps_its_random_id_and_carries_no_stamp() {
 async fn the_same_command_id_twice_on_one_aggregate_publishes_once_and_writes_the_repeat_nowhere() {
     let db = Database::new().await;
     let executor = shelves(&db.pool, 10, 3, ShelfPlanner::one_per_item());
-    let metadata = Causation::root("ui").event_metadata();
-    executor
-        .execute_with_metadata(&"s".into(), put("a"), metadata.clone())
-        .await
-        .unwrap();
+    let command_id = CommandId::generate();
+    executor.execute(&"s".into(), command_id, put("a")).await.unwrap();
     let before = database_state(&db.pool).await;
-    // The aggregate accepts the second item, but its task has the first one's id: the outbox key refuses
-    // the whole statement, the event included.
+    // The aggregate would accept the second item, but the event of the command is among the events the load read: the
+    // attempt ends at once, nothing is decided or planned, no lookup is made, and neither an event nor a task is written.
     assert_eq!(
-        executor.execute_with_metadata(&"s".into(), put("b"), metadata.clone()).await,
-        Err(CommandError::Unavailable)
+        executor.execute(&"s".into(), command_id, put("b")).await,
+        Err(CommandError::Duplicate { sequence: 1 })
     );
     assert_eq!(database_state(&db.pool).await, before);
     // The same command id on another aggregate is another task.
-    executor.execute_with_metadata(&"t".into(), put("b"), metadata).await.unwrap();
+    executor.execute(&"t".into(), command_id, put("b")).await.unwrap();
     assert_eq!(tasks_match_their_events(&db.pool, "s").await, (1, 1));
     assert_eq!(tasks_match_their_events(&db.pool, "t").await, (1, 1));
     db.close().await;
@@ -350,8 +347,8 @@ async fn the_same_command_id_twice_on_one_aggregate_publishes_once_and_writes_th
 #[tokio::test]
 async fn a_plan_at_the_bind_limit_commits_and_one_more_task_is_refused_before_any_write() {
     let db = Database::new().await;
-    // Seven binds of the event, eleven per task, and five or six of a snapshot below 65 535.
-    for (interval, largest) in [(1_000, 5_957), (1, 5_956)] {
+    // Ten binds of the event, eleven per task, and five or six of a snapshot below 65 535.
+    for (interval, largest) in [(1_000, 5_956), (1, 5_956)] {
         let fits = shelves(
             &db.pool,
             interval,
@@ -362,10 +359,7 @@ async fn a_plan_at_the_bind_limit_commits_and_one_more_task_is_refused_before_an
             },
         );
         let id = format!("fits-{interval}");
-        let report = fits
-            .execute_with_metadata(&id, put("bulk"), Causation::root("ui").event_metadata())
-            .await
-            .unwrap();
+        let report = fits.execute(&id, CommandId::generate(), put("bulk")).await.unwrap();
         let ids: std::collections::HashSet<Uuid> = report.tasks.iter().map(NewTask::id).collect();
         assert_eq!(ids.len(), largest, "every task of one format has an id of its own");
         let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM transactional_outbox WHERE aggregate_id = $1")
@@ -386,11 +380,7 @@ async fn a_plan_at_the_bind_limit_commits_and_one_more_task_is_refused_before_an
         let before = database_state(&db.pool).await;
         assert_eq!(
             too_many
-                .execute_with_metadata(
-                    &format!("over-{interval}"),
-                    put("bulk"),
-                    Causation::root("ui").event_metadata()
-                )
+                .execute(&format!("over-{interval}"), CommandId::generate(), put("bulk"))
                 .await,
             Err(CommandError::Unavailable)
         );
@@ -407,14 +397,14 @@ async fn a_store_without_an_outbox_refuses_planned_tasks_and_writes_nothing() {
         .with_task_planner(ShelfPlanner::one_per_item());
     let before = database_state(&db.pool).await;
     assert_eq!(
-        planned
-            .execute_with_metadata(&"s".into(), put("a"), Causation::root("ui").event_metadata())
-            .await,
+        planned.execute(&"s".into(), CommandId::generate(), put("a")).await,
         Err(CommandError::Unavailable)
     );
     assert_eq!(database_state(&db.pool).await, before);
     let unplanned = StoreCommandExecutor::new(store(), 10, AggregateConflictRetryPolicy::default(), LockLimits::default());
-    let report = CommandExecutor::execute(&unplanned, &"s".into(), put("a")).await.unwrap();
+    let report = CommandExecutor::execute(&unplanned, &"s".into(), CommandId::generate(), put("a"))
+        .await
+        .unwrap();
     assert_eq!((report.events.len(), report.tasks.len()), (1, 0));
     db.close().await;
 }

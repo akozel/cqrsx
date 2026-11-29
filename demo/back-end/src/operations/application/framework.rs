@@ -97,7 +97,7 @@ impl ReadSideService<FrameworkReadSide> {
         let activity = cqrsx.dependency::<ActivityHub>().map_err(missing)?;
         let settings = cqrsx.settings();
         let limits = ReadSideLimits {
-            lag_cap: settings.lag_cap(),
+            lag_cap: settings.lag_cap().get(),
             max_pace: rebuild_pace.max_pace,
             status_timeout: settings.status_timeout(),
         };

@@ -3,7 +3,7 @@ use cqrsx::task::{Task, attempt::TaskAttempt, format::TaskFormat};
 use cqrsx::worker::{
     TaskHandler, TaskResult,
     adapter::{TaskAdapter, json::JsonTaskAdapter},
-    context::TaskContext,
+    context::{Executors, TaskCommand, TaskContext},
     dispatcher::TaskDispatcher,
     executor::{TaskExecutor, default_executor::DefaultTaskExecutor},
     queue::{
@@ -48,7 +48,7 @@ struct BorrowedHandler<'a> {
     original: &'a TaskAttempt,
 }
 impl TaskHandler<Payload> for BorrowedHandler<'_> {
-    async fn handle(&self, payload: Payload, ctx: &TaskContext) -> TaskResult {
+    async fn handle(&self, payload: Payload, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
         tokio::task::yield_now().await;
         assert!(std::ptr::eq(ctx.attempt(), self.original));
         assert_eq!(payload.value, "owned");
@@ -66,7 +66,7 @@ impl TaskAdapter for BorrowedAdapter<'_> {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![self.original.format().clone()]
     }
-    async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+    async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
         tokio::task::yield_now().await;
         assert!(std::ptr::eq(ctx.attempt(), self.original));
         self.state.fetch_add(1, Ordering::SeqCst);
@@ -84,6 +84,10 @@ fn attempt() -> TaskAttempt {
     )
     .unwrap()
 }
+fn command(ctx: &TaskContext) -> TaskCommand {
+    TaskCommand::new(ctx.attempt(), Executors::default())
+}
+
 /// A handler sees the attempt of its context, and the dispatcher hands on the attempt it got, without a copy.
 #[tokio::test]
 async fn native_invoke_and_dispatch_borrow_original_attempt_and_shared_state_through_pending() {
@@ -97,7 +101,10 @@ async fn native_invoke_and_dispatch_borrow_original_attempt_and_shared_state_thr
             state: AtomicUsize::new(0),
         };
         for _ in 0..2 {
-            assert_eq!(pending(TaskAdapter::invoke(&invoked, &ctx)).await, TaskResult::Done);
+            assert_eq!(
+                pending(TaskAdapter::invoke(&invoked, &ctx, command(&ctx))).await,
+                TaskResult::Done
+            );
         }
         assert_eq!(invoked.state.load(Ordering::SeqCst), 2);
         let dispatched = BorrowedAdapter {
@@ -117,7 +124,10 @@ async fn native_invoke_and_dispatch_borrow_original_attempt_and_shared_state_thr
             calls: &calls,
             original: ctx.attempt(),
         });
-        assert_eq!(pending(TaskAdapter::invoke(&invoked, &ctx)).await, TaskResult::Done);
+        assert_eq!(
+            pending(TaskAdapter::invoke(&invoked, &ctx, command(&ctx))).await,
+            TaskResult::Done
+        );
         let dispatched = JsonTaskAdapter::<Payload, _>::new(BorrowedHandler {
             calls: &calls,
             original: &original,
@@ -149,7 +159,7 @@ impl TaskAdapter for Adapter {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![TaskFormat::of::<Payload>()]
     }
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         tokio::task::yield_now().await;
         TaskResult::Done
     }
@@ -183,7 +193,7 @@ async fn one_standard_executor_accepts_different_concrete_adapter_types() {
 }
 struct OwnedHandler;
 impl TaskHandler<Payload> for OwnedHandler {
-    async fn handle(&self, payload: Payload, _: &TaskContext) -> TaskResult {
+    async fn handle(&self, payload: Payload, _: &TaskContext, _: TaskCommand) -> TaskResult {
         tokio::task::yield_now().await;
         payload.mutable.set(1);
         TaskResult::Done
@@ -199,7 +209,7 @@ async fn custom_adapter_converts_two_wire_versions_without_changing_routing() {
                 .map(|version| TaskFormat::try_new("custom_versioned", version).unwrap())
                 .collect()
         }
-        async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
             let task = ctx.attempt();
             let key = match task.format().task_version() {
                 1 => "old_value",

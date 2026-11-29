@@ -30,8 +30,8 @@ impl ConcertCommandRequest {
     }
 
     /// The command of the request, its text trimmed and checked (`400` otherwise); a booking and a cancellation are
-    /// set to the id the command is executed with (`command_id`).
-    pub fn into_command(self, command_id: Uuid) -> Result<ConcertCommand, ApiError> {
+    /// the fact `fact_id`, which is data of the command and not its id.
+    pub fn into_command(self, fact_id: Uuid) -> Result<ConcertCommand, ApiError> {
         let fan = |raw: &str| FanId::parse(raw).map_err(|e| ApiError::invalid(e.to_string()));
         Ok(match self {
             Self::AnnounceConcert { artist, city, date } => {
@@ -52,14 +52,13 @@ impl ConcertCommandRequest {
                 } else {
                     fan_name.trim().to_owned()
                 },
-                // The booking is its command: the booking id is the command id, the one fact the whole chain refers to.
-                booking_id: command_id,
+                // The one fact the whole chain refers to.
+                booking_id: fact_id,
             }),
             Self::CancelBooking { seat, fan_id } => ConcertCommand::CancelBooking(CancelBooking {
                 seat,
                 fan_id: fan(&fan_id)?,
-                // The cancellation is its command: the cancellation id is the command id.
-                cancellation_id: command_id,
+                cancellation_id: fact_id,
             }),
         })
     }
@@ -102,53 +101,48 @@ mod tests {
     }
 
     #[test]
-    fn booking_and_cancellation_ids_are_the_command_id() {
-        let command_id = Uuid::now_v7();
+    fn booking_and_cancellation_ids_are_the_fact_id_given() {
+        let fact_id = Uuid::now_v7();
         let book = ConcertCommandRequest::BookSeat {
             seat: "B4".into(),
             fan_id: "fox".into(),
             fan_name: "  ".into(),
         }
-        .into_command(command_id)
+        .into_command(fact_id)
         .unwrap();
-        assert!(
-            matches!(book, ConcertCommand::BookSeat(BookSeat { booking_id, ref fan_name, .. }) if booking_id == command_id && fan_name == "fox")
-        );
+        let ConcertCommand::BookSeat(booked) = book else {
+            panic!("a booking stays a booking");
+        };
+        assert_eq!((booked.booking_id, booked.fan_name.as_str()), (fact_id, "fox"));
         let cancel = ConcertCommandRequest::CancelBooking {
             seat: "B4".into(),
             fan_id: "fox".into(),
         }
-        .into_command(command_id)
+        .into_command(fact_id)
         .unwrap();
-        assert!(
-            matches!(cancel, ConcertCommand::CancelBooking(CancelBooking { cancellation_id, .. }) if cancellation_id == command_id)
-        );
+        let ConcertCommand::CancelBooking(cancelled) = cancel else {
+            panic!("a cancellation stays a cancellation");
+        };
+        assert_eq!(cancelled.cancellation_id, fact_id);
     }
 
     #[test]
     fn the_input_is_checked_and_trimmed() {
-        let command_id = Uuid::now_v7();
+        let fact_id = Uuid::now_v7();
         let bad_fan = ConcertCommandRequest::CancelBooking {
             seat: "B4".into(),
             fan_id: "Fox!".into(),
         };
-        assert!(
-            bad_fan
-                .into_command(command_id)
-                .unwrap_err()
-                .message
-                .contains("invalid fan id")
-        );
+        assert!(bad_fan.into_command(fact_id).unwrap_err().message.contains("invalid fan id"));
         let announce = |artist: &str, city: &str| ConcertCommandRequest::AnnounceConcert {
             artist: artist.into(),
             city: city.into(),
             date: NaiveDate::from_ymd_opt(2026, 11, 21).unwrap(),
         };
-        let blank = announce(" ", "Minsk").into_command(command_id).unwrap_err();
+        let blank = announce(" ", "Minsk").into_command(fact_id).unwrap_err();
         assert_eq!(blank.message, "artist and city must not be empty");
-        assert!(announce("Radiohead", "  ").into_command(command_id).is_err());
-        let ConcertCommand::AnnounceConcert(announced) = announce(" Radiohead ", " Minsk ").into_command(command_id).unwrap()
-        else {
+        assert!(announce("Radiohead", "  ").into_command(fact_id).is_err());
+        let ConcertCommand::AnnounceConcert(announced) = announce(" Radiohead ", " Minsk ").into_command(fact_id).unwrap() else {
             panic!("an announcement stays an announcement");
         };
         assert_eq!((announced.artist.as_str(), announced.city.as_str()), ("Radiohead", "Minsk"));
@@ -158,7 +152,7 @@ mod tests {
             fan_name: " Fox ".into(),
         };
         assert!(matches!(
-            named.into_command(command_id).unwrap(),
+            named.into_command(fact_id).unwrap(),
             ConcertCommand::BookSeat(BookSeat { ref fan_name, .. }) if fan_name == "Fox"
         ));
     }

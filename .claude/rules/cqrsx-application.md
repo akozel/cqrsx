@@ -5,10 +5,10 @@ paths:
 
 # Writing an application on cqrsx
 
-How application code uses cqrsx: its modules, aggregates, tasks, command ids and entry points. The demo follows these
-rules; a rule marked *checked* is enforced by the named test of `demo/back-end/tests/architecture.rs`. A decision about
-how an application uses cqrsx is written here as a rule in the same change, and a changed decision edits its rule. Rust
-code style is `.claude/rules/rust-style.md`.
+How application code uses cqrsx: its modules, aggregates, tasks, command ids, events and metadata, and entry points.
+The demo follows these rules; a rule marked *checked* is enforced by the named test of
+`demo/back-end/tests/architecture.rs`. A decision about how an application uses cqrsx is written here as a rule in the
+same change, and a changed decision edits its rule. Rust code style is `.claude/rules/rust-style.md`.
 
 ## Modules and layers
 
@@ -35,13 +35,38 @@ code style is `.claude/rules/rust-style.md`.
    `TaskPolicy::default()`.
 8. An application function returns data: domain or framework types, or a type of its own where it computes something
    (a sum, the worst state). It never builds the wire shape of a transport, such as the `json!` of an HTTP answer.
+18. A task handler runs one command at most, with the parameter `command: TaskCommand`: `command.execute::<A>(&id,
+    command)` takes it, so a second command does not compile. The id of the command is the id of the task, so a task
+    delivered again is answered `CommandError::Duplicate`, which `.into()` turns into done: an aggregate has no rule
+    against a repeated delivery. Two commands to two aggregates are two tasks planned from one event. What another
+    aggregate must react to is an event, whose reaction plans the next task; a rejection writes nothing, so nothing
+    follows it. A handler names no `Cqrsx` and no command executor. *Checked:*
+    `a_task_handler_names_no_other_way_to_run_a_command`.
 
 ## Command ids
 
-9. The id of a command that starts a chain is the argument of `cqrsx.source("ui").execute_with_id(command_id, &id, command)`,
-   chosen by an entry point that answers with it; `execute` generates one. A fact identified by its command gets the id
-   as an explicit line where the command is built (`booking_id: command_id`). The id keys the tracing of the chain and
-   the publication of its tasks (the same id twice on one aggregate publishes them once); it is not an idempotency key.
+9. The id of a command is the argument of `cqrsx.execute::<A>(&id, command_id, command)`, chosen by the entry point
+   that answers with it: the id its caller gave (over HTTP the header `Idempotency-Key`, read by `parse_command_id`)
+   or, when the caller gave none, `CommandId::generate()`. An aggregate applies a command once: the same id again on
+   the same aggregate writes nothing and is answered `CommandError::Duplicate`, whatever its rules would say to the repeat.
+   A repeat may be decided before it is recognised, so a decision has no effect but its result. An entry point
+   answers a duplicate as a command that was applied (`200` with `outcome: "duplicate"`), never as an error. A
+   rejected command wrote nothing, so the same id is decided again. The id of a fact a command records (`booking_id`,
+   `cancellation_id`) is data of the command: the entry point makes it apart from the command id and gives it where
+   the command is built. The id of a command a task handler runs is the id of its task, given by the framework (rule
+   18).
+
+## Events and metadata
+
+15. An application's own data about a command travels as metadata:
+    `cqrsx.with_metadata([("trace_id", trace_id)]).execute::<A>(..)`. Every event the command commits stores the pairs
+    as its `metadata`; the framework neither reads them nor names their keys. A label of the entry point, a tenant, a
+    trace id are such keys. The framework's data of an event (`command_id`, `correlation_id`, `recorded_at`) are its
+    fields: an application never puts them into the metadata and never reads them from it.
+16. Code that reads an event takes the framework's data from the event's fields. A view stamps its document with
+    `envelope.recorded_at`, never with a clock, so a rebuild gives the same document. A chain is followed by
+    `correlation_id`; a command that starts a chain is the one whose `command_id` equals its `correlation_id`; any
+    other was issued by a task handler, and its `command_id` is the id of its task.
 
 ## Presentation
 
@@ -51,8 +76,8 @@ code style is `.claude/rules/rust-style.md`.
 
     | Kind | What it does | Framework entry |
     |---|---|---|
-    | `commands` | changes the state | `cqrsx.source(..).execute::<A>(..)`, `execute_with_id` |
-    | `queries` | reads a projection | `cqrsx.view::<V>()` with `get`, `list`, `range` |
+    | `commands` | changes the state | `cqrsx.execute::<A>(..)`, `cqrsx.with_metadata(..)` |
+    | `queries` | reads a view | `cqrsx.view::<V>()` with `get`, `list`, `range` |
     | `history` | replays the journal | `cqrsx.history::<A>(..)` (`operation-utils`) |
     | `maintenance` | serves the read side | `cqrsx.views()`, `cqrsx.view::<V>().rebuild(..)` |
 
@@ -76,7 +101,7 @@ code style is `.claude/rules/rust-style.md`.
     `venue::Zone`), and a word an axum import takes gets the subject (`ConcertState` next to the extractor `State`). No
     presentation code holds `json!` except the one error shape (`shared/presentation/http/error.rs`).
 12. A conversion lives with its type, not in the handler: a request becomes a command by
-    `into_command(self, command_id) -> Result<_, ApiError>`, which also normalises the input (trim, non-empty); a
+    `into_command(self, fact_id) -> Result<_, ApiError>`, which also normalises the input (trim, non-empty); a
     response is built `From` the data of the application; an outcome becomes a status by `impl IntoResponse`. Business
     rules stay in the aggregate. An endpoint with a conversion or a check is a directory, `<action>.rs` (the handler)
     with `<action>/{request,response}.rs`; otherwise its types lie in the endpoint's file. A handler parses, calls and
@@ -99,3 +124,5 @@ code style is `.claude/rules/rust-style.md`.
     `InMemory` and the helpers exist only with that feature, so they lie only in test code (a `#[cfg(test)]` module or
     `tests/*`) and a production build cannot start in memory. The criterion is the framework's API rule in
     `doc/components.md`.
+17. Every command a test executes gets an id of its own, `CommandId::generate()`; a test that repeats an id on one
+    aggregate is a test of the duplicate.

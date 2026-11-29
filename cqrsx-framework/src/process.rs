@@ -4,74 +4,112 @@
 //! [`Cqrsx::stopping`] is cancelled: `cqrsx_framework::axum::server` (feature `axum`), a server of another protocol the
 //! application brings, or none.
 //!
-//! Requires a running Tokio runtime. The process observes the shutdown signal, shares one cancellation token and drains
-//! its components; the task runtime enforces its own drain budget, and the process imposes no inbound or cleanup
-//! timeout. Dropping a polled process cancels its token and detaches the task runtime task for independent drain,
-//! without guaranteeing inbound or resource cleanup. The parts are private: [`Builder::serve`] and [`Cqrsx::run`] are
-//! the way in, [`ServeError`] is what comes out, [`shutdown_signal`] is the signal.
+//! It runs on a Tokio runtime. The components share one cancellation token and the process waits for each to stop; the
+//! task runtime keeps its own budget for the stop, the server and the closing of the pools have none. A process dropped
+//! after it started cancels its token and leaves the task runtime to finish its stop on Tokio; nothing waits for the
+//! server or closes the pools then. The parts are private: [`Builder::serve`] and [`Cqrsx::run`] are
+//! the way in, [`ServeError`] and [`ProcessError`] are what comes out, each with its [`FailureCause`] and exit code,
+//! [`shutdown_signal`] is the signal.
 mod error;
 mod lifecycle;
 mod logging;
 
+pub use error::ProcessError;
+pub use logging::LoggingError;
+
 use crate::{
     Cqrsx,
     build::{BuildError, Builder},
-    setup::SetupError,
 };
 use cqrsx::{
     mutex::lock,
     worker::runtime::{TaskRuntimeError, prepare},
 };
 use lifecycle::run_with_processors;
-use std::{future::Future, io, net::SocketAddr, pin::Pin, sync::Arc};
+use std::{fmt, future::Future, io, net::SocketAddr, pin::Pin, process::ExitCode, sync::Arc};
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+/// What kind of failure stopped a process, and so whether starting it again can help: the supervisor (systemd,
+/// Kubernetes) sees it as the exit code, the application's log as the cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureCause {
+    /// A variable or the builder's choice of stores: the operator changes the environment; a new start repeats the
+    /// failure.
+    Configuration,
+    /// The code of the application found at assembly (a type registered twice, a second logger): a new build is needed;
+    /// a new start repeats the failure.
+    Defect,
+    /// A store, the address or a component of the running process: a new start may succeed.
+    Runtime,
+}
+
+impl FailureCause {
+    /// The exit code of `sysexits.h`: 78 (`EX_CONFIG`) for the configuration, 70 (`EX_SOFTWARE`) for a defect, 75
+    /// (`EX_TEMPFAIL`, try again later) for a runtime failure. Under systemd, `Restart=on-failure` with
+    /// `RestartPreventExitStatus=78 70 101` (101: a panic that reached `main`) restarts the process only after a
+    /// runtime failure.
+    pub fn exit_code(self) -> ExitCode {
+        ExitCode::from(match self {
+            Self::Configuration => 78,
+            Self::Defect => 70,
+            Self::Runtime => 75,
+        })
+    }
+}
+
+impl fmt::Display for FailureCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Configuration => "configuration",
+            Self::Defect => "defect",
+            Self::Runtime => "runtime",
+        })
+    }
+}
+
 /// Why a process did not start or stopped with a failure, as the process writes it: its logger, its settings or
-/// modules (`invalid configuration: …`), a store it could not open, its address, or its read side.
+/// modules (`invalid configuration: …` for a failure of the configuration), a store it could not open, its address, or
+/// the running process.
 #[derive(Debug, Error)]
 pub enum ServeError {
     #[error("logging setup failed: {0}")]
-    Logging(String),
+    Logging(#[from] LoggingError),
     #[error("{}", build_error_text(.0))]
     Build(#[from] BuildError),
     #[error("cannot bind {addr}: {source}")]
     Bind { addr: SocketAddr, source: io::Error },
     #[error(transparent)]
-    ReadSide(#[from] ReadSideStopped),
+    Process(#[from] ProcessError),
 }
 
-/// A setting, a module's variable, a URL or URI of a store, views without a durable journal and a journal or views
-/// without a store are an invalid configuration; the rest as it is. A key described twice with two values is not: the
-/// code of the modules (or of the framework) reads one key in two ways, which no value of a variable mends for good.
+impl ServeError {
+    /// What kind of failure it is. An address in use is a failure of the moment (the previous process has not let it go
+    /// yet); an address of another host or a port the process may not take is the configuration.
+    pub fn cause(&self) -> FailureCause {
+        match self {
+            Self::Logging(error) => error.cause(),
+            Self::Build(error) => error.cause(),
+            Self::Bind { source, .. } => match source.kind() {
+                io::ErrorKind::AddrNotAvailable | io::ErrorKind::PermissionDenied => FailureCause::Configuration,
+                _ => FailureCause::Runtime,
+            },
+            Self::Process(error) => error.cause(),
+        }
+    }
+
+    /// The exit code of the process for its supervisor: the code of [`cause`](Self::cause).
+    pub fn exit_code(&self) -> ExitCode {
+        self.cause().exit_code()
+    }
+}
+
+/// A failure of the configuration ([`BuildError::cause`]) reads `invalid configuration: …`; the rest as it is.
 fn build_error_text(error: &BuildError) -> String {
-    let invalid = match error {
-        BuildError::Settings(_)
-        | BuildError::Setup(SetupError::Invalid { .. })
-        | BuildError::ViewsWithoutJournal(_)
-        | BuildError::NoJournal
-        | BuildError::ViewsWithoutStore => true,
-        #[cfg(feature = "event-store-postgres")]
-        BuildError::DatabaseUrl { .. } => true,
-        #[cfg(feature = "projections-mongodb")]
-        BuildError::MongoDbUri { .. } => true,
-        BuildError::Setup(SetupError::Failed(_))
-        | BuildError::AggregateTwice(_)
-        | BuildError::ViewTwice(_)
-        | BuildError::ObserverTwice(_)
-        | BuildError::DescribedTwice { .. }
-        | BuildError::Policy(_)
-        | BuildError::Tasks(_) => false,
-        #[cfg(feature = "event-store-postgres")]
-        BuildError::MainPool(_) | BuildError::HistoryPool(_) | BuildError::ProjectionPool(_) => false,
-        #[cfg(feature = "projections-mongodb")]
-        BuildError::MongoDbClient(_) => false,
-    };
-    if invalid {
-        format!("invalid configuration: {error}")
-    } else {
-        error.to_string()
+    match error.cause() {
+        FailureCause::Configuration => format!("invalid configuration: {error}"),
+        FailureCause::Defect | FailureCause::Runtime => error.to_string(),
     }
 }
 
@@ -92,18 +130,14 @@ impl Builder {
         S: FnOnce(TcpListener, Arc<Cqrsx>) -> F,
         F: Future<Output = io::Result<()>>,
     {
-        logging::LoggingConfig::from_env()
-            .map_err(|error| ServeError::Logging(error.to_string()))?
-            .try_init()
-            .map_err(|error| ServeError::Logging(error.to_string()))?;
+        logging::LoggingConfig::from_env()?.try_init()?;
         let cqrsx = Arc::new(self.build().await?);
         let addr = cqrsx.settings().http_addr();
         let listener = TcpListener::bind(addr)
             .await
             .map_err(|source| ServeError::Bind { addr, source })?;
         tracing::info!("{} listening on {addr}", cqrsx.settings().application_name());
-        let inbound = server(listener, cqrsx.clone());
-        Ok(cqrsx.run(inbound, shutdown_signal()).await?)
+        Ok(cqrsx.run(server(listener, cqrsx.clone()), shutdown_signal()).await?)
     }
 }
 
@@ -137,33 +171,34 @@ async fn wait_for_signal(
 
 impl Cqrsx {
     /// Runs the framework next to the task runtime (over the framework's queue, the policies of the task types) and the
-    /// projection processors until `signal` or the framework is asked to stop. `inbound` is a server over the framework
+    /// projection processors until `signal` or the framework is asked to stop. `server` is a server over the framework
     /// that ends when [`stopping`](Cqrsx::stopping) is cancelled (`cqrsx_framework::axum::server` with the feature `axum`,
-    /// or a server the application brings), or [`no_server`](Cqrsx::no_server) for a process without one: an `inbound`
+    /// or a server the application brings), or [`no_server`](Cqrsx::no_server) for a process without one: a `server`
     /// that ends before the stop is a failure of the process, and the stop waits for it. `signal` ends the process
     /// ([`shutdown_signal`], or a test's future). Then the server stops taking requests, the task runtime drains, the
-    /// processors finish what is in flight and give their checkpoints back, and the pools close. A failure of the
-    /// server or the task runtime is logged; a panicking processor fails the process. The processors run once: a second
-    /// call runs the rest without them.
+    /// processors finish what is in flight and give their checkpoints back, and the pools close. The answer is `Ok` for
+    /// the stop by the signal or by the framework; a failure of the server (a panic of its future included), of the task
+    /// runtime, of the signal or of the read side (a panicking processor) stops the rest the same way, is logged and is
+    /// the answer. The processors run once, and a stopped framework does not start again: a later call ends at once.
     pub async fn run(
         &self,
-        inbound: impl Future<Output = io::Result<()>>,
+        server: impl Future<Output = io::Result<()>>,
         signal: impl Future<Output = io::Result<()>>,
-    ) -> Result<(), ReadSideStopped> {
+    ) -> Result<(), ProcessError> {
         let name = self.settings.application_name().to_owned();
         let shutdown = self.shutdown.clone();
         let processors = std::mem::take(&mut *lock(&self.processors, "framework processors"));
         let task_runtime = self.task_runtime(shutdown.clone());
-        let stopped = run_with_processors(inbound, task_runtime, processors, shutdown, signal).await;
-        if let Err(error) = &stopped.process {
+        let stopped = run_with_processors(server, task_runtime, processors, shutdown, signal).await;
+        if let Err(error) = &stopped {
             error.log(&format!("{name} stopped with an error"));
         }
         self.close().await;
         tracing::info!("{name} stopped");
-        stopped.read_side
+        stopped
     }
 
-    /// The `inbound` of [`run`](Cqrsx::run) for a process without a server: it waits for the framework to stop and answers
+    /// The `server` of [`run`](Cqrsx::run) for a process without a server: it waits for the framework to stop and answers
     /// `Ok`, so that the stop does not wait for a server that is not there.
     pub fn no_server(&self) -> impl Future<Output = io::Result<()>> + Send + 'static {
         let stopping = self.stopping();
@@ -183,19 +218,28 @@ impl Cqrsx {
             });
         };
         let (config, policies) = (self.settings.task_runtime().clone(), self.policies.clone());
-        Box::pin(prepare(self.journal.task_queue(), dispatcher, config, policies).run(shutdown))
+        Box::pin(prepare(self.stores.task_queue(), dispatcher, config, policies).run(shutdown))
     }
 
-    /// Closes the pools of a framework over PostgreSQL: the main pool, the history pool, the projection pool.
+    /// Closes the pools of a framework over PostgreSQL: the main pool, the projection pool, the history pool.
     async fn close(&self) {
-        self.journal.close().await;
+        self.stores.close().await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{memory::InMemory, settings::SettingsError, setup::SetupError, test_support::*};
+    #[cfg(feature = "projections-mongodb")]
+    use crate::mongodb::MongoDbOpenError;
+    #[cfg(feature = "event-store-postgres")]
+    use crate::postgres::PostgresOpenError;
+    use crate::{
+        memory::InMemory,
+        settings::{Settings, SettingsError},
+        setup::SetupError,
+        test_support::*,
+    };
     use cqrsx::projection::checkpoint::CheckpointStore;
     use std::{
         future::{pending, ready},
@@ -203,16 +247,20 @@ mod tests {
     };
 
     #[test]
-    fn startup_errors_read_as_the_process_wrote_them() {
-        let invalid = |variable: &str| SettingsError::Invalid {
-            variable: variable.to_owned(),
+    fn startup_errors_read_as_the_process_wrote_them_with_their_causes() {
+        use FailureCause::{Configuration, Defect, Runtime};
+        let invalid = |variable: &str| SettingsError::Variable {
+            name: variable.to_owned(),
             message: "must be positive".to_owned(),
         };
+        let bind = |kind, text: &str| ServeError::Bind {
+            addr: "127.0.0.1:8080".parse().unwrap(),
+            source: io::Error::new(kind, text),
+        };
         let errors = [
-            ServeError::Logging("unable to initialize process logger".into()),
             ServeError::Build(BuildError::Settings(invalid("ENCORE_SNAPSHOT_EVERY"))),
-            ServeError::Build(BuildError::Setup(SetupError::Invalid {
-                variable: "ENCORE_TICKET_LIMIT".into(),
+            ServeError::Build(BuildError::Setup(SetupError::Variable {
+                name: "ENCORE_TICKET_LIMIT".into(),
                 message: "must be positive".into(),
             })),
             ServeError::Build(BuildError::Setup(SetupError::failed(io::Error::other("no client")))),
@@ -223,30 +271,152 @@ mod tests {
                 second: "5".into(),
             }),
             ServeError::Build(BuildError::ViewsWithoutJournal("MongoDB")),
+            ServeError::Build(BuildError::ViewTypeTwice("Hall")),
             ServeError::Build(BuildError::NoJournal),
             ServeError::Build(BuildError::ViewsWithoutStore),
-            ServeError::Bind {
-                addr: "127.0.0.1:8080".parse().unwrap(),
-                source: io::Error::other("in use"),
-            },
-            ServeError::ReadSide(ReadSideStopped("projection processor halls panicked".into())),
+            bind(io::ErrorKind::AddrInUse, "in use"),
+            bind(io::ErrorKind::AddrNotAvailable, "not here"),
+            bind(io::ErrorKind::PermissionDenied, "a privileged port"),
+            ServeError::from(ProcessError::ReadSide(ReadSideStopped(
+                "projection processor halls panicked".into(),
+            ))),
+            ServeError::from(ProcessError::Server(io::Error::other("accept"))),
+            ServeError::from(ProcessError::ServerStopped),
+            ServeError::from(ProcessError::ServerPanicked),
+            ServeError::from(ProcessError::ShutdownSignal(io::Error::other("no handler"))),
+            ServeError::from(ProcessError::TaskRuntimeStopped),
         ];
-        assert_eq!(
-            errors.map(|error| error.to_string()),
-            [
-                "logging setup failed: unable to initialize process logger",
+        let read: Vec<(String, FailureCause)> = errors.iter().map(|error| (error.to_string(), error.cause())).collect();
+        let expected = [
+            (
                 "invalid configuration: ENCORE_SNAPSHOT_EVERY: must be positive",
-                "invalid configuration: ENCORE_TICKET_LIMIT: must be positive",
-                "no client",
+                Configuration,
+            ),
+            ("invalid configuration: ENCORE_TICKET_LIMIT: must be positive", Configuration),
+            ("no client", Runtime),
+            (
                 "the aggregate type `show` is registered twice: one executor per aggregate type",
-                "the key `ENCORE_TICKET_LIMIT` is described twice, as `4` and as `5`",
+                Defect,
+            ),
+            ("the key `ENCORE_TICKET_LIMIT` is described twice, as `4` and as `5`", Defect),
+            (
                 "invalid configuration: the views in MongoDB need the journal in PostgreSQL",
+                Configuration,
+            ),
+            (
+                "the view type `Hall` is registered twice: one view type, one aggregate type",
+                Defect,
+            ),
+            (
                 "invalid configuration: the framework has no journal: give the builder `event_store(..)`",
+                Configuration,
+            ),
+            (
                 "invalid configuration: the views have no store: give the builder `projections(..)`",
-                "cannot bind 127.0.0.1:8080: in use",
-                "the read side stopped: projection processor halls panicked",
+                Configuration,
+            ),
+            ("cannot bind 127.0.0.1:8080: in use", Runtime),
+            ("cannot bind 127.0.0.1:8080: not here", Configuration),
+            ("cannot bind 127.0.0.1:8080: a privileged port", Configuration),
+            ("the read side stopped: projection processor halls panicked", Runtime),
+            ("server failed", Runtime),
+            ("server terminated before shutdown", Runtime),
+            ("server panicked", Runtime),
+            ("failed to observe a shutdown signal", Runtime),
+            ("task runtime terminated before shutdown", Runtime),
+        ];
+        let expected: Vec<(String, FailureCause)> = expected.iter().map(|(text, cause)| (text.to_string(), *cause)).collect();
+        assert_eq!(read, expected);
+
+        let level = ServeError::from(logging::LoggingConfig::from_lookup(|_| Some("loud".into())).unwrap_err());
+        assert!(level.to_string().starts_with("logging setup failed: RUST_LOG: "), "{level}");
+        assert_eq!(level.cause(), Configuration);
+    }
+
+    /// The exit code of each cause is that of `sysexits.h`; the cause reads as one word in a log.
+    #[test]
+    fn every_cause_has_its_exit_code_and_its_word() {
+        use FailureCause::{Configuration, Defect, Runtime};
+        assert_eq!(
+            [Configuration, Defect, Runtime].map(|cause| (cause.exit_code(), cause.to_string())),
+            [
+                (ExitCode::from(78), "configuration".to_owned()),
+                (ExitCode::from(70), "defect".to_owned()),
+                (ExitCode::from(75), "runtime".to_owned()),
             ]
         );
+        let error = ServeError::Build(BuildError::NoJournal);
+        assert_eq!(error.exit_code(), Configuration.exit_code());
+        assert_eq!(ProcessError::ServerStopped.exit_code(), Runtime.exit_code());
+    }
+
+    /// A framework in memory with both modules, run with the server `server` makes and with `signal`, until it stops by
+    /// itself: its answer, after the processors gave their checkpoints back.
+    async fn stopped_with<I, S>(server: impl FnOnce(CancellationToken) -> I, signal: S) -> Result<(), ProcessError>
+    where
+        I: Future<Output = io::Result<()>>,
+        S: Future<Output = io::Result<()>>,
+    {
+        let (cqrsx, _) = framework().await;
+        let checkpoints = cqrsx.checkpoints().unwrap().clone();
+        let answer = tokio::time::timeout(Duration::from_secs(10), cqrsx.run(server(cqrsx.stopping()), signal))
+            .await
+            .expect("a failed component stops the process");
+        let rows = checkpoints.status(None).await.unwrap();
+        assert!(rows.iter().all(|row| row.owner.is_none()), "{rows:?}");
+        answer
+    }
+
+    /// A failed server, a server that ended before the stop and a signal that cannot be observed stop the process, and
+    /// the failure is the answer of `run`: a failure of the moment, which a new start may mend.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_component_stops_the_process_and_is_the_answer_of_run() {
+        let failed = stopped_with(|_| ready(Err(io::Error::other("accept"))), pending()).await;
+        assert!(matches!(failed, Err(ProcessError::Server(_))), "{failed:?}");
+        let ended = stopped_with(|_| ready(Ok(())), pending()).await;
+        assert!(matches!(ended, Err(ProcessError::ServerStopped)), "{ended:?}");
+        let until_stopped = |stopping: CancellationToken| async move {
+            stopping.cancelled().await;
+            Ok(())
+        };
+        let unobserved = stopped_with(until_stopped, ready(Err(io::Error::other("no handler")))).await;
+        assert!(matches!(unobserved, Err(ProcessError::ShutdownSignal(_))), "{unobserved:?}");
+        for answer in [failed, ended, unobserved] {
+            assert_eq!(answer.unwrap_err().cause(), FailureCause::Runtime);
+        }
+        let signalled = stopped_with(until_stopped, ready(Ok(()))).await;
+        assert!(signalled.is_ok(), "the signal stops it with `Ok`: {signalled:?}");
+    }
+
+    /// A processor that panics (here, its observer) stops the server and the task runtime, and the read side's failure
+    /// is the answer of `run`; the log names the process that stopped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panicking_processor_is_the_answer_of_run() {
+        struct Panicking;
+        impl cqrsx::projection::processor::observer::ProjectionObserver for Panicking {
+            fn lease(&self, _: cqrsx::projection::processor::observer::LeaseChange) {
+                panic!("a bug in an observer");
+            }
+        }
+        let cqrsx = memory_builder()
+            .module(shows)
+            .module(|_: &crate::setup::Setup| {
+                Ok(crate::module::Module::new("observer").observe_projections(|_| Arc::new(Panicking)))
+            })
+            .build()
+            .await
+            .unwrap();
+        let (answer, log) = capture(async {
+            tokio::time::timeout(Duration::from_secs(10), cqrsx.run(cqrsx.no_server(), pending()))
+                .await
+                .expect("the panic stops the process")
+        })
+        .await;
+        assert!(
+            matches!(&answer, Err(ProcessError::ReadSide(ReadSideStopped(message))) if message.contains("halls")),
+            "{answer:?}"
+        );
+        assert!(log.contains("stopped with an error"), "{log}");
     }
 
     /// A URL or URI of a store that does not parse is an invalid configuration too.
@@ -254,25 +424,29 @@ mod tests {
     fn an_unparsable_store_address_is_an_invalid_configuration() {
         #[cfg(feature = "event-store-postgres")]
         assert_eq!(
-            ServeError::from(BuildError::DatabaseUrl {
+            ServeError::from(BuildError::from(PostgresOpenError::Url {
                 variable: "SHOP_DATABASE_URL".into(),
                 source: sqlx::Error::Configuration("invalid port number".into()),
-            })
+            }))
             .to_string(),
             "invalid configuration: SHOP_DATABASE_URL: error with configuration: invalid port number"
         );
         #[cfg(feature = "projections-mongodb")]
         assert!(
-            ServeError::from(BuildError::MongoDbUri {
+            ServeError::from(BuildError::from(MongoDbOpenError::Uri {
                 variable: "SHOP_MONGODB_URI".into(),
                 source: ::mongodb::error::Error::custom("no scheme"),
-            })
+            }))
             .to_string()
             .starts_with("invalid configuration: SHOP_MONGODB_URI: ")
         );
         #[cfg(feature = "event-store-postgres")]
         assert_eq!(
-            ServeError::from(BuildError::MainPool(sqlx::Error::PoolTimedOut)).to_string(),
+            ServeError::from(BuildError::from(PostgresOpenError::Pool {
+                pool: "main",
+                source: sqlx::Error::PoolTimedOut,
+            }))
+            .to_string(),
             "cannot connect to PostgreSQL: pool timed out while waiting for an open connection"
         );
     }
@@ -298,7 +472,14 @@ mod tests {
                 let refused = serve().await.unwrap_err();
                 assert!(matches!(refused, ServeError::Bind { .. }), "{refused:?}");
                 assert!(refused.to_string().starts_with(&format!("cannot bind {addr}: ")), "{refused}");
-                assert!(matches!(serve().await, Err(ServeError::Logging(_))), "one logger per process");
+                assert_eq!(
+                    refused.cause(),
+                    FailureCause::Runtime,
+                    "the address may be free at the next start"
+                );
+                let second = serve().await.unwrap_err();
+                assert!(matches!(second, ServeError::Logging(_)), "one logger per process: {second:?}");
+                assert_eq!(second.cause(), FailureCause::Defect);
             });
             return;
         }
@@ -320,13 +501,12 @@ mod tests {
                 .unwrap(),
         );
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         let checkpoints = cqrsx.checkpoints().unwrap().clone();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let running = tokio::spawn({
+        let mut running = tokio::spawn({
             let cqrsx = cqrsx.clone();
             async move {
                 cqrsx
@@ -344,12 +524,194 @@ mod tests {
         })
         .await
         .expect("the task runtime ran the chain and the processor wrote the hall");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut running).await.is_err(),
+            "a process with views must live until its signal"
+        );
+        assert!(!cqrsx.stopping().is_cancelled(), "nothing but the signal stops it");
         stop.send(()).unwrap();
-        assert_eq!(running.await.unwrap(), Ok(()));
+        running.await.unwrap().unwrap();
         let rows = checkpoints.status(None).await.unwrap();
         assert!(
             rows.iter().all(|row| row.owner.is_none()),
             "the processors gave their checkpoints back: {rows:?}"
+        );
+    }
+
+    /// A process without views, the event store and the outbox alone, runs its tasks and lives until the signal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_process_without_views_runs_the_tasks_until_the_signal() {
+        let mailbox = Arc::new(Mailbox::default());
+        let cqrsx = Arc::new(
+            Cqrsx::with_settings(Settings::default())
+                .event_store(InMemory)
+                .module(shows_and_wallets_without_views)
+                .provide(mailbox.clone())
+                .build()
+                .await
+                .unwrap(),
+        );
+        cqrsx
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
+            .await
+            .unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut running = tokio::spawn({
+            let cqrsx = cqrsx.clone();
+            async move {
+                cqrsx
+                    .run(cqrsx.no_server(), async move {
+                        let _ = stopped.await;
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while mailbox.sent().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the task runtime ran the chain");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), &mut running).await.is_err(),
+            "a process without views must live until its signal"
+        );
+        assert!(!cqrsx.stopping().is_cancelled(), "nothing but the signal stops it");
+        stop.send(()).unwrap();
+        running.await.unwrap().unwrap();
+    }
+
+    /// `catch_up` took the processors: a `run` after it still runs the task runtime and lives until its signal, and the
+    /// signal stops it with `Ok`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_after_catch_up_runs_until_the_signal() {
+        let mailbox = Arc::new(Mailbox::default());
+        let cqrsx = Arc::new(
+            memory_builder()
+                .module(shows)
+                .module(wallets)
+                .provide(mailbox.clone())
+                .build()
+                .await
+                .unwrap(),
+        );
+        cqrsx
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
+            .await
+            .unwrap();
+        cqrsx.catch_up().await.unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let mut running = tokio::spawn({
+            let cqrsx = cqrsx.clone();
+            async move {
+                cqrsx
+                    .run(cqrsx.no_server(), async move {
+                        let _ = stopped.await;
+                        Ok(())
+                    })
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while mailbox.sent().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the task runtime ran the chain");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(500), &mut running).await.is_err(),
+            "a run after `catch_up` must live until its signal"
+        );
+        assert!(!cqrsx.stopping().is_cancelled(), "nothing but the signal stops it");
+        stop.send(()).unwrap();
+        let answer = tokio::time::timeout(Duration::from_secs(10), running)
+            .await
+            .expect("the signal stops it")
+            .unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+
+    /// A framework that a `run` stopped does not start again: the stop cancelled the shared token, so a later `run`
+    /// ends at once with `Ok`, even with a signal that never comes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stopped_framework_does_not_run_again() {
+        let (cqrsx, _) = framework().await;
+        let first = tokio::time::timeout(Duration::from_secs(10), cqrsx.run(cqrsx.no_server(), ready(Ok(()))))
+            .await
+            .expect("the signal stops the first run");
+        assert!(first.is_ok(), "{first:?}");
+        assert!(cqrsx.stopping().is_cancelled());
+        let second = tokio::time::timeout(Duration::from_secs(2), cqrsx.run(cqrsx.no_server(), pending()))
+            .await
+            .expect("a stopped framework ends the second run at once");
+        assert!(second.is_ok(), "{second:?}");
+    }
+
+    /// `Builder::serve` whole, in a process of its own: it binds the address of the settings, hands the listener to the
+    /// server and lives until a real SIGTERM, which stops it with `Ok`. The signal is sent again every 200 ms, as one
+    /// that comes before `shutdown_signal` has its handler is lost.
+    #[cfg(unix)]
+    #[test]
+    fn serve_runs_until_sigterm_in_an_isolated_process() {
+        use crate::test_support;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if test_support::scenario().is_some() {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                // The handler of the OS goes in before the first SIGTERM: an early one must not kill the process.
+                let _kept = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
+                let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let addr = free.local_addr().unwrap();
+                drop(free);
+                let served = Arc::new(AtomicBool::new(false));
+                let done = Arc::new(AtomicBool::new(false));
+                let sender = std::thread::spawn({
+                    let done = done.clone();
+                    move || {
+                        while !done.load(Ordering::SeqCst) {
+                            let _ = std::process::Command::new("kill")
+                                .args(["-TERM", &std::process::id().to_string()])
+                                .status();
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
+                    }
+                });
+                let text = addr.to_string();
+                let answer = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    Cqrsx::from_lookup("SHOP", move |name| (name == "SHOP_HTTP_ADDR").then(|| text.clone()))
+                        .event_store(InMemory)
+                        .projections(InMemory)
+                        .module(shows)
+                        .serve({
+                            let served = served.clone();
+                            move |listener, cqrsx| {
+                                assert_eq!(listener.local_addr().unwrap(), addr);
+                                served.store(true, Ordering::SeqCst);
+                                async move {
+                                    cqrsx.stopping().cancelled().await;
+                                    drop(listener);
+                                    Ok(())
+                                }
+                            }
+                        }),
+                )
+                .await;
+                done.store(true, Ordering::SeqCst);
+                sender.join().unwrap();
+                let answer = answer.expect("SIGTERM stops the process");
+                assert!(answer.is_ok(), "{answer:?}");
+                assert!(served.load(Ordering::SeqCst), "the server got the listener");
+            });
+            return;
+        }
+        test_support::isolated(
+            concat!(module_path!(), "::serve_runs_until_sigterm_in_an_isolated_process"),
+            "serve_sigterm",
+            |_| {},
         );
     }
 

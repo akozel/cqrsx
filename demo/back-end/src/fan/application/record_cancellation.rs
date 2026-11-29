@@ -7,7 +7,7 @@ use crate::{
 use cqrsx::{
     command::CommandError,
     task::Task,
-    worker::{TaskResult, context::TaskContext, task_handler},
+    worker::{TaskResult, context::TaskCommand, task_handler},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -41,16 +41,15 @@ impl RecordCancellationV1 {
     }
 }
 
-/// The ledger records the cancellation (DESIGN.md §1.6): R9 (already recorded) and R11 (already cancelled) mean
-/// "already done", a redelivery; R10 (the cancellation overtook its ticket) means "too early, retry"; a conflict and
-/// an unavailable ledger are retried. The command continues the task's causation chain.
+/// The ledger records the cancellation (DESIGN.md §1.6): R9 (the cancellation overtook its ticket) means "too early,
+/// retry"; a duplicate (the task delivered again) is done; a conflict and an unavailable ledger are retried. The
+/// command runs under the id of the task.
 #[task_handler]
-pub async fn record_cancellation(task: RecordCancellationV1, ctx: &TaskContext) -> TaskResult {
+pub async fn record_cancellation(task: RecordCancellationV1, command: TaskCommand) -> TaskResult {
     let ledger = task.ledger();
-    match ctx.execute::<Fan>(&ledger, task.command()).await {
-        Err(CommandError::Rejected(FanError::AlreadyRecorded { .. } | FanError::AlreadyCancelled { .. })) => TaskResult::done(),
+    match command.execute::<Fan>(&ledger, task.command()).await {
         Err(CommandError::Rejected(FanError::UnknownTicket { .. })) => TaskResult::retry("unknown_ticket"),
-        other => other.into(), // accepted: done; conflict, unavailable: retry
+        other => other.into(), // accepted or a duplicate: done; conflict, unavailable: retry
     }
 }
 
@@ -59,9 +58,9 @@ mod tests {
     use super::*;
     use crate::fan::application::{
         record_ticket::record_ticket,
-        test_support::{attempt, fans, ledger, steps, ticket},
+        test_support::{attempt, command, fans, ledger, ticket},
     };
-    use cqrsx::journal::AggregateStore;
+    use cqrsx::{domain::command::CommandId, journal::AggregateStore};
     use uuid::Uuid;
 
     fn cancellation(booking_id: Uuid) -> RecordCancellationV1 {
@@ -80,14 +79,13 @@ mod tests {
     async fn a_cancellation_that_overtook_its_ticket_is_retried_later() {
         let (fans, executor) = fans();
         let payload = cancellation(ticket().booking_id);
-        let result = record_cancellation
-            .call(payload.clone(), &steps(&fans, attempt(&payload, Uuid::now_v7())))
-            .await;
+        let attempt = attempt(&payload, Uuid::now_v7());
+        let result = record_cancellation.call(payload.clone(), command(&fans, &attempt)).await;
         match result {
             TaskResult::Retry { reason } => {
                 assert_eq!(reason.as_str(), "unknown_ticket");
             }
-            other => panic!("expected a retry (R10), got {other:?}"),
+            other => panic!("expected a retry (R9), got {other:?}"),
         }
         assert!(
             executor.take_published_tasks().is_empty(),
@@ -99,17 +97,25 @@ mod tests {
     async fn a_recorded_ticket_is_cancelled_and_the_refund_mail_task_published() {
         let (fans, executor) = fans();
         let ticket = ticket();
+        let recording = attempt(&ticket, Uuid::now_v7());
         assert_eq!(
-            record_ticket
-                .call(ticket.clone(), &steps(&fans, attempt(&ticket, Uuid::now_v7())))
-                .await,
+            record_ticket.call(ticket.clone(), command(&fans, &recording)).await,
             TaskResult::Done
         );
         executor.take_published_tasks();
         let payload = cancellation(ticket.booking_id);
-        let delivery = steps(&fans, attempt(&payload, Uuid::now_v7()));
-        assert_eq!(record_cancellation.call(payload.clone(), &delivery).await, TaskResult::Done);
-        assert_eq!(executor.store().load_events(ledger().as_str()).await.unwrap().len(), 2);
+        let delivery = attempt(&payload, Uuid::now_v7());
+        assert_eq!(
+            record_cancellation.call(payload.clone(), command(&fans, &delivery)).await,
+            TaskResult::Done
+        );
+        let events = executor.store().load_events(ledger().as_str()).await.unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!(
+            events[1].command_id,
+            CommandId::from(delivery.task_id()),
+            "the step's command has the id of its task"
+        );
         let refunds = executor.take_published_tasks();
         assert_eq!(
             refunds.iter().map(|task| task.format().to_string()).collect::<Vec<_>>(),
@@ -120,11 +126,15 @@ mod tests {
             serde_json::json!(payload.cancellation_id)
         );
         assert_eq!(refunds[0].payload()["amount"], 80);
-        assert_eq!(record_cancellation.call(payload, &delivery).await, TaskResult::Done);
+        assert_eq!(refunds[0].metadata()["command_id"], serde_json::json!(delivery.task_id()));
+        assert_eq!(
+            record_cancellation.call(payload, command(&fans, &delivery)).await,
+            TaskResult::Done
+        );
         assert_eq!(
             executor.store().load_events(ledger().as_str()).await.unwrap().len(),
             2,
-            "R11: already cancelled"
+            "the second delivery is a duplicate of the first command"
         );
         assert!(executor.take_published_tasks().is_empty(), "and no second refund");
     }

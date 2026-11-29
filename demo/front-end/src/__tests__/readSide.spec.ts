@@ -11,7 +11,7 @@ import EncorePanel from '../components/app/EncorePanel.vue'
 import ActivityFeed from '../components/xray/ActivityFeed.vue'
 import MongoPanel from '../components/xray/MongoPanel.vue'
 import { useRebuildStore } from '../stores/rebuild'
-import { useCommandsStore } from '../stores/commands'
+import { newCommandId, useCommandsStore } from '../stores/commands'
 import { useConcertsStore } from '../stores/concerts'
 import { useActivityStore } from '../stores/activity'
 import { useXrayStore } from '../stores/xray'
@@ -123,7 +123,7 @@ describe('commands wait for the feed', () => {
   it('an accepted command does not read the hall at once; a fallback refresh follows a second later', async () => {
     vi.useFakeTimers()
     stubFetch((url) => {
-      if (url.endsWith('/commands')) return reply(200, { outcome: 'accepted' })
+      if (url.endsWith('/commands')) return reply(201, { outcome: 'accepted' })
       if (url === '/api/concerts') return reply(200, [])
       return reply(404, null)
     })
@@ -200,6 +200,77 @@ describe('Encore panel', () => {
   })
 })
 
+describe('command ids', () => {
+  const book = { type: 'BookSeat', seat: 'A1', fan_id: 'fox', fan_name: 'Fox' } as const
+  const keyOf = (init?: RequestInit) => (init?.headers as Record<string, string>)['Idempotency-Key']
+  const keys = () => (fetch as unknown as { mock: { calls: [string, RequestInit][] } }).mock.calls.map(([, init]) => keyOf(init))
+
+  it('every user action sends a UUID of its own in Idempotency-Key', async () => {
+    vi.useFakeTimers()
+    stubFetch((url) => (url.endsWith('/commands') ? reply(201, { outcome: 'accepted' }) : reply(200, [])))
+    const commands = useCommandsStore()
+    await commands.send('c-1', book)
+    await commands.send('c-1', book)
+    const [first, second] = keys()
+    expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    expect(second).toMatch(/^[0-9a-f]{8}-/)
+    expect(first).not.toBe(second)
+  })
+
+  it('a network error is retried once with the same id and the retry answers', async () => {
+    vi.useFakeTimers()
+    let attempts = 0
+    stubFetch((url) => {
+      if (!url.endsWith('/commands')) return reply(200, [])
+      if (++attempts === 1) throw new TypeError('network down')
+      return reply(201, { outcome: 'accepted' })
+    })
+    const sent = useCommandsStore().send('c-1', book)
+    await vi.advanceTimersByTimeAsync(1000)
+    const response = await sent
+    expect(response.outcome).toBe('accepted')
+    const [first, retry] = keys()
+    expect(retry).toBe(first)
+    expect(calls.filter((c) => c.includes('/commands'))).toHaveLength(2)
+  })
+
+  it('a second network error is backend_down', async () => {
+    vi.useFakeTimers()
+    stubFetch((url) => {
+      if (url.endsWith('/commands')) throw new TypeError('network down')
+      return reply(200, [])
+    })
+    const commands = useCommandsStore()
+    const sent = commands.send('c-1', book)
+    await vi.advanceTimersByTimeAsync(1000)
+    const response = await sent
+    expect([response.outcome, response.error?.code]).toEqual(['error', 'backend_down'])
+    expect(calls.filter((c) => c.includes('/commands'))).toHaveLength(2)
+    expect(commands.toasts.at(-1)).toMatchObject({ kind: 'error', code: 'backend_down' })
+  })
+
+  it('a duplicate is a command that was applied: the same toast and signal as an accepted one', async () => {
+    vi.useFakeTimers()
+    stubFetch((url) => (url.endsWith('/commands') ? reply(200, { outcome: 'duplicate' }) : reply(200, [])))
+    const commands = useCommandsStore()
+    await commands.send('c-1', book)
+    expect(commands.signal.phase).toBe('accepted')
+    expect(commands.toasts.at(-1)).toMatchObject({ kind: 'success', text: 'BookSeat A1' })
+    expect(commands.lastOutcome['c-1:A1']).toBe('accepted')
+  })
+
+  it('the id is a version 4 UUID with and without crypto.randomUUID (an insecure context has none)', () => {
+    const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    expect([newCommandId(), newCommandId()]).toEqual([expect.stringMatching(v4), expect.stringMatching(v4)])
+    expect(newCommandId()).not.toBe(newCommandId())
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })
+    const [first, second] = [newCommandId(), newCommandId()]
+    expect(first).toMatch(v4)
+    expect(second).toMatch(v4)
+    expect(first).not.toBe(second)
+  })
+})
+
 describe('feed and X-ray', () => {
   const entry = (type: string, fields: Record<string, unknown>, id: number): ActivityEntry => ({
     id,
@@ -221,14 +292,42 @@ describe('feed and X-ray', () => {
     ]
     const text = mount(ActivityFeed, { global: { plugins: [i18n()] } }).text()
     for (const part of [
-      'projection.applied: concert_halls/c-1 #7 (+2)',
+      'read model updated: concert_halls/c-1 #7 (+2)',
       'fan_wallets/f:c · connection · failures in a row: 2',
       'concert_halls/c-1 · events: 9 · healed a gap',
-      'projection.lease_changed: concert_halls · lost · backend',
+      'checkpoint lease: concert_halls · lost · backend',
       'documents: 4 · events: 12 · pace_ms 80',
-      'rebuild.finished: documents: 4 · 50 ms',
+      'Encore! finished: documents: 4 · 50 ms',
     ])
       expect(text).toContain(part)
+  })
+
+  it('labels a command that was applied before with the number of its event, in both languages', () => {
+    stubFetch(() => undefined)
+    const activity = useActivityStore()
+    activity.entries = [
+      entry('command.duplicate', { command_type: 'BookSeat', aggregate_type: 'Concert', aggregate_id: 'c-1', sequence: 2 }, 2),
+      entry('command.accepted', { command_type: 'BookSeat', aggregate_type: 'Concert', aggregate_id: 'c-1' }, 1),
+    ]
+    const en = mount(ActivityFeed, { global: { plugins: [i18n()] } }).text()
+    expect(en).toContain('command already applied: BookSeat Concert/c-1 · #2')
+    expect(en).toContain('command accepted: BookSeat Concert/c-1')
+    expect(en).toContain('🔁')
+    const ru = mount(ActivityFeed, { global: { plugins: [i18n('ru')] } }).text()
+    expect(ru).toContain('команда уже применена: BookSeat Concert/c-1 · #2')
+  })
+
+  it('a command a task issued is dimmed: its id differs from the id of its chain', () => {
+    stubFetch(() => undefined)
+    const activity = useActivityStore()
+    const command = { command_type: 'RecordTicket', aggregate_type: 'Fan', aggregate_id: 'fox:c-1' }
+    activity.entries = [
+      entry('command.accepted', { ...command, command_id: 'c-2', correlation_id: 'c-1' }, 3),
+      entry('command.accepted', { ...command, command_id: 'c-1', correlation_id: 'c-1' }, 2),
+      entry('task.attempt.started', { format: 'encore_record_ticket', attempt: 1, task_id: 't-1', correlation_id: 'c-1' }, 1),
+    ]
+    const lines = mount(ActivityFeed, { global: { plugins: [i18n()] } }).findAll('li')
+    expect(lines.map((line) => line.classes().includes('opacity-60'))).toEqual([true, false, false])
   })
 
   it('the checkpoints tab names a document by projection and aggregate type', () => {

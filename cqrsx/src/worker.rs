@@ -16,19 +16,23 @@ use crate::{
     command::CommandError,
     domain::rejection::Rejection,
     task::Task,
-    worker::{context::TaskContext, dependencies::DependencyId},
+    worker::{
+        context::{TaskCommand, TaskContext},
+        dependencies::DependencyId,
+    },
 };
 pub use cqrsx_macros::task_handler;
 use serde::de::DeserializeOwned;
 use std::{fmt, future::Future};
 
-/// Application-owned operation receiving its decoded durable DTO and the context of its attempt
-/// ([`TaskContext`]: the attempt, the pause of its retry, the dependencies, the command executors).
+/// Application-owned operation receiving its decoded durable DTO, the context of its attempt ([`TaskContext`]: the
+/// attempt, the pause of its retry, the dependencies) and the one command it may run ([`TaskCommand`]).
 ///
-/// Write it as a function with [`#[task_handler]`](crate::worker::task_handler): the attribute implements this trait and lists
-/// the function's dependencies. By hand, implement it with an ordinary `async fn`, without `#[async_trait]`; the
-/// native future must be `Send`. Business validation, DTO conversion, the classification of the outcome
-/// ([`TaskResult`]) and safe reasons remain with the handler; the pause before a retry is the policy's.
+/// Write it as a function with [`#[task_handler]`](crate::worker::task_handler): the attribute implements this trait
+/// and lists the function's dependencies; a function that runs no command leaves the `TaskCommand` parameter out. By
+/// hand, implement it with an ordinary `async fn`, without `#[async_trait]`; the native future must be `Send`.
+/// Business validation, DTO conversion, the classification of the outcome ([`TaskResult`]) and safe reasons remain
+/// with the handler; the pause before a retry is the policy's.
 ///
 /// One handler serves every worker of the runtime, concurrently and after a worker's restart: it is `Send + Sync`
 /// and keeps no state of its own beyond what is safe to share (a client, a pool, a counter behind a lock). Payloads
@@ -41,7 +45,7 @@ use std::{fmt, future::Future};
 /// Holding non-Send state across an await is rejected:
 /// ```compile_fail
 /// use cqrsx::task::Task;
-/// use cqrsx::worker::{TaskHandler, TaskResult, context::TaskContext};
+/// use cqrsx::worker::{TaskHandler, TaskResult, context::{TaskCommand, TaskContext}};
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Serialize, Deserialize)]
@@ -52,7 +56,7 @@ use std::{fmt, future::Future};
 /// }
 /// struct Handler;
 /// impl TaskHandler<Payload> for Handler {
-///     async fn handle(&self, _: Payload, _: &TaskContext) -> TaskResult {
+///     async fn handle(&self, _: Payload, _: &TaskContext, _: TaskCommand) -> TaskResult {
 ///         let state = std::rc::Rc::new(());
 ///         std::future::pending::<()>().await;
 ///         drop(state);
@@ -75,11 +79,18 @@ use std::{fmt, future::Future};
 ///
 /// ```
 /// use cqrsx::{
+///     command::{CommandError, CommandExecutor, CommitReport, metadata::CommandMetadata},
+///     domain::{aggregate::Aggregate, command::{CommandId, Decide}, event::Events, rejection::Rejection},
 ///     task::{Task, attempt::TaskAttempt},
-///     worker::{TaskHandler, TaskResult, context::TaskContext, dependencies::DependencyId, task_handler},
+///     worker::{
+///         TaskHandler, TaskResult,
+///         context::{Executors, TaskCommand, TaskContext},
+///         dependencies::DependencyId,
+///         task_handler,
+///     },
 /// };
 /// use serde::{Deserialize, Serialize};
-/// use std::time::Duration;
+/// use std::{sync::Arc, time::Duration};
 ///
 /// #[derive(Serialize, Deserialize, Task)]
 /// #[task(name = "send_e_ticket", version = 1)]
@@ -111,6 +122,52 @@ use std::{fmt, future::Future};
 /// let ctx = TaskContext::new(attempt, Duration::from_secs(1));
 /// let result = block_on(send_e_ticket.call(SendETicket { seat: "B4".into() }, &ctx, &Refusing));
 /// assert_eq!(result, TaskResult::retry("mail_unavailable"));
+///
+/// // A handler that runs a command takes `TaskCommand` by value and consumes it: the command has the id of the task,
+/// // so a task delivered again is a duplicate, which `.into()` turns into done.
+/// #[task_handler]
+/// async fn record_delivery(task: SendETicket, command: TaskCommand) -> TaskResult {
+///     command.execute::<Delivery>(&task.seat, Delivered).await.into()
+/// }
+///
+/// let executors = Executors::default().register::<Delivery, _>(Arc::new(Accepting))?;
+/// let attempt = TaskAttempt::try_first(&SendETicket { seat: "B4".into() }, serde_json::json!({}))?;
+/// let command = TaskCommand::new(&attempt, executors);
+/// let result = block_on(record_delivery.call(SendETicket { seat: "B4".into() }, command));
+/// assert_eq!(result, TaskResult::done());
+/// # #[derive(Default, Serialize, Deserialize)]
+/// # struct Delivery;
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// # struct Delivered;
+/// # impl Events for Delivered {
+/// #     fn event_type(&self) -> &'static str { "Delivered" }
+/// #     fn event_version(&self) -> &'static str { "1" }
+/// # }
+/// # #[derive(Debug, thiserror::Error, Rejection)]
+/// # enum Refused {
+/// #     #[error("refused")]
+/// #     Refused,
+/// # }
+/// # impl Decide<Delivery> for Delivered {
+/// #     fn decide(self, _: &Delivery, _: &()) -> Result<Delivered, Refused> { Ok(Delivered) }
+/// # }
+/// # impl Aggregate for Delivery {
+/// #     const TYPE: &'static str = "Delivery";
+/// #     type Id = String;
+/// #     type Command = Delivered;
+/// #     type Event = Delivered;
+/// #     type Rejection = Refused;
+/// #     type Rules = ();
+/// #     fn apply(&mut self, _: Delivered) {}
+/// # }
+/// # struct Accepting;
+/// # impl CommandExecutor<Delivery> for Accepting {
+/// #     async fn execute_with_metadata(
+/// #         &self, _: &String, _: CommandId, _: Delivered, _: CommandMetadata,
+/// #     ) -> Result<CommitReport<Delivery>, CommandError<Refused>> {
+/// #         Ok(CommitReport::default())
+/// #     }
+/// # }
 /// # fn block_on<F: std::future::Future>(future: F) -> F::Output {
 /// #     tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(future)
 /// # }
@@ -161,8 +218,9 @@ where
     /// the function's dependency parameters here.
     const DEPENDENCIES: &'static [DependencyId] = &[];
 
-    /// Perform one repeat-safe operation; the executor settles its result.
-    fn handle(&self, task: T, ctx: &TaskContext) -> impl Future<Output = TaskResult> + Send;
+    /// Perform one repeat-safe operation; the executor settles its result. `command` is the one command of the task
+    /// ([`TaskCommand`]); a handler that runs none drops it.
+    fn handle(&self, task: T, ctx: &TaskContext, command: TaskCommand) -> impl Future<Output = TaskResult> + Send;
 }
 
 /// What a task handler answers for one attempt: done, try again, or stop.
@@ -217,15 +275,16 @@ impl fmt::Display for TaskResult {
     }
 }
 
-/// The answer of a command a task issued ([`TaskContext::execute`](crate::worker::context::TaskContext::execute)) as the
-/// task's result: accepted is done; a conflict and an unavailable store are retried, with the reasons `conflict` and
-/// `unavailable`; a rejection fails the task with the rejection's code. A handler matches the rejections that mean
-/// "already done" or "too early" first and converts the rest.
+/// The answer of the command of a task ([`TaskCommand::execute`](crate::worker::context::TaskCommand::execute)) as the
+/// task's result: accepted and a command applied before ([`CommandError::Duplicate`]) are done; a conflict and an
+/// unavailable store are retried, with the reasons `conflict` and `unavailable`; a rejection fails the task with the
+/// rejection's code. A handler matches the rejections that mean "too early" first and converts the rest.
 impl<T, E: Rejection> From<Result<T, CommandError<E>>> for TaskResult {
     fn from(answer: Result<T, CommandError<E>>) -> Self {
         match answer {
             Ok(_) => Self::Done,
             Err(CommandError::Rejected(rejection)) => Self::fail(rejection.code()),
+            Err(CommandError::Duplicate { .. }) => Self::Done,
             Err(CommandError::Conflict) => Self::retry("conflict"),
             Err(CommandError::Unavailable) => Self::retry("unavailable"),
         }
@@ -273,11 +332,12 @@ mod tests {
 
     #[test]
     fn the_answer_of_a_command_becomes_done_a_retry_with_the_old_reasons_or_a_failure_with_its_code() {
-        let answers: [Result<u8, CommandError<SoldOut>>; 4] = [
+        let answers: [Result<u8, CommandError<SoldOut>>; 5] = [
             Ok(7),
             Err(CommandError::Rejected(SoldOut)),
             Err(CommandError::Conflict),
             Err(CommandError::Unavailable),
+            Err(CommandError::Duplicate { sequence: 4 }),
         ];
         assert_eq!(
             answers.map(TaskResult::from),
@@ -286,6 +346,7 @@ mod tests {
                 TaskResult::fail("sold_out"),
                 TaskResult::retry("conflict"),
                 TaskResult::retry("unavailable"),
+                TaskResult::Done,
             ]
         );
     }

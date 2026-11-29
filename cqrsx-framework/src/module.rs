@@ -48,8 +48,8 @@ pub(crate) struct TaskEntry {
 /// - what the handlers depend on, by type ([`provide`](Self::provide));
 /// - the observers of every command and every processor of the framework ([`observe_commands`](Self::observe_commands),
 ///   [`observe_projections`](Self::observe_projections)), e.g. for an activity feed;
-/// - its endpoints, in the type of the server that serves them ([`endpoints`](Self::endpoints); with the feature `axum`
-///   `routes`).
+/// - its endpoints, in the type of the server that serves them ([`endpoints`](Self::endpoints));
+/// - with the feature `axum`, its routes (`routes`), merged into one router when the framework is assembled.
 #[must_use = "a module takes effect once its root returns it to the framework's builder"]
 pub struct Module {
     pub(crate) name: &'static str,
@@ -60,6 +60,9 @@ pub struct Module {
     pub(crate) command_observers: Vec<Arc<dyn AnyCommandObserver>>,
     pub(crate) projection_observers: Vec<ProjectionObserverFactory>,
     pub(crate) endpoints: Vec<Box<dyn Any + Send + Sync>>,
+    /// The routes of the module, merged into one router when the framework is assembled.
+    #[cfg(feature = "axum")]
+    pub(crate) routes: Vec<::axum::Router<Arc<crate::Cqrsx>>>,
 }
 
 // By hand: the registrations hold closures and trait objects; they print as what they name.
@@ -89,6 +92,8 @@ impl Module {
             command_observers: Vec::new(),
             projection_observers: Vec::new(),
             endpoints: Vec::new(),
+            #[cfg(feature = "axum")]
+            routes: Vec::new(),
         }
     }
 
@@ -103,8 +108,7 @@ impl Module {
         self.aggregates.push(AggregateEntry {
             id: TypeId::of::<A>(),
             name: A::TYPE,
-            rules: Some(Box::new(rules)),
-            install: Cqrsx::install_aggregate::<A>,
+            install: Box::new(move |cqrsx| cqrsx.install_aggregate::<A>(rules)),
         });
         self
     }
@@ -112,6 +116,8 @@ impl Module {
     /// The view `V` of the aggregate `A`, fed from the journal of `A` under its name.
     pub fn view<V: View<A> + PartialEq + 'static, A: Aggregate + 'static>(mut self) -> Self {
         self.views.push(ViewEntry {
+            id: TypeId::of::<V>(),
+            type_name: std::any::type_name::<V>(),
             name: V::NAME,
             install: Cqrsx::install_view::<V, A>,
         });
@@ -156,25 +162,30 @@ impl Module {
         self
     }
 
-    /// The endpoints of the module in the type of the server that serves them: the routes of axum
-    /// ([`Module::routes`], feature `axum`), or those of a server of another protocol the application brings; the
-    /// framework keeps them in the order of registration for [`Cqrsx::endpoints`].
+    /// The endpoints of the module in the type of the server that serves them: those of a server of a protocol the
+    /// application brings (gRPC, MQTT); the framework keeps them in the order of registration for [`Cqrsx::endpoints`].
+    /// The routes of axum are not among them: they have [`Module::routes`] (feature `axum`).
     pub fn endpoints<T: Any + Send + Sync>(mut self, endpoints: T) -> Self {
         self.endpoints.push(Box::new(endpoints));
         self
     }
 }
 
-/// A registered aggregate type: its rules until its executor takes them, and how the framework installs it.
+/// The installation of one aggregate type, closed over its typed rules.
+pub(crate) type Install = Box<dyn FnOnce(&mut Cqrsx) -> Result<(), BuildError> + Send>;
+
+/// A registered aggregate type: its name and how the framework installs it; the closure holds the typed rules.
 pub(crate) struct AggregateEntry {
     pub(crate) id: TypeId,
     pub(crate) name: &'static str,
-    pub(crate) rules: Option<Box<dyn Any + Send>>,
-    pub(crate) install: fn(&mut Cqrsx, Box<dyn Any + Send>) -> Result<(), BuildError>,
+    pub(crate) install: Install,
 }
 
 /// A registered view: its name and how the framework installs its processor.
 pub(crate) struct ViewEntry {
+    /// The `TypeId` of the view type: a view type serves one aggregate type, for `Cqrsx::view::<V>()` names no aggregate.
+    pub(crate) id: TypeId,
+    pub(crate) type_name: &'static str,
     pub(crate) name: &'static str,
     pub(crate) install: fn(&mut Cqrsx) -> Result<(), BuildError>,
 }

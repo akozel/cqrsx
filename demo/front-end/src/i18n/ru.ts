@@ -227,9 +227,7 @@ export default {
     seat_not_booked: 'Место {seat} никто не бронировал',
     not_your_ticket: 'Это не ваш билет — отменить может только владелец',
     rebuild_in_progress: 'Encore! уже идёт',
-    already_recorded: 'Билет уже записан (повторная доставка задачи)',
     unknown_ticket: 'Билет ещё не записан (отмена обогнала запись — повтор)',
-    already_cancelled: 'Билет уже отменён (повторная доставка задачи)',
     invalid_request: 'Некорректная команда',
     unavailable: 'Не выполнено: журнал событий недоступен или концерт занят — повторите',
     conflict: 'Параллельное изменение — попытки исчерпаны',
@@ -255,6 +253,7 @@ export default {
   },
   activity: {
     'command.accepted': 'команда принята',
+    'command.duplicate': 'команда уже применена',
     'command.rejected': 'команда отклонена',
     'command.failed': 'команда не выполнена',
     'projection.applied': 'витрина обновлена',

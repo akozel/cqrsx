@@ -1,5 +1,5 @@
 //! What a module gets when the framework is built: its variables of the environment and the settings of the framework.
-use crate::settings::{Settings, duration_text, variable};
+use crate::settings::{Settings, duration_text, variables::variable};
 use cqrsx::mutex::{get_mut, lock};
 use std::{
     error::Error,
@@ -35,8 +35,8 @@ impl fmt::Debug for Setup {
 /// A variable of a module that cannot be read, or a resource the module could not make.
 #[derive(Debug, Error)]
 pub enum SetupError {
-    #[error("{variable}: {message}")]
-    Invalid { variable: String, message: String },
+    #[error("{name}: {message}")]
+    Variable { name: String, message: String },
     #[error("{0}")]
     Failed(Box<dyn Error + Send + Sync>),
 }
@@ -81,9 +81,9 @@ impl Setup {
         Ok(value)
     }
 
-    /// The variable `name` as milliseconds; `default_ms` when it is not set. Described as a duration (`1 s`, `80 ms`).
-    pub fn millis(&self, name: &str, default_ms: u64) -> Result<Duration, SetupError> {
-        let value = Duration::from_millis(self.read(name, default_ms)?);
+    /// The variable `name` as milliseconds; `default` when it is not set. Described as a duration (`1 s`, `80 ms`).
+    pub fn millis(&self, name: &str, default: Duration) -> Result<Duration, SetupError> {
+        let value = self.read_set(name)?.map_or(default, Duration::from_millis);
         self.describe(self.variable(name), duration_text(value));
         Ok(value)
     }
@@ -96,8 +96,8 @@ impl Setup {
     /// A value of the variable `name` the module refuses, e.g. `must be positive`.
     #[must_use = "return it as `Err`"]
     pub fn invalid(&self, name: &str, message: impl Into<String>) -> SetupError {
-        SetupError::Invalid {
-            variable: self.variable(name),
+        SetupError::Variable {
+            name: self.variable(name),
             message: message.into(),
         }
     }
@@ -106,6 +106,7 @@ impl Setup {
     /// dotted name in lower case (`mail.request_timeout`). A key has one value: described again with the same value (two
     /// modules reading one shared variable) it is one entry, with another value, by this module, another one or the
     /// framework's settings, it fails the framework's build ([`BuildError::DescribedTwice`](super::build::BuildError)).
+    /// A value that holds a secret (a URL with a password) is described through [`redacted`](crate::settings::redacted).
     pub fn describe(&self, key: impl Into<String>, value: impl Into<String>) {
         let mut described = lock(&self.described, "setup descriptions");
         described.push((key.into(), value.into()));
@@ -120,13 +121,21 @@ impl Setup {
     where
         T::Err: Display,
     {
+        Ok(self.read_set(name)?.unwrap_or(default))
+    }
+
+    /// The variable `name` parsed, `None` when it is absent or blank.
+    fn read_set<T: FromStr>(&self, name: &str) -> Result<Option<T>, SetupError>
+    where
+        T::Err: Display,
+    {
         let variable = self.variable(name);
         match (self.lookup)(&variable).map(|value| value.trim().to_owned()) {
-            Some(value) if !value.is_empty() => value.parse().map_err(|error: T::Err| SetupError::Invalid {
+            Some(value) if !value.is_empty() => value.parse().map(Some).map_err(|error: T::Err| SetupError::Variable {
                 message: format!("cannot parse {value:?}: {error}"),
-                variable,
+                name: variable,
             }),
-            _ => Ok(default),
+            _ => Ok(None),
         }
     }
 
@@ -161,8 +170,14 @@ mod tests {
         assert_eq!(encore.env("ABSENT", String::from("http://mail")).unwrap(), "http://mail");
         let bare = setup("", &[("TICKET_LIMIT", "9"), ("RETRY_MS", "250")]);
         assert_eq!(bare.env("TICKET_LIMIT", 4).unwrap(), 9, "no prefix: the name as it is");
-        assert_eq!(bare.millis("RETRY_MS", 1000).unwrap(), Duration::from_millis(250));
-        assert_eq!(bare.millis("ABSENT_MS", 1000).unwrap(), Duration::from_secs(1));
+        assert_eq!(
+            bare.millis("RETRY_MS", Duration::from_secs(1)).unwrap(),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            bare.millis("ABSENT_MS", Duration::from_secs(1)).unwrap(),
+            Duration::from_secs(1)
+        );
         assert_eq!(bare.settings().snapshot_every(), DEFAULT_SNAPSHOT_EVERY);
     }
 
@@ -171,7 +186,13 @@ mod tests {
         let encore = setup("ENCORE", &[("ENCORE_TICKET_LIMIT", "four")]);
         let error = r#"ENCORE_TICKET_LIMIT: cannot parse "four": invalid digit found in string"#;
         assert_eq!(encore.env::<usize>("TICKET_LIMIT", 4).unwrap_err().to_string(), error);
-        assert_eq!(encore.millis("TICKET_LIMIT", 1).unwrap_err().to_string(), error);
+        assert_eq!(
+            encore
+                .millis("TICKET_LIMIT", Duration::from_millis(1))
+                .unwrap_err()
+                .to_string(),
+            error
+        );
         let failed = SetupError::failed(std::io::Error::other("no client"));
         assert_eq!(failed.to_string(), "no client");
     }
@@ -187,15 +208,21 @@ mod tests {
             ],
         );
         assert_eq!(encore.env("TICKET_LIMIT", 4).unwrap(), 7);
-        assert_eq!(encore.millis("RETRY_MS", 1000).unwrap(), Duration::from_millis(1500));
-        assert_eq!(encore.millis("PACE_MS", 1000).unwrap(), Duration::from_secs(1));
+        assert_eq!(
+            encore.millis("RETRY_MS", Duration::from_secs(1)).unwrap(),
+            Duration::from_millis(1500)
+        );
+        assert_eq!(
+            encore.millis("PACE_MS", Duration::from_secs(1)).unwrap(),
+            Duration::from_secs(1)
+        );
         assert_eq!(encore.env("URL", String::new()).unwrap(), "http://mail/");
         encore.describe("mail.request_timeout", "4 s");
         encore.describe("mail.request_timeout", "3 s");
         assert_eq!(encore.variable("TICKET_LIMIT"), "ENCORE_TICKET_LIMIT");
         let refused = encore.invalid("TICKET_LIMIT", "must be positive");
         assert_eq!(refused.to_string(), "ENCORE_TICKET_LIMIT: must be positive");
-        assert!(matches!(refused, SetupError::Invalid { ref variable, .. } if variable == "ENCORE_TICKET_LIMIT"));
+        assert!(matches!(refused, SetupError::Variable { ref name, .. } if name == "ENCORE_TICKET_LIMIT"));
         assert_eq!(
             encore.described(),
             [

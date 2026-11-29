@@ -220,16 +220,23 @@ fn externals(layer: Option<Layer>) -> Externals {
         },
         Some(Layer::Presentation) => Externals {
             forbidden: &["sqlx", "mongodb"],
-            test_only: &[],
-            // The handler takes the framework as its state and hands it a command from the source "ui" (backlog 05/12,
-            // design 04 and 07), answers its outcome (the error of a command) and, for a refused one, its code and
-            // params (05/04): the rejection trait. A read model is read through the framework's view, a stored document is
-            // what it answers (05/10, design 06); a wrong document of a verification is answered as the framework reports it
-            // (10/05). Nothing else. The path `domain::rejection::Rejection` names the trait
-            // and its derive alike (backlog 07/05, decision 2), so a presentation may name both.
+            test_only: &["cqrsx::command::CommitReport", "cqrsx::domain::event::EventEnvelope"],
+            // The handler takes the framework as its state and hands it a command with an id of its own (`CommandId`, backlog
+            // 05/12, design 04 and 07); the time machine answers the ids of the events. It answers the outcome (the error of a
+            // command) and, for a refused one, its code and params (05/04): the rejection trait. A handler hands the answer of
+            // the command to its response whole (`CommandResult`), and the response names the committed event by its type
+            // (`Events`); only a test of the layer builds a report (`CommitReport`, `EventEnvelope`). A read model is read
+            // through the framework's view, a stored document is what it answers (05/10, design 06); a wrong document of a
+            // verification is answered as the framework reports it (10/05). Nothing else. The path `domain::rejection::Rejection`
+            // names the trait and its derive alike (backlog 07/05, decision 2), so a presentation may name both.
             cqrsx_allowed: Some(&[
                 "cqrsx_framework::Cqrsx",
+                "cqrsx_framework::command::CommandResult",
                 "cqrsx::command::CommandError",
+                "cqrsx::command::CommitReport",
+                "cqrsx::domain::command::CommandId",
+                "cqrsx::domain::event::Events",
+                "cqrsx::domain::event::EventEnvelope",
                 "cqrsx::domain::rejection",
                 "cqrsx::view::repository::StoredView",
                 "cqrsx::view::verify::Difference",
@@ -827,13 +834,14 @@ fn the_derive_macros_and_the_rejection_trait_are_visible_where_they_belong() {
             "use cqrsx::{task::Task, domain::rejection::Rejection};\n",
         ),
         ("concert/presentation/x.rs", "use cqrsx::domain::rejection::Rejection;\n"),
+        ("concert/presentation/x.rs", "use cqrsx::domain::event::Events;\n"),
     ] {
         assert!(check(file, code).is_empty(), "{file}: {code}");
     }
     for (file, code) in [
         ("concert/domain/x.rs", "use cqrsx::task::Task;\n"),
         ("concert/presentation/x.rs", "use cqrsx::domain::event::Event;\n"),
-        ("fan/presentation/x.rs", "use cqrsx::domain::event::Events;\n"),
+        ("fan/presentation/x.rs", "use cqrsx::task::Task;\n"),
     ] {
         let broken = check(file, code);
         assert_eq!(broken.len(), 1, "{file}: {code}");
@@ -850,15 +858,28 @@ fn the_command_port_is_visible_in_the_presentation_and_nothing_more() {
         "use cqrsx::command::CommandError;\nuse cqrsx_framework::Cqrsx;\n",
         "fn f(e: cqrsx::command::CommandError<()>) {}\n",
         "fn f(cqrsx: &cqrsx_framework::Cqrsx) {}\n",
+        "use cqrsx_framework::command::CommandResult;\n",
     ] {
         assert!(check("concert/presentation/x.rs", code).is_empty(), "{code}");
     }
+    // The report of a command is built by a test of the layer only.
+    let report = "use cqrsx::command::CommitReport;\nuse cqrsx::domain::event::EventEnvelope;\n";
+    let broken = check("concert/presentation/x.rs", report);
+    assert_eq!(broken.len(), 2, "{broken:?}");
+    assert!(broken.iter().all(|why| why.contains("outside tests")), "{broken:?}");
+    let in_test = violations(
+        Path::new("concert/presentation/x.rs"),
+        &strip(report),
+        true,
+        &[],
+        &mut BTreeSet::new(),
+    );
+    assert!(in_test.is_empty(), "{in_test:?}");
     for code in [
         "use cqrsx::command::CommandExecutor;\n",
         "use cqrsx::command::metadata::CommandMetadata;\n",
         "use cqrsx::domain::command::Command;\n",
         "use cqrsx::command::observer::CommandObserver;\n",
-        "use cqrsx::command::CommitReport;\n",
         "use cqrsx::testing::command_executor::TestCommandExecutor;\n",
         "use cqrsx::command::executor::StoreCommandExecutor;\n",
         "use cqrsx_framework::build::Builder;\n",
@@ -1026,7 +1047,7 @@ impl Entry {
     /// The calls of the entry, for a message.
     fn call(self) -> &'static str {
         match self {
-            Entry::Commands => "`source(..)`",
+            Entry::Commands => "`execute::<A>(..)` or `with_metadata(..)`",
             Entry::Queries => "`view::<V>()`",
             Entry::History => "`history::<A>(..)`",
             Entry::Maintenance => "`views()` or `view::<V>().rebuild(..)`",
@@ -1063,17 +1084,25 @@ const ENTRY_VIA_APPLICATION: &[(&str, &str, Entry)] = &[
     ),
 ];
 
-/// The framework entry a call names, if `name_start` (in stripped code) is the name of one. The entries are
-/// `source(`, `history(` or `history::<`, `views(` and `view::<V>(..)`, which is the maintenance entry when `.rebuild`
-/// follows it and a query otherwise; whitespace and line breaks between the parts do not matter (rustfmt breaks
-/// chains). Limits of a textual check: a method named like an entry on another type (`Error::source()`) is reported,
-/// and a view kept in a variable and rebuilt later reads as a query.
-fn entry_at(code: &str, name_start: usize) -> Option<Entry> {
+/// The framework entry a call names, if `name_start` (in stripped code) is the name of one and `receiver` is what the
+/// call is made on: the identifier before the dot (whitespace and line breaks skipped; empty after a `)` or a `]`) or
+/// `Cqrsx` for a path. The entries are `execute::<` (a command; not on `command`, the `TaskCommand` parameter of a task
+/// handler, whose command runs under the id of its task) and `with_metadata(` on `cqrsx` or `Cqrsx` (`NewTask` has a
+/// `with_metadata` of its own), `history(` or `history::<`, `views(` and `view::<V>(..)`, which is the maintenance
+/// entry when `.rebuild` follows it and a query otherwise; whitespace and line breaks between the parts do not matter
+/// (rustfmt breaks chains). Limits of a textual check: a method named like an entry on another type is reported, a
+/// receiver is told by its name, so a `Cqrsx` kept under another name and a command executor named `command` are not
+/// recognised, and a view kept in a variable and rebuilt later reads as a query.
+fn entry_at(code: &str, name_start: usize, receiver: &str) -> Option<Entry> {
     let rest = &code[name_start..];
     let name: String = rest.chars().take_while(|c| is_ident(Some(c))).collect();
     let after = rest[name.len()..].trim_start();
     match name.as_str() {
-        "source" => after.starts_with('(').then_some(Entry::Commands),
+        "execute" => {
+            let called = after.starts_with("::<") || (receiver == "Cqrsx" && after.starts_with('('));
+            (called && receiver != "command").then_some(Entry::Commands)
+        }
+        "with_metadata" => (after.starts_with('(') && (receiver == "cqrsx" || receiver == "Cqrsx")).then_some(Entry::Commands),
         "history" => (after.starts_with('(') || after.starts_with("::")).then_some(Entry::History),
         "views" => after.starts_with('(').then_some(Entry::Maintenance),
         "view" => {
@@ -1112,17 +1141,27 @@ fn entry_at(code: &str, name_start: usize) -> Option<Entry> {
     }
 }
 
-/// The framework entries a stripped code calls directly, with their lines: `cqrsx.source(..)`, `Cqrsx::source(..)` and the like.
+/// The framework entries a stripped code calls directly, with their lines: `cqrsx.execute::<A>(..)`,
+/// `Cqrsx::execute(..)` and the like. Each call is told with the identifier it is made on (see `entry_at`).
 fn framework_entries(code: &str) -> Vec<(usize, Entry)> {
     let line_of = |offset: usize| code[..offset].matches('\n').count() + 1;
-    let dotted = code.match_indices('.').map(|(at, _)| at + 1);
+    let dotted = code.match_indices('.').map(|(at, _)| {
+        let before = code[..at].trim_end();
+        let receiver_start = before
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| is_ident(Some(c)))
+            .last()
+            .map_or(before.len(), |(index, _)| index);
+        (at + 1, &before[receiver_start..])
+    });
     let qualified = code
         .match_indices("Cqrsx::")
         .filter(|(at, _)| !is_ident(code[..*at].chars().last().as_ref()))
-        .map(|(at, _)| at + "Cqrsx::".len());
+        .map(|(at, _)| (at + "Cqrsx::".len(), "Cqrsx"));
     let mut found: Vec<(usize, Entry)> = dotted
         .chain(qualified)
-        .filter_map(|start| entry_at(code, start).map(|entry| (line_of(start), entry)))
+        .filter_map(|(start, receiver)| entry_at(code, start, receiver).map(|entry| (line_of(start), entry)))
         .collect();
     found.sort();
     found
@@ -1280,31 +1319,40 @@ fn the_kind_rule_refuses_every_wrong_entry() {
         "concert/presentation/http/maintenance/x.rs",
     );
     let free = "operations/presentation/http/health.rs";
-    let source = "fn f(cqrsx: &Cqrsx) { cqrsx.source(\"ui\").execute::<A>(&id, c); }\n";
+    let execute = "fn f(cqrsx: &Cqrsx) { cqrsx.execute::<A>(&id, command_id, c); }\n";
+    let chain = "fn f(cqrsx: &Cqrsx) { cqrsx.with_metadata(pairs).execute::<A>(&id, command_id, c); }\n";
     let get = "fn f(cqrsx: &Cqrsx) { cqrsx.view::<V>().get(&id); }\n";
     let list = "fn f(cqrsx: &Cqrsx) { cqrsx.view::<V>()\n    .list(); }\n";
     let rebuild = "fn f(cqrsx: &Cqrsx) { cqrsx.view::<V>()\n    .rebuild(&id); }\n";
     let views = "fn f(cqrsx: &Cqrsx) { cqrsx.views().status(); }\n";
     let replay = "fn f(cqrsx: &Cqrsx) { cqrsx.history::<A>(&id); }\n";
     for (file, code) in [
-        (queries, source),
+        (queries, execute),
         (queries, views),
         (queries, replay),
         (queries, rebuild),
-        (queries, "fn f(cqrsx: &Cqrsx) { Cqrsx::source(cqrsx, \"ui\"); }\n"),
+        (queries, chain),
+        (history, chain),
+        (maintenance, chain),
+        (free, chain),
+        (
+            queries,
+            "fn f(cqrsx: &Cqrsx) { Cqrsx::execute(cqrsx, &id, command_id, c); }\n",
+        ),
+        (history, "fn f(cqrsx: &Cqrsx) { Cqrsx::with_metadata(cqrsx, pairs); }\n"),
         (commands, get),
         (commands, views),
         ("concert/presentation/http/commands/execute/response.rs", get),
-        (history, source),
+        (history, execute),
         (history, list),
         (maintenance, get),
-        (maintenance, source),
+        (maintenance, execute),
         (maintenance, replay),
-        (free, source),
+        (free, execute),
         (free, get),
         (free, replay),
         (free, views),
-        ("shared/presentation/http.rs", source),
+        ("shared/presentation/http.rs", execute),
         ("concert/presentation/http.rs", views),
         ("concert/presentation.rs", get),
         // An application item that reaches an entry counts as naming it.
@@ -1334,9 +1382,24 @@ fn the_kind_rule_refuses_every_wrong_entry() {
     for (file, code) in [
         (
             commands,
-            "fn f(cqrsx: &Cqrsx) {\n    cqrsx\n        .source(\"ui\")\n        .execute_with_id::<A>(id, &key, c);\n}\n",
+            "fn f(cqrsx: &Cqrsx) {\n    cqrsx\n        .execute::<A>(&id, command_id, c)\n        .await;\n}\n",
         ),
-        (commands, source),
+        (
+            commands,
+            "fn f(cqrsx: &Cqrsx) {\n    cqrsx\n        .with_metadata(pairs)\n        .execute::<A>(&id, command_id, c);\n}\n",
+        ),
+        (commands, execute),
+        (commands, chain),
+        (
+            commands,
+            "fn f(cqrsx: &Cqrsx) { Cqrsx::execute(cqrsx, &id, command_id, c); }\n",
+        ),
+        // The command of a task's handler is its parameter `command`, and a task has a `with_metadata` of its own: no entry.
+        (queries, "fn f(command: TaskCommand) { command.execute::<A>(&id, c); }\n"),
+        (
+            free,
+            "fn f() { task.with_metadata(json!({})); NewTask::from_payload(f, p).with_metadata(m); }\n",
+        ),
         (queries, get),
         (queries, list),
         (
@@ -1377,10 +1440,10 @@ fn the_kind_rule_refuses_every_wrong_entry() {
             "fn routes() { Router::new().route(\"/x\", get(queries::get::handle)); }\n",
         ),
         // Comments, strings, test modules, fields and bindings are no calls.
-        (queries, "// cqrsx.source(\"ui\")\nfn f() { let s = \"cqrsx.views()\"; }\n"),
+        (queries, "// cqrsx.execute::<A>(..)\nfn f() { let s = \"cqrsx.views()\"; }\n"),
         (
             queries,
-            "#[cfg(test)]\nmod tests { fn f(cqrsx: &Cqrsx) { cqrsx.source(\"ui\"); } }\n",
+            "#[cfg(test)]\nmod tests { fn f(cqrsx: &Cqrsx) { cqrsx.execute::<A>(&id, command_id, c); } }\n",
         ),
         (
             free,
@@ -1648,6 +1711,92 @@ fn the_application_items_that_reach_a_framework_entry_are_listed() {
         "application files that call a framework entry and ENTRY_VIA_APPLICATION differ: list the item a presentation names \
          to reach it, or remove the row"
     );
+}
+
+/// What a task handler does not name: the framework and the command executors are other ways to run a command than the
+/// handler's `command` parameter, which runs it under the id of the task.
+const NOT_IN_A_TASK_HANDLER: [&str; 3] = [
+    "cqrsx_framework::Cqrsx",
+    "cqrsx::command::CommandExecutor",
+    "cqrsx::worker::context::Executors",
+];
+
+/// The paths of the production `code` of a file with a `#[task_handler]` that name another way to run a command, as
+/// messages for the file `relative`; none for a file without a handler.
+fn task_handler_violations(relative: &Path, code: &str) -> Vec<String> {
+    let production = without_test_modules(code);
+    if !production.contains("#[task_handler") {
+        return Vec::new();
+    }
+    let named: BTreeSet<(usize, String)> = paths(&production)
+        .into_iter()
+        .filter(|(_, path)| NOT_IN_A_TASK_HANDLER.iter().any(|forbidden| starts_with(path, forbidden)))
+        .collect();
+    named
+        .into_iter()
+        .map(|(line, path)| {
+            format!(
+                "{}:{line}: a task handler's file names `{path}`: a handler runs its command with its `command` parameter",
+                relative.display()
+            )
+        })
+        .collect()
+}
+
+/// A task handler runs its one command with the `TaskCommand` it is given, whose id is the id of its task, and names no
+/// other way to run a command: not the framework, not a command executor, not the executors of the process. The files
+/// with a handler are counted, so the rule cannot pass for lack of them.
+#[test]
+fn a_task_handler_names_no_other_way_to_run_a_command() {
+    let mut broken = Vec::new();
+    let mut with_handlers = 0;
+    for (relative, code) in production_sources() {
+        with_handlers += usize::from(without_test_modules(&code).contains("#[task_handler"));
+        broken.extend(task_handler_violations(&relative, &code));
+    }
+    assert!(broken.is_empty(), "task handler rule broken:\n{}", broken.join("\n"));
+    assert!(
+        with_handlers >= 4,
+        "only {with_handlers} files with a task handler: is the rule still looking at them?"
+    );
+}
+
+/// The task handler rule on examples: each of the three names, in a plain, a grouped and an inline path, in a file with
+/// a handler, is refused; the same names in a file without a handler, in a test module, in a comment or a string, and
+/// the handler's own `TaskCommand`, are not.
+#[test]
+fn the_task_handler_rule_refuses_a_handler_that_names_another_way_to_run_a_command() {
+    let check = |code: &str| task_handler_violations(Path::new("fan/application/x.rs"), &strip(code));
+    let handler = "#[task_handler]\npub async fn h(task: T, command: TaskCommand) -> TaskResult { TaskResult::done() }\n";
+    for planted in [
+        "use cqrsx_framework::Cqrsx;\n",
+        "use cqrsx_framework::{Cqrsx, build::Builder};\n",
+        "use cqrsx::command::CommandExecutor;\n",
+        "use cqrsx::command::{CommandError, CommandExecutor};\n",
+        "use cqrsx::worker::context::Executors;\n",
+        "use cqrsx::worker::context::{Executors, TaskCommand};\n",
+        "fn f(c: &cqrsx_framework::Cqrsx) {}\n",
+        "fn f() { cqrsx::worker::context::Executors::default(); }\n",
+    ] {
+        let broken = check(&format!("{planted}{handler}"));
+        assert_eq!(broken.len(), 1, "{planted}: {broken:?}");
+        assert!(broken[0].contains("a task handler's file names"), "{broken:?}");
+    }
+    assert_eq!(
+        check(&format!("use cqrsx_framework::Cqrsx;\n{handler}")),
+        [
+            "fan/application/x.rs:1: a task handler's file names `cqrsx_framework::Cqrsx`: a handler runs its command with its \
+          `command` parameter"
+        ]
+    );
+    for code in [
+        "use cqrsx_framework::Cqrsx;\nuse cqrsx::command::CommandExecutor;\nfn f() {}\n",
+        &format!("use cqrsx::{{command::CommandError, worker::context::{{TaskCommand, TaskContext}}}};\n{handler}"),
+        &format!("{handler}#[cfg(test)]\nmod tests {{ use cqrsx::worker::context::Executors; }}\n"),
+        &format!("// use cqrsx_framework::Cqrsx;\nlet s = \"cqrsx::command::CommandExecutor\";\n{handler}"),
+    ] {
+        assert!(check(code).is_empty(), "{code}: {:?}", check(code));
+    }
 }
 
 #[test]

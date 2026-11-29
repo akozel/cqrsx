@@ -1,4 +1,5 @@
 use super::*;
+use cqrsx::journal::feed::Position;
 
 #[tokio::test]
 async fn statement_and_deferred_commit_failures_restore_full_database_state() {
@@ -260,10 +261,10 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
 }
 
 #[tokio::test]
-async fn custom_tables_distinguish_optimistic_keys_from_unrelated_unique_constraints() {
+async fn the_event_repository_tells_its_conflicts_from_unrelated_unique_constraints() {
     let db = Database::new().await;
-    sqlx::raw_sql("CREATE TABLE custom_events (LIKE events INCLUDING ALL); CREATE TABLE custom_snapshots (LIKE snapshots INCLUDING ALL); CREATE UNIQUE INDEX unrelated_event ON custom_events (event_type); CREATE UNIQUE INDEX unrelated_snapshot ON custom_snapshots ((payload::text));").execute(&db.pool).await.unwrap();
-    let repo = PostgresEventRepository::new(db.pool.clone()).with_tables("custom_events", "custom_snapshots");
+    sqlx::raw_sql("CREATE UNIQUE INDEX unrelated_event ON events (event_type); CREATE UNIQUE INDEX unrelated_snapshot ON snapshots ((payload::text));").execute(&db.pool).await.unwrap();
+    let repo = PostgresEventRepository::new(db.pool.clone());
     let snapshot = |id: &str| {
         Some(SerializedSnapshot {
             aggregate_id: id.into(),
@@ -275,9 +276,10 @@ async fn custom_tables_distinguish_optimistic_keys_from_unrelated_unique_constra
     repo.persist::<Ledger>(&[event_for("one", 1, 1)], snapshot("one"))
         .await
         .unwrap();
+    // A write without a snapshot that breaks any unique key of `events` writes nothing and is a conflict.
     assert!(matches!(
         repo.persist::<Ledger>(&[event_for("two", 1, 2)], None).await,
-        Err(PersistenceError::Unexpected(_))
+        Err(PersistenceError::Conflict)
     ));
     assert!(matches!(
         repo.persist::<Ledger>(&[event_for("one", 1, 1)], None).await,
@@ -295,6 +297,7 @@ async fn custom_tables_distinguish_optimistic_keys_from_unrelated_unique_constra
     ));
     assert_eq!(repo.events::<Ledger>("one").await.unwrap(), [event_for("one", 1, 1)]);
     assert_eq!(repo.snapshot::<Ledger>("one").await.unwrap().unwrap().revision, 1);
+    sqlx::query("DROP INDEX unrelated_snapshot").execute(&db.pool).await.unwrap();
     db.close().await;
 }
 
@@ -312,6 +315,9 @@ async fn every_out_of_range_write_field_is_rejected_before_acquiring_a_connectio
         aggregate_type: Ledger::TYPE.into(),
         event_type: "event".into(),
         event_version: "1".into(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
         payload: serde_json::json!({}),
         metadata: serde_json::json!({}),
     };
@@ -341,4 +347,46 @@ async fn every_out_of_range_write_field_is_rejected_before_acquiring_a_connectio
             matches!(repo.persist::<Ledger>(&events,snapshot).await,Err(PersistenceError::Unexpected(source)) if source.is::<std::num::TryFromIntError>())
         );
     }
+}
+
+#[tokio::test]
+async fn the_command_id_the_chain_and_the_time_of_an_event_are_columns_that_every_read_returns_unchanged() {
+    let db = Database::new().await;
+    let repo = PostgresEventRepository::new(db.pool.clone());
+    let event = SerializedEvent {
+        aggregate_id: "stamped".into(),
+        sequence: 1,
+        aggregate_type: Ledger::TYPE.into(),
+        event_type: "delta".into(),
+        event_version: "1".into(),
+        command_id: CommandId::generate(),
+        correlation_id: CommandId::generate(),
+        recorded_at: Utc::now().trunc_subsecs(6),
+        payload: json!(5),
+        metadata: json!({"tenant": "acme", "trace_id": "t-1"}),
+    };
+    repo.persist::<Ledger>(std::slice::from_ref(&event), None).await.unwrap();
+    assert_eq!(repo.events::<Ledger>("stamped").await.unwrap(), std::slice::from_ref(&event));
+    assert_eq!(
+        repo.events_after::<Ledger>("stamped", 0).await.unwrap(),
+        std::slice::from_ref(&event)
+    );
+    let feed = repo.feed_after::<Ledger>(Position::START, 10).await.unwrap();
+    assert_eq!(
+        feed.into_iter().map(|entry| entry.event).collect::<Vec<_>>(),
+        std::slice::from_ref(&event)
+    );
+    let stored = sqlx::query("SELECT command_id, correlation_id, recorded_at, metadata::jsonb AS metadata FROM events")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored.get::<Uuid, _>("command_id"), Uuid::from(event.command_id));
+    assert_eq!(stored.get::<Uuid, _>("correlation_id"), Uuid::from(event.correlation_id));
+    assert_eq!(stored.get::<DateTime<Utc>, _>("recorded_at"), event.recorded_at);
+    assert_eq!(
+        stored.get::<Value, _>("metadata"),
+        json!({"tenant": "acme", "trace_id": "t-1"}),
+        "the metadata column holds the application's map and nothing else"
+    );
+    db.close().await;
 }

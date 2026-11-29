@@ -3,12 +3,16 @@ pub mod boxed;
 pub mod json;
 
 use crate::task::format::TaskFormat;
-use crate::worker::{TaskResult, context::TaskContext, dependencies::DependencyId};
+use crate::worker::{
+    TaskResult,
+    context::{TaskCommand, TaskContext},
+    dependencies::DependencyId,
+};
 use std::future::Future;
 
 /// An adapter advertises supported formats and invokes their business handler.
 /// JSON adapters decode one DTO version; custom adapters can convert several
-/// versions to the same business input. They pass the attempt's context on and
+/// versions to the same business input. They pass the attempt's context and command on and
 /// add no retry, settlement or workflow sequencing.
 /// Implement with a native Send future. One adapter serves every worker, so it is `Send + Sync`;
 /// it may borrow non-'static state and needs no `Clone`.
@@ -17,11 +21,11 @@ use std::future::Future;
 /// Non-Send state across await is rejected independently of runtime spawning:
 /// ```compile_fail
 /// use cqrsx::task::format::TaskFormat;
-/// use cqrsx::worker::{TaskResult, adapter::TaskAdapter, context::TaskContext};
+/// use cqrsx::worker::{TaskResult, adapter::TaskAdapter, context::{TaskCommand, TaskContext}};
 /// struct Adapter;
 /// impl TaskAdapter for Adapter {
 ///     fn formats(&self) -> Vec<TaskFormat> { vec![] }
-///     async fn invoke(&self, _: &TaskContext) -> TaskResult {
+///     async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
 ///         let state = std::rc::Rc::new(());
 ///         std::future::pending::<()>().await;
 ///         drop(state);
@@ -42,7 +46,8 @@ pub trait TaskAdapter: Send + Sync {
     }
 
     /// Handles one attempt of a task in one of [`formats`](Self::formats): `ctx` holds the attempt (payload, metadata,
-    /// attempt number), the pause a retry would get, the dependencies and the command executors. The result settles
-    /// the attempt; a panic of the future is caught by the worker and the attempt is retried.
-    fn invoke(&self, ctx: &TaskContext) -> impl Future<Output = TaskResult> + Send;
+    /// attempt number), the pause a retry would get and the dependencies; `command` is the one command the handler may
+    /// run, passed on to it. The result settles the attempt; a panic of the future is caught by the worker and the
+    /// attempt is retried.
+    fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> impl Future<Output = TaskResult> + Send;
 }

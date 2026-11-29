@@ -232,9 +232,7 @@ export default {
     seat_not_booked: 'Nobody has booked seat {seat}',
     not_your_ticket: 'Not your ticket — only the owner can cancel it',
     rebuild_in_progress: 'Encore! is already running',
-    already_recorded: 'Ticket already recorded (task redelivered)',
     unknown_ticket: 'Ticket not recorded yet (cancellation overtook the record task — retry)',
-    already_cancelled: 'Ticket already cancelled (task redelivered)',
     invalid_request: 'Invalid command',
     unavailable: 'Not run: the event store is unavailable or the concert is busy — retry',
     conflict: 'Concurrent change — retries exhausted',
@@ -260,6 +258,7 @@ export default {
   },
   activity: {
     'command.accepted': 'command accepted',
+    'command.duplicate': 'command already applied',
     'command.rejected': 'command rejected',
     'command.failed': 'command failed',
     'projection.applied': 'read model updated',

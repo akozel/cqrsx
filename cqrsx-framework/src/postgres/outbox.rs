@@ -5,7 +5,7 @@ mod write_plan;
 use self::write_plan::WritePlan;
 use crate::postgres::event_repository::PostgresEventRepository;
 use cqrsx::{
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{PersistenceError, repository::EventRepository, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
     task::NewTask,
 };
@@ -48,6 +48,14 @@ impl EventRepository for PostgresEventRepositoryWithOutbox {
 
     async fn snapshot<A: Aggregate>(&self, aggregate_id: &str) -> Result<Option<SerializedSnapshot>, PersistenceError> {
         self.reader.snapshot::<A>(aggregate_id).await
+    }
+
+    async fn sequence_of_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        self.reader.sequence_of_command::<A>(aggregate_id, command_id).await
     }
 
     async fn persist<A: Aggregate>(

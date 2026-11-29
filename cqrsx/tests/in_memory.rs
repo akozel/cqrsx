@@ -11,6 +11,8 @@
 )]
 #[path = "in_memory/command.rs"]
 mod command;
+#[path = "in_memory/duplicate.rs"]
+mod duplicate;
 #[path = "in_memory/execution.rs"]
 mod execution;
 #[path = "in_memory/history.rs"]
@@ -23,3 +25,5 @@ mod projection;
 mod reactions;
 #[path = "in_memory/support.rs"]
 mod support;
+#[path = "in_memory/task_command.rs"]
+mod task_command;

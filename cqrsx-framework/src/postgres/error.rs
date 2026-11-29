@@ -1,5 +1,8 @@
 // Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
+//! The failures of the stores over PostgreSQL and how they become the core's `PersistenceError`: a write conflict, a
+//! connection, a payload that does not (de)serialize, the rest.
+
 use crate::postgres::storage_failure::storage_failure;
 use cqrsx::journal::PersistenceError;
 use sqlx::Error;

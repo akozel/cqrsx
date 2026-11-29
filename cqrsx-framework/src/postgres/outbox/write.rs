@@ -8,6 +8,7 @@ use cqrsx::{
     task::{NewTask, TaskSchedule},
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
+use uuid::Uuid;
 fn append_snapshot<A: Aggregate>(snapshot: &SnapshotWrite, query: &mut QueryBuilder<'_, Postgres>) {
     match snapshot {
         SnapshotWrite::None => {}
@@ -73,7 +74,7 @@ pub(super) async fn persist_one<A: Aggregate>(
     };
     let mut query = QueryBuilder::<Postgres>::new("WITH ");
     append_snapshot::<A>(&snapshot, &mut query);
-    query.push("written_events AS (INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata) ");
+    query.push("written_events AS (INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata) ");
     if has_snapshot {
         query.push("SELECT * FROM (");
     }
@@ -83,16 +84,19 @@ pub(super) async fn persist_one<A: Aggregate>(
             .push_bind(sequence)
             .push_bind(&event.event_type)
             .push_bind(&event.event_version)
+            .push_bind(Uuid::from(event.command_id))
+            .push_bind(Uuid::from(event.correlation_id))
+            .push_bind(event.recorded_at)
             .push_bind(&event.payload)
             .push_bind(&event.metadata);
     });
     if has_snapshot {
-        query.push(") AS input(aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata) WHERE EXISTS (SELECT 1 FROM written_snapshot)");
+        query.push(") AS input(aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata) WHERE EXISTS (SELECT 1 FROM written_snapshot)");
     } else {
-        // A taken sequence inserts nothing instead of failing the statement: no server error, no
-        // aborted transaction, no dead row. The count below reports the conflict. With a snapshot
-        // the conflict must stay an error, so that the snapshot rolls back with the event.
-        query.push(" ON CONFLICT (aggregate_type, aggregate_id, sequence) DO NOTHING");
+        // A taken key (the sequence or the command of the aggregate) inserts nothing instead of failing the
+        // statement: no server error, no aborted transaction, no dead row. The count below reports the conflict.
+        // With a snapshot the conflict must stay an error, so that the snapshot rolls back with the event.
+        query.push(" ON CONFLICT DO NOTHING");
     }
     query.push(" RETURNING sequence)");
     if !tasks.is_empty() {
@@ -129,11 +133,14 @@ pub(super) async fn persist_one<A: Aggregate>(
     }
 }
 fn map_sqlx_error(error: sqlx::Error) -> PersistenceError {
+    // A conflict is a unique violation on `events` or `snapshots`, not on a key of a given name: `events` has two unique keys,
+    // the primary key and the command index, and a violation of either is the conflict (G-32); the name of a key depends on who
+    // created it. A violation on `transactional_outbox` (the same task id twice) stays technical.
     let is_optimistic_conflict = matches!(
         &error,
         sqlx::Error::Database(database_error)
-            if database_error.code().as_deref() == Some("23505")
-                && matches!(database_error.constraint(), Some("events_pkey" | "snapshots_pkey"))
+            if database_error.kind() == sqlx::error::ErrorKind::UniqueViolation
+                && matches!(database_error.table(), Some("events" | "snapshots"))
     );
     if is_optimistic_conflict {
         return PersistenceError::Conflict;
@@ -147,6 +154,73 @@ fn map_sqlx_error(error: sqlx::Error) -> PersistenceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug)]
+    struct Fault {
+        kind: sqlx::error::ErrorKind,
+        table: &'static str,
+    }
+
+    impl std::fmt::Display for Fault {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("fault")
+        }
+    }
+
+    impl std::error::Error for Fault {}
+
+    impl sqlx::error::DatabaseError for Fault {
+        fn message(&self) -> &str {
+            "fault"
+        }
+
+        fn table(&self) -> Option<&str> {
+            Some(self.table)
+        }
+
+        fn constraint(&self) -> Option<&str> {
+            Some("a_key_with_any_name")
+        }
+
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            match self.kind {
+                sqlx::error::ErrorKind::UniqueViolation => sqlx::error::ErrorKind::UniqueViolation,
+                _ => sqlx::error::ErrorKind::Other,
+            }
+        }
+
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+    }
+
+    fn violation(kind: sqlx::error::ErrorKind, table: &'static str) -> PersistenceError {
+        map_sqlx_error(sqlx::Error::Database(Box::new(Fault { kind, table })))
+    }
+
+    #[test]
+    fn a_unique_violation_on_the_event_or_snapshot_table_is_a_conflict_whatever_the_key_is_called() {
+        for table in ["events", "snapshots"] {
+            let result = violation(sqlx::error::ErrorKind::UniqueViolation, table);
+            assert!(matches!(result, PersistenceError::Conflict), "{table}");
+        }
+    }
+
+    #[test]
+    fn other_unique_violations_and_other_errors_on_those_tables_stay_unexpected() {
+        let result = violation(sqlx::error::ErrorKind::UniqueViolation, "transactional_outbox");
+        assert!(matches!(result, PersistenceError::Unexpected(_)));
+        let result = violation(sqlx::error::ErrorKind::CheckViolation, "events");
+        assert!(matches!(result, PersistenceError::Unexpected(_)));
+    }
 
     #[test]
     fn maps_non_connection_database_errors_to_unexpected_errors() {

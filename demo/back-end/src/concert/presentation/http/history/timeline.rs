@@ -10,6 +10,7 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+use chrono::SecondsFormat;
 use cqrsx_framework::Cqrsx;
 use serde::Serialize;
 use std::sync::Arc;
@@ -23,7 +24,7 @@ pub struct ConcertTimelineResponse(Vec<Row>);
 struct Row {
     sequence: usize,
     event_type: &'static str,
-    recorded_at: Option<String>,
+    recorded_at: String,
     summary: String,
 }
 
@@ -35,7 +36,7 @@ impl From<Vec<RecordedEvent>> for ConcertTimelineResponse {
                 .map(|event| Row {
                     sequence: event.sequence,
                     event_type: event.event_type,
-                    recorded_at: event.recorded_at().map(str::to_owned),
+                    recorded_at: event.recorded_at.to_rfc3339_opts(SecondsFormat::Micros, true),
                     summary: summary(&event.payload),
                 })
                 .collect(),

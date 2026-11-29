@@ -99,7 +99,7 @@ describe('PipelineStrip', () => {
     expect(w.findAll('[role="dialog"] li').length).toBeGreaterThan(2)
 
     await w.find('.vue-flow__node[data-id="fan_aggregate"]').trigger('click')
-    expect(w.findAll('table.pipe-rules tbody tr')).toHaveLength(3)
+    expect(w.findAll('table.pipe-rules tbody tr')).toHaveLength(1)
   })
 
   it('the speed buttons set the pace, and the pace stretches the animations', async () => {

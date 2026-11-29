@@ -16,10 +16,10 @@ use crate::{
 };
 use chrono::NaiveDate;
 use cqrsx::{
-    command::{CommandError, CommandExecutor, CommitReport, metadata::CommandMetadata},
-    domain::event::EventEnvelope,
+    command::{CommandError, CommandExecutor, CommitReport},
+    domain::{command::CommandId, event::EventEnvelope},
     journal::{
-        AggregateStore, PersistenceError,
+        AggregateStore, EventStamp, PersistenceError,
         store::{CommittedAggregate, EventSourcedStore},
     },
     memory::event_repository::MemoryEventRepository,
@@ -28,7 +28,6 @@ use cqrsx::{
     testing::command_executor::TestCommandExecutor,
 };
 use std::{
-    collections::HashMap,
     future::Future,
     pin::Pin,
     sync::{
@@ -68,11 +67,9 @@ where
     S: AggregateStore<Concert> + 'static,
     S::Context: Send,
 {
-    /// Runs `command` on the concert under `metadata`, as the HTTP handler does.
-    pub async fn execute(&self, concert_id: &ConcertId, command: ConcertCommand, metadata: CommandMetadata) -> Answer {
-        self.executor
-            .execute_with_metadata(concert_id, command, metadata.to_map())
-            .await
+    /// Runs `command` on the concert as `command_id`, as the HTTP handler does.
+    pub async fn execute(&self, concert_id: &ConcertId, command_id: CommandId, command: ConcertCommand) -> Answer {
+        self.executor.execute(concert_id, command_id, command).await
     }
 
     pub fn activity(&self) -> Vec<Arc<ActivityEntry>> {
@@ -127,14 +124,18 @@ impl AggregateStore<Concert> for ProbeStore {
         self.inner.load_aggregate(id).await
     }
 
+    async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
+        self.inner.sequence_of_command(id, command_id).await
+    }
+
     async fn commit(
         &self,
         events: Vec<ConcertEvent>,
         context: Self::Context,
-        metadata: HashMap<String, String>,
+        stamp: EventStamp,
         tasks: &[NewTask],
     ) -> Result<Vec<EventEnvelope<Concert>>, PersistenceError> {
-        self.inner.commit(events, context, metadata, tasks).await
+        self.inner.commit(events, context, stamp, tasks).await
     }
 }
 

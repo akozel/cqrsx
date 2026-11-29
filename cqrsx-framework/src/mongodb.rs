@@ -17,17 +17,25 @@ pub mod checkpoint_store;
 mod storage_failure;
 pub mod view_repository;
 
+use self::{checkpoint_store::MongoDbCheckpointStore, view_repository::MongoDbViewRepository};
 use crate::{
-    build::BuildError,
-    settings::{Settings, SettingsError, VariableReader, duration_text},
+    build::install::ViewParts,
+    process::FailureCause,
+    settings::{Settings, SettingsError, duration_text, redacted, variables::VariableReader},
+    views::{HistoryJournal, JournalLag},
 };
 use ::mongodb::{
-    Client,
+    Client, Database,
     error::{Error, ErrorKind, WriteFailure},
     options::ClientOptions,
 };
-use cqrsx::journal::PersistenceError;
-use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
+use cqrsx::{
+    domain::aggregate::Aggregate,
+    journal::{PersistenceError, repository::EventRepository},
+    view::View,
+};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32, sync::Arc, time::Duration};
+use thiserror::Error;
 
 /// The views and their checkpoints in MongoDB (`Builder::projections`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,25 +176,118 @@ pub(crate) mod test_support {
     }
 }
 
-/// The client of the settings: their URI with the plan on top. It connects when it is first used.
-pub(crate) async fn client(settings: &Settings) -> Result<Client, BuildError> {
+/// Why MongoDB did not open at the build: the URI of the settings, or the client.
+#[derive(Debug, Error)]
+pub enum MongoDbOpenError {
+    #[error("{variable}: {source}")]
+    Uri {
+        variable: String,
+        source: ::mongodb::error::Error,
+    },
+    /// The client could not be made, or the server did not answer the first request.
+    #[error("MongoDB client: {0}")]
+    Client(::mongodb::error::Error),
+}
+
+impl MongoDbOpenError {
+    /// What kind of failure it is: a URI that does not parse is the configuration; the client as the server answered.
+    pub fn cause(&self) -> FailureCause {
+        match self {
+            Self::Uri { .. } => FailureCause::Configuration,
+            Self::Client(error) => client_failure_cause(error),
+        }
+    }
+}
+
+/// The client of the settings: their URI with the plan on top. It connects when it is first used; the build uses it at
+/// once ([`probe`]).
+pub(crate) async fn client(settings: &Settings) -> Result<Client, MongoDbOpenError> {
     let mongodb = settings.mongodb();
     let mut options = ClientOptions::parse(mongodb.uri())
         .await
-        .map_err(|source| BuildError::MongoDbUri {
+        .map_err(|source| MongoDbOpenError::Uri {
             variable: settings.variable(MONGODB_URI),
             source,
         })?;
     mongodb.client_plan(settings.application_name()).apply(&mut options);
-    Client::with_options(options).map_err(BuildError::MongoDbClient)
+    Client::with_options(options).map_err(MongoDbOpenError::Client)
+}
+
+/// Asks the database of the views at start for its collections: an unreachable server, credentials refused or a
+/// database not granted fail the build ([`MongoDbOpenError::Client`]) instead of every processor after the start.
+pub(crate) async fn probe(database: &Database) -> Result<(), MongoDbOpenError> {
+    database
+        .list_collection_names()
+        .await
+        .map(drop)
+        .map_err(MongoDbOpenError::Client)
+}
+
+/// The database of the views: on the client the application handed over, or on one opened now and asked at once
+/// ([`probe`]).
+pub(crate) async fn database(client: Option<Client>, settings: &Settings) -> Result<Database, MongoDbOpenError> {
+    let name = settings.mongodb().database();
+    match client {
+        Some(client) => Ok(client.database(name)),
+        None => {
+            let database = self::client(settings).await?.database(name);
+            probe(&database).await?;
+            Ok(database)
+        }
+    }
+}
+
+/// Installs the processor of `V` over the feed of the journal and the checkpoints in `database`, and the repository of its
+/// documents, which the queries read; `history_journal` and `lag_journal` are the journal's readers of the view. `parts`
+/// registers them.
+pub(crate) fn install_view<V, A, R, H, K>(
+    database: &Database,
+    feed: Arc<R>,
+    history_journal: H,
+    lag_journal: K,
+    parts: ViewParts<'_>,
+) where
+    V: View<A> + PartialEq + 'static,
+    A: Aggregate + 'static,
+    R: EventRepository + 'static,
+    H: HistoryJournal + 'static,
+    K: JournalLag + 'static,
+{
+    let documents = Arc::new(MongoDbViewRepository::<V, A>::new(database));
+    let checkpoints = Arc::new(MongoDbCheckpointStore::new(database));
+    parts.register::<V, A, _, _, _, _, _>(feed, checkpoints, documents, history_journal, lag_journal);
+}
+
+/// MongoDB's codes of a refusal no new start mends: unauthorized (13), authentication failed (18).
+const REFUSED_BY_CONFIGURATION: [i32; 2] = [13, 18];
+
+/// Credentials refused or a database not granted are the configuration; a server not reachable is a failure of the
+/// moment.
+fn client_failure_cause(error: &Error) -> FailureCause {
+    match error.kind.as_ref() {
+        ErrorKind::Authentication { .. } | ErrorKind::InvalidArgument { .. } => FailureCause::Configuration,
+        ErrorKind::Command(command) if REFUSED_BY_CONFIGURATION.contains(&command.code) => FailureCause::Configuration,
+        _ => FailureCause::Runtime,
+    }
 }
 
 /// The client of a framework with its views in MongoDB and their database.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MongoDbSettings {
     uri: String,
     pool_size: NonZeroU32,
     database: String,
+}
+
+// By hand: the URI may hold a password, which a log line must not carry.
+impl fmt::Debug for MongoDbSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MongoDbSettings")
+            .field("uri", &redacted(&self.uri))
+            .field("pool_size", &self.pool_size)
+            .field("database", &self.database)
+            .finish()
+    }
 }
 
 impl Default for MongoDbSettings {
@@ -240,7 +341,7 @@ impl MongoDbSettings {
     /// The variables of these settings and the plan of the client, in the order described.
     pub(crate) fn entries(&self, name: &dyn Fn(&str) -> String, application_name: &str) -> Vec<(String, String)> {
         let mut entries = vec![
-            (name(MONGODB_URI), self.uri.clone()),
+            (name(MONGODB_URI), redacted(&self.uri)),
             (name(MONGODB_POOL_SIZE), self.pool_size.to_string()),
             (name(MONGODB_DATABASE), self.database.clone()),
         ];
@@ -290,7 +391,24 @@ impl ClientPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::{Defaults, Settings};
+    use crate::settings::{ApplicationDefaults, Settings};
+
+    #[test]
+    fn the_settings_print_and_describe_their_uri_without_the_password() {
+        let settings = MongoDbSettings::new(
+            "mongodb://u:s3cret@localhost:27017",
+            DEFAULT_MONGODB_POOL_SIZE,
+            DEFAULT_MONGODB_DATABASE,
+        );
+        let printed = format!("{settings:?}");
+        assert!(
+            !printed.contains("s3cret") && printed.contains("u:***@localhost"),
+            "{printed}"
+        );
+        let entries = settings.entries(&|name| name.to_owned(), "cqrsx");
+        assert_eq!(entries[0].1, "mongodb://u:***@localhost:27017");
+        assert_eq!(settings.uri(), "mongodb://u:s3cret@localhost:27017");
+    }
 
     fn pool_size(value: Option<&str>) -> Result<NonZeroU32, SettingsError> {
         let lookup = |name: &str| {
@@ -298,7 +416,7 @@ mod tests {
                 .then(|| value.map(str::to_owned))
                 .flatten()
         };
-        Settings::from_lookup("ENCORE", lookup, &Defaults::LIBRARY).map(|settings| settings.mongodb().pool_size())
+        Settings::from_lookup("ENCORE", lookup, &ApplicationDefaults::LIBRARY).map(|settings| settings.mongodb().pool_size())
     }
 
     #[test]

@@ -2,16 +2,15 @@
 use crate::{
     command::{
         CommandError, CommandExecutor, CommitReport, executor::StoreCommandExecutor, locks::LockLimits,
-        retry::AggregateConflictRetryPolicy,
+        metadata::CommandMetadata, retry::AggregateConflictRetryPolicy,
     },
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{AggregateStore, store::EventSourcedStore},
     memory::event_repository::MemoryEventRepository,
     mutex::lock,
     task::NewTask,
 };
 use std::{
-    collections::HashMap,
     fmt,
     sync::{Arc, Mutex},
 };
@@ -21,9 +20,10 @@ use std::{
 /// record of the tasks the committed calls published.
 ///
 /// *Published* tasks are those of the calls that committed (`Ok`): what their commits report, i.e. what a
-/// transactional outbox would hold. Clones share the store, the locks, the planner, the wake-up, the observer and
-/// the record, so a use case can own one clone while the test inspects another. The planner, the wake-up and the
-/// observer are registered on the executor handed to [`configured`](Self::configured), before it is shared.
+/// transactional outbox would hold. A repeated command id is a [`CommandError::Duplicate`] and publishes nothing. Clones
+/// share the store, the locks, the planner, the wake-up, the observer and the record, so a use case can own one clone
+/// while the test inspects another. The planner, the wake-up and the observer are registered on the executor
+/// handed to [`configured`](Self::configured), before it is shared.
 ///
 /// The commands append to a journal in memory: one of the executor's own over [`new`](Self::new), or the store given to
 /// [`configured`](Self::configured) — an [`EventSourcedStore`] on a [`MemoryEventRepository`] the test shares with its
@@ -35,10 +35,9 @@ use std::{
 /// use cqrsx::{
 ///     command::{
 ///         CommandExecutor, CommandError,
-///         causation::Causation,
 ///         planner::{Decision, TaskPlanError, TaskPlanner},
 ///     },
-///     domain::{aggregate::Aggregate, command::Decide, event::Events},
+///     domain::{aggregate::Aggregate, command::{CommandId, Decide}, event::Events},
 /// };
 /// use cqrsx::task::{NewTask, Task};
 /// use cqrsx::{journal::store::EventSourcedStore, memory::event_repository::MemoryEventRepository};
@@ -91,11 +90,11 @@ use std::{
 /// let store = EventSourcedStore::new(MemoryEventRepository::default());
 /// let executor = TestCommandExecutor::<Counter, _>::configured(store, 1, |executor| executor.with_task_planner(Notifier));
 /// let use_case = executor.clone(); // what the application under test receives
-/// let causation = Causation::root("test");
-/// let report = use_case.execute_with_metadata(&"c-1".into(), (), causation.event_metadata()).await.unwrap();
-/// assert_eq!(report.tasks[0].metadata()["correlation_id"], causation.correlation_id.to_string());
+/// let command_id = CommandId::generate();
+/// let report = use_case.execute(&"c-1".into(), command_id, ()).await.unwrap();
+/// assert_eq!(report.tasks[0].metadata()["correlation_id"], command_id.to_string());
 /// assert_eq!(
-///     use_case.execute(&"c-1".into(), ()).await,
+///     use_case.execute(&"c-1".into(), CommandId::generate(), ()).await,
 ///     Err(CommandError::Rejected(LimitReached))
 /// );
 /// assert_eq!(executor.take_published_tasks().len(), 1, "the second call was rejected");
@@ -181,10 +180,11 @@ where
     async fn execute_with_metadata(
         &self,
         id: &A::Id,
+        command_id: CommandId,
         command: A::Command,
-        metadata: HashMap<String, String>,
+        metadata: CommandMetadata,
     ) -> Result<CommitReport<A>, CommandError<A::Rejection>> {
-        let result = self.executor.execute_with_metadata(id, command, metadata).await;
+        let result = self.executor.execute_with_metadata(id, command_id, command, metadata).await;
         if let Ok(report) = &result {
             lock(&self.published, "test executor published tasks").extend(report.tasks.iter().cloned());
         }
@@ -197,7 +197,6 @@ mod tests {
     use super::*;
     use crate::{
         command::{
-            causation::Causation,
             observer::CommandObserver,
             planner::{Decision, TaskPlanError, TaskPlanner},
         },
@@ -296,8 +295,18 @@ mod tests {
     #[tokio::test]
     async fn an_executor_without_registrations_plans_and_publishes_nothing() {
         let executor = TestCommandExecutor::<Stack>::new(1);
-        assert!(executor.execute(&"s".into(), 1).await.unwrap().tasks.is_empty());
-        assert_eq!(executor.execute(&"s".into(), 2).await, Err(CommandError::Rejected(Full)));
+        assert!(
+            executor
+                .execute(&"s".into(), CommandId::generate(), 1)
+                .await
+                .unwrap()
+                .tasks
+                .is_empty()
+        );
+        assert_eq!(
+            executor.execute(&"s".into(), CommandId::generate(), 2).await,
+            Err(CommandError::Rejected(Full))
+        );
         assert!(executor.take_published_tasks().is_empty());
         let events = executor.store().load_events("s").await.unwrap();
         assert_eq!(
@@ -311,13 +320,13 @@ mod tests {
     async fn every_executor_of_new_has_a_journal_of_its_own() {
         use crate::domain::aggregate::tests::Ledger;
         let (first, second) = (TestCommandExecutor::<Ledger>::new(()), TestCommandExecutor::<Ledger>::new(()));
-        first.execute(&"a".into(), ()).await.unwrap();
+        first.execute(&"a".into(), CommandId::generate(), ()).await.unwrap();
         assert_eq!(first.store().load_events("a").await.unwrap().len(), 1);
         assert!(
             second.store().load_events("a").await.unwrap().is_empty(),
             "the second never saw the commit"
         );
-        second.execute(&"a".into(), ()).await.unwrap();
+        second.execute(&"a".into(), CommandId::generate(), ()).await.unwrap();
         assert_eq!(
             first.clone().store().load_events("a").await.unwrap().len(),
             1,
@@ -329,21 +338,34 @@ mod tests {
     async fn published_tasks_are_those_of_the_committed_calls() {
         let executor = notifying(journal(), 1);
         let use_case = executor.clone();
-        let metadata = Causation::root("test").event_metadata();
-        let report = use_case.execute_with_metadata(&"s".into(), 1, metadata).await.unwrap();
-        assert_eq!(use_case.execute(&"s".into(), 2).await, Err(CommandError::Rejected(Full)));
+        let command_id = CommandId::generate();
+        let metadata = CommandMetadata::default().with_entries([("channel", "test")]);
+        let report = use_case
+            .execute_with_metadata(&"s".into(), command_id, 1, metadata)
+            .await
+            .unwrap();
+        assert_eq!(
+            use_case.execute(&"s".into(), CommandId::generate(), 2).await,
+            Err(CommandError::Rejected(Full))
+        );
         let published = executor.take_published_tasks();
         assert_eq!(published, report.tasks, "the record is the committed report's tasks");
         assert_eq!(published[0].payload()["value"], 1);
         assert!(executor.take_published_tasks().is_empty(), "taking clears the record");
         let events = executor.store().load_events("s").await.unwrap();
-        assert_eq!((events.len(), events[0].metadata["source"].as_str()), (1, "test"));
+        assert_eq!(
+            (events.len(), events[0].command_id, events[0].metadata["channel"].as_str()),
+            (1, command_id, "test")
+        );
     }
 
     #[tokio::test]
     async fn an_unavailable_store_is_reported_as_unavailable_and_publishes_nothing() {
         let executor = notifying(UnavailableStore, 1);
-        assert_eq!(executor.execute(&"s".into(), 1).await, Err(CommandError::Unavailable));
+        assert_eq!(
+            executor.execute(&"s".into(), CommandId::generate(), 1).await,
+            Err(CommandError::Unavailable)
+        );
         assert!(executor.take_published_tasks().is_empty());
         let _: &UnavailableStore = executor.store();
     }
@@ -358,11 +380,19 @@ mod tests {
         let mut woken = pin!(wakeup.wait());
         assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
         for value in 1..=2 {
-            assert_eq!(executor.execute(&"s".into(), value).await.unwrap().tasks.len(), 1);
+            assert_eq!(
+                executor
+                    .execute(&"s".into(), CommandId::generate(), value)
+                    .await
+                    .unwrap()
+                    .tasks
+                    .len(),
+                1
+            );
         }
         assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
         assert_eq!(
-            executor.execute(&"s".into(), 3).await,
+            executor.execute(&"s".into(), CommandId::generate(), 3).await,
             Err(CommandError::Rejected(Full)),
             "the second load came from the journal"
         );
@@ -392,10 +422,28 @@ mod tests {
         let mut woken = pin!(wakeup.wait());
         assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
         assert!(
-            use_case.execute(&"s".into(), 1).await.unwrap().tasks.is_empty(),
+            use_case
+                .execute(&"s".into(), CommandId::generate(), 1)
+                .await
+                .unwrap()
+                .tasks
+                .is_empty(),
             "no planner, no tasks"
         );
         assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
+    }
+
+    #[tokio::test]
+    async fn a_repeated_command_id_is_a_duplicate_that_publishes_nothing() {
+        let executor = TestCommandExecutor::configured(journal(), 5, |executor| executor.with_task_planner(Notifier));
+        let command_id = CommandId::generate();
+        assert_eq!(executor.execute(&"s".into(), command_id, 1).await.unwrap().tasks.len(), 1);
+        assert_eq!(
+            executor.execute(&"s".into(), command_id, 1).await,
+            Err(CommandError::Duplicate { sequence: 1 })
+        );
+        assert_eq!(executor.take_published_tasks().len(), 1, "only the first run published");
+        assert_eq!(executor.store().load_events("s").await.unwrap().len(), 1);
     }
 
     /// Notes `id value: outcome` for every command.
@@ -409,6 +457,7 @@ mod tests {
                 Outcome::Accepted { tasks } => format!("accepted with {} tasks", tasks.len()),
                 Outcome::Rejected(error) => format!("rejected: {error}"),
                 Outcome::Conflict => "conflict".to_owned(),
+                Outcome::Duplicate { sequence } => format!("duplicate of event {sequence}"),
                 Outcome::Unavailable => "unavailable".to_owned(),
             };
             self.0
@@ -422,7 +471,10 @@ mod tests {
     async fn the_observer_hears_an_unavailable_store() {
         let outcomes = Arc::new(Outcomes::default());
         let executor = TestCommandExecutor::configured(UnavailableStore, 1, |executor| executor.with_observer(outcomes.clone()));
-        assert_eq!(executor.execute(&"s".into(), 1).await, Err(CommandError::Unavailable));
+        assert_eq!(
+            executor.execute(&"s".into(), CommandId::generate(), 1).await,
+            Err(CommandError::Unavailable)
+        );
         assert_eq!(*outcomes.0.lock().unwrap(), ["s 1: unavailable"]);
     }
 
@@ -433,8 +485,11 @@ mod tests {
             executor.with_task_planner(Notifier).with_observer(outcomes.clone())
         });
         let use_case = executor.clone();
-        assert!(use_case.execute(&"s".into(), 1).await.is_ok());
-        assert_eq!(executor.execute(&"s".into(), 2).await, Err(CommandError::Rejected(Full)));
+        assert!(use_case.execute(&"s".into(), CommandId::generate(), 1).await.is_ok());
+        assert_eq!(
+            executor.execute(&"s".into(), CommandId::generate(), 2).await,
+            Err(CommandError::Rejected(Full))
+        );
         assert_eq!(
             *outcomes.0.lock().unwrap(),
             ["s 1: accepted with 1 tasks", "s 2: rejected: full"]

@@ -1,6 +1,6 @@
 //! The projection processor over PostgreSQL: the journal, the checkpoint rows and the views in one database.
 use crate::{
-    ConnectionPingPolicy, StatementTimeout, connect_pool_with,
+    CommandId, ConnectionPingPolicy, StatementTimeout, connect_pool_with,
     support::{Database, ledger::Ledger},
 };
 use cqrsx::{
@@ -191,7 +191,7 @@ async fn commit_all(pool: &PgPool, wakeup: &CommitWakeup, keys: &[&str], per_key
         let (executor, id) = (executor.clone(), (*id).to_owned());
         commands.spawn(async move {
             for value in 1..=per_key {
-                executor.execute(&id, value as i32).await.unwrap();
+                executor.execute(&id, CommandId::generate(), value as i32).await.unwrap();
             }
         });
     }
@@ -245,7 +245,7 @@ async fn forty_parallel_commands_to_one_key_reach_the_view_in_commit_order() {
     let mut commands = JoinSet::new();
     for value in 1..=40 {
         let executor = executor.clone();
-        commands.spawn(async move { executor.execute(&"hot".into(), value).await });
+        commands.spawn(async move { executor.execute(&"hot".into(), CommandId::generate(), value).await });
     }
     while let Some(result) = commands.join_next().await {
         assert!(result.unwrap().is_ok(), "the lock orders the commands: nothing conflicts");
@@ -339,7 +339,7 @@ async fn an_idle_writing_transaction_pauses_the_projection_without_skipping() {
     let before = caught_up(&db.pool, &["l1"]).await;
     // A slower writer with a lower transaction id holds the horizon until it ends.
     let mut open = db.pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata) VALUES ($1, 'slow', 1, 'delta', '1', '5', '{}')")
+    sqlx::query("INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata) VALUES ($1, 'slow', 1, 'delta', '1', gen_random_uuid(), gen_random_uuid(), now(), '5', '{}')")
         .bind(Ledger::TYPE)
         .execute(&mut *open)
         .await

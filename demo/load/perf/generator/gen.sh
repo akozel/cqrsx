@@ -46,11 +46,11 @@ jq -n --argjson w "$warm" --argjson m "$meas" --arg test "$test" --arg cmd "$cmd
       latency_ms: {all: $lat, by_cmd: {($cmd): ({requests: $m.requests} + $lat)}},
       status: $m.statuses,
       outcomes: {
-        accepted: st($m; "200"), conflict: st($m; "409"),
+        accepted: st($m; "201"), duplicate: st($m; "200"), conflict: st($m; "409"),
         unavailable: st($m; "503"), rejected_total: st($m; "422"), rejected: {},
         other: ($m.requests - ([$m.statuses[]] | add // 0) + $errors)
       },
-      accepted_total_all_phases: (st($w; "200") + st($m; "200")),
+      accepted_total_all_phases: (st($w; "201") + st($m; "201")),
       generator_errors: {warmup: $w.errors, measured: $m.errors}
     }' > /home/k6/result.json
 echo '{}' > /home/k6/summary.json

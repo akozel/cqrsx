@@ -6,6 +6,7 @@ compile_error!("cqrsx-framework needs a store: the feature `event-store-postgres
 #[cfg(feature = "axum")]
 pub mod axum;
 pub mod build;
+pub mod command;
 mod diagnostics;
 // The stores in memory and their marker `InMemory`: the feature `test-utils` only.
 #[cfg(feature = "test-utils")]
@@ -20,15 +21,14 @@ pub mod postgres;
 pub mod process;
 pub mod settings;
 pub mod setup;
-pub mod source;
 mod stores;
 #[cfg(test)]
 mod test_support;
 #[cfg(feature = "test-utils")]
-mod test_utils;
+pub mod test_utils;
 pub mod views;
 
-use crate::{module::ProjectionObserverFactory, settings::Settings, views::Registry};
+use crate::{module::ProjectionObserverFactory, settings::Settings, views::ViewRegistry};
 use cqrsx::{
     command::observer::AnyCommandObserver,
     journal::wakeup::CommitWakeup,
@@ -59,19 +59,22 @@ pub struct Cqrsx {
     dependencies: Dependencies,
     command_observer: Option<Arc<dyn AnyCommandObserver>>,
     projection_observer: Option<ProjectionObserverFactory>,
-    /// The executor of every aggregate type, by its type: an `Arc<stores::Executor<A>>`.
-    command_executors: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    /// The executor of every aggregate type, by its type: an `Arc<stores::JournalExecutor<A>>`.
+    journal_executors: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
     executors: Executors,
     wakeups: HashMap<TypeId, CommitWakeup>,
     dispatcher: Option<Arc<TaskDispatcher<BoxedTaskAdapter>>>,
-    views: Registry,
+    views: ViewRegistry,
     /// The settings and what the modules read and described when they were set up, by key: one value per key, checked
     /// when the framework was built.
     described: BTreeMap<String, String>,
-    journal: stores::Journal,
+    stores: stores::OpenedStores,
     processors: Mutex<ProjectionRuntime>,
     /// The endpoints of every module in the order the modules were registered.
     endpoints: Vec<Box<dyn Any + Send + Sync>>,
+    /// The routes of every module, merged when the framework was assembled.
+    #[cfg(feature = "axum")]
+    routes: ::axum::Router<Arc<Cqrsx>>,
     shutdown: CancellationToken,
     /// Cancels `shutdown` when the framework is dropped.
     _stop: DropGuard,
@@ -83,7 +86,7 @@ impl fmt::Debug for Cqrsx {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Cqrsx")
             .field("owner", &self.owner)
-            .field("command_executors", &self.command_executors.len())
+            .field("journal_executors", &self.journal_executors.len())
             .field("views", &self.views().keys())
             .field("policies", &self.policies)
             .field("dependencies", &self.dependencies)
@@ -135,8 +138,8 @@ impl Cqrsx {
 
     /// The settings of the framework ([`Settings::description`]) and what its modules read and described, by key. A key has
     /// one value: the build refuses one described twice with two ([`BuildError::DescribedTwice`](build::BuildError)).
-    pub fn description(&self) -> BTreeMap<String, String> {
-        self.described.clone()
+    pub fn description(&self) -> &BTreeMap<String, String> {
+        &self.described
     }
 
     /// A token cancelled once the framework stops (it is served no more, or dropped); cancelling it stops nothing. A
@@ -184,14 +187,17 @@ mod tests {
         let (cqrsx, _) = framework().await;
         let printed = format!("{cqrsx:?}");
         let head = format!(
-            "Cqrsx {{ owner: {:?}, command_executors: 2, views: {:?}, ",
+            "Cqrsx {{ owner: {:?}, journal_executors: 2, views: {:?}, ",
             cqrsx.owner,
             cqrsx.views().keys()
         );
         assert!(printed.starts_with(&head), "{printed}");
         assert!(printed.contains("dispatcher: Some(TaskDispatcher {"), "{printed}");
         assert!(!printed.contains("://"), "no URL of a store: {printed}");
-        assert_eq!(format!("{:?}", cqrsx.source("ui")), r#"Source { source: "ui", .. }"#);
+        assert_eq!(
+            format!("{:?}", cqrsx.with_metadata([("trace_id", "t-1")])),
+            r#"CommandMetadataScope { keys: ["trace_id"], .. }"#
+        );
         assert_eq!(format!("{:?}", cqrsx.view::<Hall>()), "ViewQuery { registered: true, .. }");
         assert_eq!(format!("{:?}", cqrsx.view::<String>()), "ViewQuery { registered: false, .. }");
         assert_eq!(
@@ -205,8 +211,7 @@ mod tests {
         let (cqrsx, _) = framework().await;
         for seat in ["A1", "A2"] {
             cqrsx
-                .source("ui")
-                .execute::<Show>(&"s-1".into(), book(seat, "fox"))
+                .execute::<Show>(&"s-1".into(), CommandId::generate(), book(seat, "fox"))
                 .await
                 .unwrap();
         }

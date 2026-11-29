@@ -11,6 +11,7 @@ use crate::{
     },
     shared::domain::FanLedgerId,
 };
+use chrono::SecondsFormat;
 use cqrsx::{domain::event::EventEnvelope, view::View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -63,7 +64,7 @@ impl View<Fan> for FanWalletView {
 
     fn apply(&mut self, envelope: &EventEnvelope<Fan>) {
         let sequence = envelope.sequence as i64;
-        let changed_at = envelope.metadata.get("recorded_at").cloned().unwrap_or_default();
+        let changed_at = envelope.recorded_at.to_rfc3339_opts(SecondsFormat::Micros, true);
         if self.fan_id.is_empty() {
             // The stream is a ledger (`fan:concert`); the document names the fan. An id of another
             // shape is kept as it is: a rebuild must never fail on it.
@@ -104,7 +105,7 @@ impl View<Fan> for FanWalletView {
                 ..
             }) => {
                 let key = booking_id.to_string();
-                // A cancellation follows its ticket in the ledger (R10); the refund stands in for a price the
+                // A cancellation follows its ticket in the ledger (R9); the refund stands in for a price the
                 // document does not hold, so that the fold never fails.
                 let price = self.tickets.get(&key).map(|t| t.price).unwrap_or(i64::from(*refund));
                 self.tickets.insert(
@@ -133,6 +134,8 @@ mod tests {
         ConcertId,
         venue::{SeatId, Zone},
     };
+    use chrono::{Duration, TimeZone, Utc};
+    use cqrsx::domain::command::CommandId;
     use std::collections::HashMap;
     use uuid::Uuid;
 
@@ -140,8 +143,11 @@ mod tests {
         EventEnvelope {
             aggregate_id: "fox:radiohead-2026-11-21".into(),
             sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc.with_ymd_and_hms(2026, 10, 17, 9, 0, 0).unwrap() + Duration::seconds(sequence as i64),
             payload,
-            metadata: HashMap::from([("recorded_at".to_owned(), format!("2026-10-17T09:00:{sequence:02}.000000Z"))]),
+            metadata: HashMap::new(),
         }
     }
 
@@ -203,7 +209,7 @@ mod tests {
     /// `last_sequence` was the greatest sequence seen.
     fn update_with_lww(view: &mut FanWalletView, envelope: &EventEnvelope<Fan>) {
         let sequence = envelope.sequence as i64;
-        let changed_at = envelope.metadata.get("recorded_at").cloned().unwrap_or_default();
+        let changed_at = envelope.recorded_at.to_rfc3339_opts(SecondsFormat::Micros, true);
         if view.fan_id.is_empty() {
             view.fan_id = FanLedgerId::parse(&envelope.aggregate_id)
                 .map(|ledger| ledger.fan().as_str().to_owned())

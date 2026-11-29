@@ -1,13 +1,21 @@
 // Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
+//! The journal in PostgreSQL: the events and snapshots of every aggregate type in two tables, read for a command, a
+//! feed and a count. The writes of the framework go through the outbox ([`super::outbox`]), which adds the tasks.
+
 mod read;
-mod sql_query;
+mod sql_texts;
 mod write;
 
-use self::sql_query::SqlTexts;
-use crate::postgres::{error::PostgresRepositoryError, storage_failure::storage_failure};
+use self::sql_texts::SqlTexts;
+#[cfg(feature = "operation-utils")]
+use crate::{operation_utils::JournalSize, views::JournalTotals};
+use crate::{
+    postgres::{error::PostgresRepositoryError, storage_failure::storage_failure},
+    views::JournalLag,
+};
 use cqrsx::{
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
@@ -17,25 +25,13 @@ use cqrsx::{
     },
 };
 use sqlx::{Pool, Postgres};
-use std::sync::Arc;
+use std::{future::Future, sync::Arc};
 
 const DEFAULT_EVENT_TABLE: &str = "events";
 const DEFAULT_SNAPSHOT_TABLE: &str = "snapshots";
 
-/// Size of the saved history of one aggregate type: the events and the distinct aggregates that
-/// hold them. Counted in one round trip by [`PostgresEventRepository::totals`]; meant for operator
-/// dashboards. It reads the whole journal of the type: give it a pool without a statement timeout.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct JournalTotals {
-    pub events: u64,
-    pub aggregates: u64,
-}
-
-/// The default bound of [`PostgresEventRepository::count_after`]: a status page asks every second, and a reader
-/// far behind is shown as "at least this many".
-pub const DEFAULT_COUNT_AFTER_CAP: u64 = 100_000;
-
-/// An event repository relying on a Postgres database for persistence.
+/// The journal of every aggregate type in PostgreSQL: the tables `events` and `snapshots` of
+/// [`EVENT_STORE_SCHEMA`](super::EVENT_STORE_SCHEMA), read through one pool.
 ///
 /// A clone shares the pool and the SQL texts, which are built once when the repository is: a command
 /// executor builds its repository once and gives every command a clone.
@@ -43,17 +39,13 @@ pub const DEFAULT_COUNT_AFTER_CAP: u64 = 100_000;
 #[must_use]
 pub struct PostgresEventRepository {
     pool: Pool<Postgres>,
-    query_factory: Arc<SqlTexts>,
+    sql: Arc<SqlTexts>,
 }
 
 impl EventRepository for PostgresEventRepository {
     async fn events<A: Aggregate>(&self, aggregate_id: &str) -> Result<Vec<SerializedEvent>, PersistenceError> {
-        self.fetch_events(
-            sqlx::query(self.query_factory.select_events())
-                .bind(A::TYPE)
-                .bind(aggregate_id),
-        )
-        .await
+        self.fetch_events(sqlx::query(self.sql.select_events()).bind(A::TYPE).bind(aggregate_id))
+            .await
     }
 
     async fn events_after<A: Aggregate>(
@@ -61,7 +53,7 @@ impl EventRepository for PostgresEventRepository {
         aggregate_id: &str,
         after_sequence: usize,
     ) -> Result<Vec<SerializedEvent>, PersistenceError> {
-        let query = sqlx::query(self.query_factory.select_events_after())
+        let query = sqlx::query(self.sql.select_events_after())
             .bind(A::TYPE)
             .bind(aggregate_id)
             .bind(encode_bigint(after_sequence)?);
@@ -72,10 +64,18 @@ impl EventRepository for PostgresEventRepository {
         self.load_snapshot::<A>(aggregate_id).await
     }
 
+    async fn sequence_of_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        self.find_command::<A>(aggregate_id, command_id).await
+    }
+
     async fn persist<A: Aggregate>(
         &self,
         events: &[SerializedEvent],
-        snapshot_update: Option<cqrsx::journal::snapshot::SerializedSnapshot>,
+        snapshot_update: Option<SerializedSnapshot>,
     ) -> Result<(), PersistenceError> {
         self.persist_batch::<A>(events, snapshot_update).await
     }
@@ -94,8 +94,7 @@ impl EventRepository for PostgresEventRepository {
 }
 
 impl PostgresEventRepository {
-    /// Creates a new `PostgresEventRepository` from the provided database connection.
-    /// This uses the default tables 'events' and 'snapshots'.
+    /// The journal over `pool`, in the tables `events` and `snapshots`; their SQL texts are built here, once.
     ///
     /// ```
     /// use sqlx::Pool;
@@ -107,39 +106,29 @@ impl PostgresEventRepository {
     /// }
     /// ```
     pub fn new(pool: Pool<Postgres>) -> Self {
-        Self::from_tables(pool, DEFAULT_EVENT_TABLE, DEFAULT_SNAPSHOT_TABLE)
-    }
-
-    /// Configures a `PostgresEventRepository` to use the provided table names.
-    ///
-    /// _Example: configure the repository to use "my_event_table" and "my_snapshot_table"
-    /// for the event and snapshot table names._
-    /// ```
-    /// use sqlx::Pool;
-    /// use sqlx::Postgres;
-    /// use cqrsx_framework::postgres::event_repository::PostgresEventRepository;
-    ///
-    /// fn configure_repo(pool: Pool<Postgres>) -> PostgresEventRepository {
-    ///     let store = PostgresEventRepository::new(pool);
-    ///     store.with_tables("my_event_table", "my_snapshot_table")
-    /// }
-    /// ```
-    pub fn with_tables(mut self, events_table: &str, snapshots_table: &str) -> Self {
-        self.query_factory = Arc::new(SqlTexts::new(events_table, snapshots_table));
-        self
-    }
-
-    fn from_tables(pool: Pool<Postgres>, events_table: &str, snapshots_table: &str) -> Self {
         Self {
             pool,
-            query_factory: Arc::new(SqlTexts::new(events_table, snapshots_table)),
+            sql: Arc::new(SqlTexts::new(DEFAULT_EVENT_TABLE, DEFAULT_SNAPSHOT_TABLE)),
         }
     }
 
     /// Whether `other` uses the very SQL texts of this repository (a clone of it), not a copy of them.
     #[cfg(test)]
     pub(crate) fn shares_queries_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.query_factory, &other.query_factory)
+        Arc::ptr_eq(&self.sql, &other.sql)
+    }
+}
+
+impl JournalLag for PostgresEventRepository {
+    fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> impl Future<Output = Result<u64, PersistenceError>> + Send {
+        PostgresEventRepository::count_after::<A>(self, after, cap)
+    }
+}
+
+#[cfg(feature = "operation-utils")]
+impl JournalSize for PostgresEventRepository {
+    fn totals<A: Aggregate>(&self) -> impl Future<Output = Result<JournalTotals, PersistenceError>> + Send {
+        PostgresEventRepository::totals::<A>(self)
     }
 }
 
@@ -210,31 +199,14 @@ mod configuration_tests {
     }
 
     #[tokio::test]
-    async fn custom_tables_reach_every_query() {
+    async fn clones_share_the_sql_texts() {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .connect_lazy("postgres://localhost/unused")
             .unwrap();
-        let repository = PostgresEventRepository::new(pool.clone()).with_tables("custom_events", "custom_snapshots");
-        assert!(repository.query_factory.select_events().contains("FROM custom_events"));
-        assert!(repository.query_factory.count_events().contains("FROM custom_events"));
-        assert!(repository.query_factory.count_after().contains("FROM custom_events"));
-        assert!(repository.query_factory.select_snapshot().contains("FROM custom_snapshots"));
-        pool.close().await;
-    }
-
-    #[tokio::test]
-    async fn clones_share_the_sql_texts_and_new_tables_build_their_own() {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/unused")
-            .unwrap();
-        let repository = PostgresEventRepository::new(pool.clone()).with_tables("custom_events", "custom_snapshots");
+        let repository = PostgresEventRepository::new(pool.clone());
         let clone = repository.clone();
         assert!(repository.shares_queries_with(&clone));
-        assert!(clone.query_factory.select_events().contains("FROM custom_events"));
-        let other = clone.clone().with_tables("other_events", "other_snapshots");
-        assert!(!repository.shares_queries_with(&other));
-        assert!(other.query_factory.select_events().contains("FROM other_events"));
-        assert!(repository.query_factory.select_events().contains("FROM custom_events"));
+        assert!(clone.sql.select_events().contains("FROM events"));
         pool.close().await;
     }
 }

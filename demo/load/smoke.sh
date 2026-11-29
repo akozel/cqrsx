@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Functional smoke test of the fan ledgers (D-14) on a fresh stand, no k6: announce two concerts, book
 # a seat for one fan in each, cancel one, and check what the API and the databases say.
+#   - a booking sent twice with the same `Idempotency-Key` is answered `duplicate` with the first command id;
 #   - GET /api/fans/{fan}/wallet assembles both ledgers (two entries in `ledgers`, two tickets);
 #   - the refund chain runs inside the right ledger (the ticket turns `cancelled` with a `refund`);
 #   - every outbox task completes; GET /api/projections/verify answers ok: true with no document behind, and
@@ -42,11 +43,13 @@ for _ in $(seq 1 120); do
   sleep 1
 done
 
-# HTTP through the back-end container's curl: `api METHOD PATH [JSON]` prints the body.
+# HTTP through the back-end container's curl: `api METHOD PATH [JSON [IDEMPOTENCY_KEY]]` prints the body.
 api() {
-  local method="$1" path="$2" body="${3:-}"
+  local method="$1" path="$2" body="${3:-}" key="${4:-}"
+  local key_header=()
+  [[ -n "$key" ]] && key_header=(-H "Idempotency-Key: $key")
   if [[ -n "$body" ]]; then
-    compose exec -T backend curl -sS -X "$method" -H 'Content-Type: application/json' -d "$body" "http://127.0.0.1:8080$path"
+    compose exec -T backend curl -sS -X "$method" -H 'Content-Type: application/json' ${key_header[@]+"${key_header[@]}"} -d "$body" "http://127.0.0.1:8080$path"
   else
     compose exec -T backend curl -sS -X "$method" "http://127.0.0.1:8080$path"
   fi
@@ -63,9 +66,13 @@ for c in "$C1" "$C2"; do
   [[ "$(field outcome <<<"$out")" == accepted ]] && pass "announced $c" || fail "announce $c: $out"
 done
 book1="$(api POST "/api/concerts/$C1/commands" "{\"type\":\"BookSeat\",\"seat\":\"B4\",\"fan_id\":\"$FAN\",\"fan_name\":\"Fox\"}")"
-book2="$(api POST "/api/concerts/$C2/commands" "{\"type\":\"BookSeat\",\"seat\":\"A1\",\"fan_id\":\"$FAN\",\"fan_name\":\"Fox\"}")"
+book2_body="{\"type\":\"BookSeat\",\"seat\":\"A1\",\"fan_id\":\"$FAN\",\"fan_name\":\"Fox\"}"
+key2="$(cat /proc/sys/kernel/random/uuid)"
+book2="$(api POST "/api/concerts/$C2/commands" "$book2_body" "$key2")"
 [[ "$(field outcome <<<"$book1")" == accepted && "$(field outcome <<<"$book2")" == accepted ]] && pass "two bookings accepted" || fail "bookings: $book1 / $book2"
-booking2="$(field command_id <<<"$book2")"
+again="$(api POST "/api/concerts/$C2/commands" "$book2_body" "$key2")"
+[[ "$(field outcome <<<"$again")" == duplicate && "$(field command_id <<<"$again")" == "$(field command_id <<<"$book2")" ]] \
+  && pass "a repeated Idempotency-Key is a duplicate" || fail "repeated Idempotency-Key: $again"
 
 echo "smoke: the wallet is assembled from two ledgers"
 wallet=""
@@ -76,6 +83,9 @@ for _ in $(seq 1 30); do
 done
 [[ "$(field view.active_count <<<"$wallet")" == 2 ]] && pass "active_count = 2" || fail "wallet: $wallet"
 ledgers="$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const w=JSON.parse(s);console.log(w.ledgers.map(l=>l.concert_id).sort().join(","))})' <<<"$wallet")"
+# The tickets of the wallet are keyed by the id of the booking, which is not the id of its command.
+booking2="$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const t=JSON.parse(s).view.tickets||{};console.log(Object.keys(t).find(k=>t[k].concert_id===process.argv[1])??"")})' "$C2" <<<"$wallet")"
+[[ -n "$booking2" ]] && pass "booking of $C2 = $booking2" || fail "no ticket of $C2 in the wallet: $wallet"
 [[ "$ledgers" == "$C2,$C1" ]] && pass "ledgers = $ledgers" || fail "ledgers: $ledgers"
 [[ "$(field view.total_spent <<<"$wallet")" == 200 ]] && pass "total_spent = 200 (80 + 120)" || fail "total_spent: $(field view.total_spent <<<"$wallet")"
 [[ "$(field fan_id <<<"$wallet")" == "$FAN" && "$(field view.fan_id <<<"$wallet")" == "$FAN" ]] && pass "fan_id = $FAN at both levels" || fail "fan_id in $wallet"

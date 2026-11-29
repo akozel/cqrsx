@@ -36,12 +36,11 @@ in the fan's wallet, a second task mails it, and the hall view catches up. It ru
 
 ```rust
 use cqrsx::{
-    command::CommandError,
-    domain::{aggregate::Aggregate, command::{Command, Decide}, event::{Event, EventEnvelope, Events}, rejection::Rejection},
+    domain::{aggregate::Aggregate, command::{Command, CommandId, Decide}, event::{Event, EventEnvelope, Events}, rejection::Rejection},
     reactions::{Decided, Reactions, Then},
     task::{Task, policy::{RetryPause, TaskPolicy}},
     view::View,
-    worker::{TaskResult, context::TaskContext, task_handler},
+    worker::{TaskResult, context::TaskCommand, task_handler},
 };
 use cqrsx_framework::{Cqrsx, memory::InMemory, module::Module, setup::{Setup, SetupError}};
 use serde::{Deserialize, Serialize};
@@ -193,13 +192,10 @@ struct RecordTicket {
     seat: String,
 }
 
-/// Records the ticket; one recorded already is done.
+/// Records the ticket. A task delivered again runs its command under the same id: a duplicate, which is done.
 #[task_handler]
-async fn record_ticket(task: RecordTicket, ctx: &TaskContext) -> TaskResult {
-    match ctx.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await {
-        Err(CommandError::Rejected(WalletError::AlreadyRecorded { .. })) => TaskResult::done(),
-        other => other.into(),
-    }
+async fn record_ticket(task: RecordTicket, command: TaskCommand) -> TaskResult {
+    command.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await.into()
 }
 
 /// The e-mail of a ticket, to the fan its label names.
@@ -277,16 +273,23 @@ async fn main() {
         .module(box_office).module(wallets)
         .provide(mail).build().await.unwrap();
     let booking_id = Uuid::now_v7();
-    cqrsx.source("ui").execute::<Show>(&"show-1".into(), BookSeat {
+    cqrsx.execute::<Show>(&"show-1".into(), CommandId::generate(), BookSeat {
         seat: "A1".into(), fan: "fox".into(), booking_id,
     }).await.unwrap();
-    assert_eq!(cqrsx.run_tasks().await, 2); // record the ticket, then mail it
+    assert_eq!(cqrsx.run_tasks().await.unwrap(), 2); // record the ticket, then mail it
     assert_eq!(*outbox.0.lock().unwrap(), ["fox:A1"]);
-    cqrsx.catch_up().await;
+    cqrsx.catch_up().await.unwrap();
+    // `get`, `list` and `range` answer `Result<_, ViewsError>`: `Unknown` for a view the framework does not have
     let hall = cqrsx.view::<Hall>().get(&"show-1").await.unwrap().unwrap();
     assert_eq!(hall.view.seats.get("A1").map(String::as_str), Some("fox"));
 }
 ```
+
+A command enters through `Cqrsx::execute::<A>(&id, command_id, command)`: the entry point of the application gives the
+id of the command (from a header, the body of a request or its own generator, `CommandId::generate()`). The command
+starts a chain, so its correlation id is its own id, and every event it commits stores the command id, the correlation
+id and the time it was written. `cqrsx.with_metadata([("trace_id", trace_id)]).execute::<A>(..)` also stores the
+application's metadata with each of those events; the framework neither reads it nor names its keys.
 
 ## Running on PostgreSQL
 
@@ -302,15 +305,12 @@ applied before the first start ([Applying the schemas](#applying-the-schemas)).
 //! API of the modules next to the task runtime and the projection processors until a signal.
 use cqrsx_framework::{Cqrsx, mongodb::MongoDb, postgres::Postgres};
 use encore_backend::{DEMO_DEFAULTS, concert, fan, operations};
+use std::process::ExitCode;
 
-fn fail(message: impl std::fmt::Display) -> ! {
-    tracing::error!("{message}");
-    eprintln!("encore-backend: {message}");
-    std::process::exit(2)
-}
-
+/// The exit code tells the supervisor whether a new start can help: 0 after the signal, 78 for the configuration, 70 for
+/// a defect, 75 for a failure of the moment.
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     dotenvy::dotenv().ok();
     let served = Cqrsx::from_env("ENCORE")
         .defaults(DEMO_DEFAULTS)
@@ -321,9 +321,12 @@ async fn main() {
         .module(operations::module)
         .serve(cqrsx_framework::axum::server)
         .await;
-    if let Err(error) = served {
-        fail(error)
-    }
+    let Err(error) = served else {
+        return ExitCode::SUCCESS;
+    };
+    tracing::error!(cause = %error.cause(), "{error}");
+    eprintln!("encore-backend: {error}");
+    error.exit_code()
 }
 ```
 
@@ -334,7 +337,7 @@ async fn main() {
 | `event-store-postgres` | the event store (the journal, the snapshots, the outbox and the task queue) in PostgreSQL: the marker `Postgres` of `Builder::event_store`, and the module `postgres` with the stores, the pools and the schemas | yes |
 | `projections-postgres` | the views and the checkpoints of their processors in PostgreSQL: the marker `Postgres` of `Builder::projections`; includes `event-store-postgres` | no |
 | `projections-mongodb` | the views and the checkpoints of their processors in MongoDB: the marker `MongoDb` of `Builder::projections`, and the module `mongodb`; includes `event-store-postgres` | no |
-| `axum` | the HTTP API over axum 0.8: `Module::routes`, `Cqrsx::router` (with `TraceLayer`) and the server `axum::server`; the process (logger, shutdown signals, the coordinated stop of the server, the task runtime and the processors) is the crate's own, whatever the feature. `Cqrsx::run` takes any server (or `Cqrsx::no_server()` for a process without one), and `Module::endpoints` holds a module's endpoints in the type of a server the application brings (gRPC, MQTT) | no |
+| `axum` | the HTTP API over axum 0.8: `Module::routes`, `Cqrsx::router` (with `TraceLayer`) and the server `axum::server`; the process (logger, shutdown signals, the coordinated stop of the server, the task runtime and the processors) is the crate's own, whatever the feature. `Cqrsx::run` takes any server (or `Cqrsx::no_server()` for a process without one), and `Module::endpoints` holds a module's endpoints in the type of a server the application brings (gRPC, MQTT); the routes of the modules are merged when the framework is assembled, so two modules routing one path fail `build` with axum's panic before any store is opened | no |
 | `operation-utils` | the operations that read without a bound or change the read side: `Cqrsx::history` and `Cqrsx::dispatcher`; `Views::{totals, verify, count_after, request_rebuild, request_rebuild_key}`; `ViewQuery::rebuild`. The criterion is the API rule in [components](../doc/components.md#naming-and-integration-rules) | no |
 | `test-utils` | the framework in memory: the marker `memory::InMemory` for `Builder::event_store` and `Builder::projections`, and the helpers of a test that drives it: `Cqrsx::{run_tasks, catch_up}` and the raw stores, `journal`, `outbox`, `checkpoints`, `documents::<V, A>` (the stores themselves come with the core's feature `test-utils`, which this one enables). An application enables it in `[dev-dependencies]`; the crate's own tests have it. The criterion is the API rule in [components](../doc/components.md#naming-and-integration-rules) | no |
 
@@ -353,9 +356,42 @@ A `Builder` starts from settings of one's own (`Cqrsx::with_settings`, e.g. `Set
 variables (`Cqrsx::from_env`, `Cqrsx::from_lookup`). Every tunable is a checked value
 with a default. The framework reads its settings from variables under the
 application's prefix (`Cqrsx::from_env("SHOP")`: `SHOP_SNAPSHOT_EVERY`, …) and the task runtime's `OUTBOX_*` as they
-are, with the application's `Defaults` where a variable is absent. A variable of the prefix is trimmed and counts as
+are, with the `ApplicationDefaults` where a variable is absent. A variable of the prefix is trimmed and counts as
 absent when blank; a value that does not parse or is out of its bounds fails the build and names its variable. A
 module reads its own variables through its `Setup`, under the same prefix.
+
+Settings can also be built by hand, without a variable: `Settings::try_new(..)` checks the lock limits against the handler
+timeout, and the `with_*` methods set the rest (`with_postgres`, `with_mongodb`, `with_application_name`, `with_http_addr`,
+`with_lag_cap`, `with_status_timeout`, `with_conflict_retry`, `with_node_name`). They check nothing, since their values
+come already checked (`PostgresSettings::try_new`, `NonZeroU64`).
+
+```rust
+# #[cfg(feature = "event-store-postgres")]
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+use cqrsx_framework::{
+    Cqrsx,
+    postgres::{
+        DEFAULT_DATABASE_HISTORY_POOL_SIZE, DEFAULT_DATABASE_MAIN_POOL_SIZE, DEFAULT_DATABASE_PROJECTION_POOL_SIZE, Postgres,
+        PostgresSettings, pool::StatementTimeout,
+    },
+    settings::Settings,
+};
+
+let postgres = PostgresSettings::try_new(
+    "postgresql://shop:secret@db.internal/shop",
+    DEFAULT_DATABASE_MAIN_POOL_SIZE,
+    StatementTimeout::Default,
+    DEFAULT_DATABASE_HISTORY_POOL_SIZE,
+    DEFAULT_DATABASE_PROJECTION_POOL_SIZE,
+)?;
+let settings = Settings::default().with_postgres(postgres).with_application_name("shop");
+// Nothing is opened until `build().await`.
+let _builder = Cqrsx::with_settings(settings).event_store(Postgres);
+# Ok(())
+# }
+# #[cfg(not(feature = "event-store-postgres"))]
+# fn main() {}
+```
 
 The table lists every variable with the library's default, as `Settings::description` writes it; a test of this crate
 (`tests/readme.rs`) compares it with the code.
@@ -385,7 +421,9 @@ The table lists every variable with the library's default, as `Settings::descrip
 | `OUTBOX_HANDLER_TIMEOUT_MS` | `15 s` | how long a handler runs; then its attempt is retried |
 | `OUTBOX_LEASE_MS` | `60 s` | how long a claim lasts; it must cover the wait in the buffer, the handler and the storage calls (checked, see `outbox.lease_budget` in the description) |
 | `OUTBOX_STORAGE_TIMEOUT_MS` | `6 s` | the budget of one call to the task queue's storage: a claim, a settlement, a recovery |
-| `DATABASE_URL` | `postgresql://cqrsx:cqrsx@localhost:5433/cqrsx` | the PostgreSQL database (feature `event-store-postgres`) |
+| `OUTBOX_WORKER_RESTART_LIMIT` | `20` | task workers that die this many times within the window stop the task runtime and the process (code 75) instead of restarting in a loop |
+| `OUTBOX_WORKER_RESTART_WINDOW_MS` | `10 s` | the window of `OUTBOX_WORKER_RESTART_LIMIT` |
+| `DATABASE_URL` | `postgresql://cqrsx:***@localhost:5433/cqrsx` | the PostgreSQL database (feature `event-store-postgres`) |
 | `DATABASE_MAIN_POOL_SIZE` | `10` | connections for the commands, the task queue, the checkpoints and the views in PostgreSQL |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `4 s` | the statement timeout of the main and the projection pools; 0: no cap |
 | `DATABASE_HISTORY_POOL_SIZE` | `1` | connections for whole-history reads: verify, the size of the journal, the history of one aggregate (feature `operation-utils`) |
@@ -397,8 +435,9 @@ The table lists every variable with the library's default, as `Settings::descrip
 
 `Cqrsx::description()` (and `Settings::description()`) lists the values a running framework uses under the same names,
 with the values derived from them under dotted names in lower case (`outbox.lease_budget`, the plan of each pool:
-`postgres.main.max_connections`, …) and the keys its modules describe. It holds `DATABASE_URL` as given, password
-included.
+`postgres.main.max_connections`, …) and the keys its modules describe. `DATABASE_URL` and `MONGODB_URI` are described
+with the password replaced by `***` (`settings::redacted`); `Settings` and the settings of the stores print the same
+way.
 
 ## Testing
 
@@ -407,20 +446,44 @@ modules over the stores in memory; the tools for an aggregate, a use case and a 
 [testing table of the core](../cqrsx/README.md#testing). `InMemory`, `run_tasks()`, `catch_up()` and the stores of the
 framework in memory need the feature `test-utils` in the test's `[dev-dependencies]`.
 
+The two helpers answer with a `Result`, so a store that is down fails the test with its reason:
+`run_tasks() -> Result<usize, TaskProcessingError>` is `Ok(attempts)` and fails when the lease recovery fails or the queue
+refuses a claim (an attempt whose settlement could not be confirmed still counts as an attempt: the lease returns the
+task later); `catch_up() -> Result<(), CatchUpError>` fails at once with `CatchUpError::Views` when a view's lag cannot be
+read, and with `CatchUpError::TimedOut { view, lag, timeout }` when a view is still behind after `CATCH_UP_TIMEOUT`
+(30 s). Both types are in `test_utils`.
+
 ## Operations
 
 ### Logs
 
 `Builder::serve` installs the process logger: `RUST_LOG` is one level (`error`, `warn`, `info`, `debug`, `trace` or `off`,
-default `info`), not a list of directives. An application that does not call `Builder::serve` installs a `tracing` subscriber of
+default `info`; blank counts as absent), not a list of directives. An application that does not call `Builder::serve` installs a `tracing` subscriber of
 its own. A log line names the failure by category and code (`storage_category`, `storage_code`), never by the message of a
-driver or the data of a command.
+driver or the data of a command. The logger of `serve` also logs every panic of the process as `panicked` with its place
+and thread, without its text (the standard hook still prints it to stderr).
 
 ### Applying the schemas
 
 The framework creates no tables. Before the first start apply the schemas of
 [`sql/`](sql/) in the order of their numbers (the documentation of the module `postgres` says how); each view kept in PostgreSQL also needs a table of its own, whose shape `PostgresViewRepository::new`
-gives. MongoDB needs nothing: a collection appears with its first document.
+gives. MongoDB needs nothing: a collection appears with its first document. At start the framework asks the database it
+opened for every table it will use with its columns, and MongoDB for the collections of its database: a schema not
+applied, a table of a view not created or a store that refuses fails the build instead of every command after the
+start. Pools and a client the application hands over (`postgres_pools`, `mongodb_client`) are its own and are not asked.
+`events` keeps the id of the committing command (`command_id`), the id of the first command of its chain
+(`correlation_id`) and the time of the write (`recorded_at`) in columns of their own; its `metadata` is the
+application's map alone. `events` has two unique keys: its primary key `(aggregate_type, aggregate_id, sequence)`,
+which two writers of one aggregate race for (the second finds its sequence taken), and the unique index
+`events_command_idx` over `(aggregate_type, aggregate_id, command_id)`, which keeps one event of an aggregate per
+command. A write that breaks either key (or a unique key of `snapshots`) writes nothing; the attempt then looks the
+command id up in the journal. An event of the same command (written by another node, or by an earlier run of the
+command) is answered as a duplicate without a retry; otherwise the write is a conflict, the command is retried on the
+fresh state, and when its attempts are used up it is answered `CommandError::Conflict`. At start the framework looks
+for a valid unique index over exactly the columns `aggregate_type`, `aggregate_id` and `command_id`, by its columns
+and not by its name (in any order; not partial, without an expression or included columns); without it the build
+fails as the configuration, with the text `no unique index on (aggregate_type, aggregate_id, command_id)`. A unique
+index of one's own on `events` or `snapshots` turns its violations into the same retries and conflict.
 
 ### Retrying a failed task
 
@@ -478,12 +541,33 @@ own process only; the others find it at their next poll (`PROJECTION_POLL_MS`).
 ### Errors of building and serving
 
 `build` fails with a `BuildError`: a setting (`Settings`, the variable named), a module's refusal (`Setup`), an
-aggregate type, a view, an observer or a task type registered twice, one key of the description with two values, the
+aggregate type, a view or a view type, an observer or a task type registered twice, one key of the description with two values, the
 task handlers refused, no journal (`event_store(..)` not called), views with no store (`projections(..)` not called),
-views in a database over a journal in memory, a URL or URI that does not parse, a database not reachable (each pool
-named). `Builder::serve` adds `ServeError`: the logger, the address taken, or the read side stopped (a
-processor panicked); a `BuildError` of a setting, a module's variable, a URL or URI or the store choice is written as
-`invalid configuration: …`.
+views in a database over a journal in memory, and a store that did not open: `BuildError::Postgres` holds a
+`postgres::PostgresOpenError` (`Url`: a URL that does not parse; `Pool`: a database not reachable, the pool named; `Schema`:
+a table missing or lacking a column, the table named), `BuildError::MongoDb` a `mongodb::MongoDbOpenError` (`Uri`: a URI that
+does not parse; `Client`: a MongoDB that does not answer or refuses). Each store's error names its cause with `cause()`.
+`Cqrsx::run` answers `Ok` after the signal and a `ProcessError` when a component stopped the process: the server
+failed, panicked or ended before the signal, the task runtime failed or ended, the read side stopped (a processor
+panicked), the signal could not be observed. `Builder::serve` adds `ServeError`: the logger (`RUST_LOG` that does not
+parse, a second logger), a `BuildError`, the address, or a `ProcessError`.
+
+Each of the three errors names its `FailureCause` with `cause()`, and `exit_code()` gives the exit code of the process
+(`sysexits.h`), so that the supervisor knows whether a new start can help:
+
+- `Configuration`, code 78: a setting, a module's variable, a URL or URI that does not parse, the store choice, a
+  database that refuses the password or does not exist, a table missing, lacking a column or not granted, a MongoDB that
+  refuses the credentials or the database, an address of another host or a port the process may not take;
+  the error is written as `invalid configuration: …`;
+- `Defect`, code 70: the code of the application, found at assembly: an aggregate type, a view, an observer or a task
+  type registered twice, one key described with two values, a second logger;
+- `Runtime`, code 75: a database not reachable, an address in use, a module's resource it could not make, and every
+  failure of the running process.
+
+The demo's `main` logs the cause and returns the code (above). A panic that reaches `main` (a module's code at
+assembly) exits with Rust's 101, a defect too. Under systemd, `Restart=on-failure` with
+`RestartPreventExitStatus=78 70 101` restarts the process only when a new start can help; Kubernetes restarts a pod of a
+Deployment whatever the code, which `kubectl describe` and the alerts still show.
 
 ## Further reading
 

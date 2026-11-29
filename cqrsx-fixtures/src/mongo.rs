@@ -13,6 +13,8 @@ use testcontainers::{
 pub struct Mongo {
     /// A fresh database of the server.
     pub database: Database,
+    /// The address of the server, `host:port`, for a test that makes a client of its own.
+    pub address: String,
     container: ContainerAsync<GenericImage>,
     _port_lease: PortLease,
 }
@@ -40,7 +42,8 @@ impl Mongo {
         .unwrap();
         let host = container.get_host().await.unwrap();
         let port = container.get_host_port_ipv4(27017.tcp()).await.unwrap();
-        let mut options = ClientOptions::parse(format!("mongodb://{host}:{port}/?directConnection=true"))
+        let address = format!("{host}:{port}");
+        let mut options = ClientOptions::parse(format!("mongodb://{address}/?directConnection=true"))
             .await
             .unwrap();
         options.server_selection_timeout = Some(Duration::from_secs(2));
@@ -56,6 +59,7 @@ impl Mongo {
         .expect("bounded MongoDB readiness");
         Self {
             database: client.database(&format!("test_{}", uuid::Uuid::now_v7().simple())),
+            address,
             container,
             _port_lease: port_lease,
         }

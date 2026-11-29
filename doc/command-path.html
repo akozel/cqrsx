@@ -154,11 +154,11 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
 <header class="hero">
   <p class="eyebrow">cqrsx · how it works · 1 of 3</p>
   <h1>Command path: from a request to the commit</h1>
-  <p class="lede">What happens to a command between the moment an entry point hands it to the framework and the moment the caller gets its answer: the lock of its aggregate, the attempt that loads, decides, plans and writes, the conflict retry, and the report to the observer. The answer means the event is in the journal; the views follow later, on the <a href="read-path.html">read path</a>, and the tasks on the <a href="task-path.html">task path</a>.</p>
+  <p class="lede">What happens to a command between the moment an entry point hands it to the framework and the moment the caller gets its answer: the lock of its aggregate, the attempt that loads, compares the command id with the events it read, decides, plans and writes, the conflict retry, and the report to the observer. The answer means the event is in the journal; the views follow later, on the <a href="read-path.html">read path</a>, and the tasks on the <a href="task-path.html">task path</a>.</p>
   <dl class="facts">
     <div><dt>Guarantee</dt><dd>An accepted command wrote its one event, the snapshot when one was due and its tasks in one SQL statement: all of them or nothing.</dd></div>
     <div><dt>One key at a time</dt><dd>Inside a process the commands of one aggregate queue on its lock, first in, first out; other aggregates run in parallel. Between processes only the optimistic check of the write decides.</dd></div>
-    <div><dt>Four answers</dt><dd>Accepted, rejected by the aggregate, conflict after the retries, or unavailable: not run, or its outcome unknown.</dd></div>
+    <div><dt>Five answers</dt><dd>Accepted, rejected by the aggregate, duplicate (the command id was applied before), conflict after the retries, or unavailable: not run, or its outcome unknown.</dd></div>
   </dl>
   <nav class="toc" aria-label="Sections">
     <a href="#flow">Overall diagram</a><a href="#steps">One command step by step</a><a href="#conflicts">Conflicts and retries</a><a href="#snapshots">Snapshots</a><a href="#guarantees">Guarantees</a><a href="#weak">Weak spots and limits</a><a href="#further">Further reading</a>
@@ -170,7 +170,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
   <p class="prose">The framework builds one <code>StoreCommandExecutor</code> per aggregate type and process, over an <code>EventSourcedStore</code>; on PostgreSQL the store writes through <code>PostgresEventRepositoryWithOutbox</code>. Everything a command does happens inside that executor while it holds the aggregate's lock, except the report to the observer, which comes after the lock is released.</p>
   <figure>
     <div class="scroll diagram">
-      <svg viewBox="0 0 1000 540" role="img" aria-label="An entry point passes a command to the executor of its aggregate type. The executor takes the aggregate's lock, runs an attempt (load, decide, plan, commit) that writes the event, the snapshot and the tasks to PostgreSQL in one statement and is repeated on a conflict, wakes the projection processors, releases the lock and tells its observer. The task runtime later claims the tasks from the outbox." style="min-width:820px">
+      <svg viewBox="0 0 1000 540" role="img" aria-label="An entry point passes a command to the executor of its aggregate type. The executor takes the aggregate's lock, runs an attempt (load, compare the command id with the loaded events, decide, plan, commit) that writes the event, the snapshot and the tasks to PostgreSQL in one statement and is repeated on a conflict, wakes the projection processors, releases the lock and tells its observer. The task runtime later claims the tasks from the outbox." style="min-width:820px">
         <defs>
           <marker id="c1-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="m-ink" d="M0,0 L10,5 L0,10 z"/></marker>
           <marker id="c1-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="m-acc" d="M0,0 L10,5 L0,10 z"/></marker>
@@ -187,11 +187,11 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <text class="t-sub" x="86" y="87" text-anchor="middle">HTTP request</text>
         <rect class="box" x="16" y="386" width="140" height="56" rx="8"/>
         <text class="t-title" x="86" y="410" text-anchor="middle">Task handler</text>
-        <text class="t-mono" x="86" y="429" text-anchor="middle">ctx.execute</text>
+        <text class="t-mono" x="86" y="429" text-anchor="middle">command.execute</text>
         <!-- entry point -->
         <rect class="box" x="206" y="44" width="428" height="56" rx="8"/>
-        <text class="t-title" x="420" y="67" text-anchor="middle">Entry point: Source::execute</text>
-        <text class="t-sub" x="420" y="86" text-anchor="middle">CommandMetadata::root(source): a new causation chain</text>
+        <text class="t-title" x="420" y="67" text-anchor="middle">Entry point: Cqrsx::execute</text>
+        <text class="t-sub" x="420" y="86" text-anchor="middle">command_id from the caller · starts a chain</text>
         <!-- lock -->
         <rect class="box" x="206" y="126" width="428" height="56" rx="8"/>
         <text class="t-title" x="420" y="149" text-anchor="middle">Aggregate lock</text>
@@ -199,27 +199,32 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <!-- attempt -->
         <rect class="box-acc" x="206" y="206" width="428" height="160" rx="10"/>
         <text class="t-title" x="222" y="228">Attempt (CommandAttempt), at most 3 on a conflict</text>
-        <rect class="box" x="222" y="246" width="90" height="58" rx="6"/>
-        <text class="t-title" x="267" y="266" text-anchor="middle">load</text>
-        <text class="t-label" x="267" y="282" text-anchor="middle">snapshot,</text>
-        <text class="t-label" x="267" y="296" text-anchor="middle">events after</text>
-        <rect class="box" x="324" y="246" width="90" height="58" rx="6"/>
-        <text class="t-title" x="369" y="266" text-anchor="middle">decide</text>
-        <text class="t-label" x="369" y="282" text-anchor="middle">one event</text>
-        <text class="t-label" x="369" y="296" text-anchor="middle">or rejection</text>
-        <rect class="box" x="426" y="246" width="90" height="58" rx="6"/>
-        <text class="t-title" x="471" y="266" text-anchor="middle">plan</text>
-        <text class="t-label" x="471" y="282" text-anchor="middle">reactions</text>
-        <text class="t-label" x="471" y="296" text-anchor="middle">→ tasks</text>
-        <rect class="box" x="528" y="246" width="90" height="58" rx="6"/>
-        <text class="t-title" x="573" y="266" text-anchor="middle">commit</text>
-        <text class="t-label" x="573" y="282" text-anchor="middle">one statement</text>
-        <text class="t-label" x="573" y="296" text-anchor="middle">event + tasks</text>
-        <line class="ln" x1="312" y1="275" x2="322" y2="275" marker-end="url(#c1-ink)"/>
-        <line class="ln" x1="414" y1="275" x2="424" y2="275" marker-end="url(#c1-ink)"/>
-        <line class="ln" x1="516" y1="275" x2="526" y2="275" marker-end="url(#c1-ink)"/>
-        <path class="ln-mut dash" d="M573,304 V328 H267 V306" marker-end="url(#c1-mut)"/>
-        <text class="t-label" x="420" y="348" text-anchor="middle">Conflict: pause, reload, decide and plan again</text>
+        <rect class="box" x="214" y="246" width="76" height="58" rx="6"/>
+        <text class="t-title" x="252" y="266" text-anchor="middle">load</text>
+        <text class="t-label" x="252" y="282" text-anchor="middle">snapshot,</text>
+        <text class="t-label" x="252" y="296" text-anchor="middle">events after</text>
+        <rect class="box" x="297" y="246" width="76" height="58" rx="6"/>
+        <text class="t-title" x="335" y="266" text-anchor="middle">compare</text>
+        <text class="t-label" x="335" y="282" text-anchor="middle">id vs events</text>
+        <text class="t-label" x="335" y="296" text-anchor="middle">→ duplicate</text>
+        <rect class="box" x="380" y="246" width="76" height="58" rx="6"/>
+        <text class="t-title" x="418" y="266" text-anchor="middle">decide</text>
+        <text class="t-label" x="418" y="282" text-anchor="middle">one event</text>
+        <text class="t-label" x="418" y="296" text-anchor="middle">or rejection</text>
+        <rect class="box" x="463" y="246" width="76" height="58" rx="6"/>
+        <text class="t-title" x="501" y="266" text-anchor="middle">plan</text>
+        <text class="t-label" x="501" y="282" text-anchor="middle">reactions</text>
+        <text class="t-label" x="501" y="296" text-anchor="middle">→ tasks</text>
+        <rect class="box" x="546" y="246" width="76" height="58" rx="6"/>
+        <text class="t-title" x="584" y="266" text-anchor="middle">commit</text>
+        <text class="t-label" x="584" y="282" text-anchor="middle">one write</text>
+        <text class="t-label" x="584" y="296" text-anchor="middle">event + tasks</text>
+        <line class="ln" x1="290" y1="275" x2="296" y2="275" marker-end="url(#c1-ink)"/>
+        <line class="ln" x1="373" y1="275" x2="379" y2="275" marker-end="url(#c1-ink)"/>
+        <line class="ln" x1="456" y1="275" x2="462" y2="275" marker-end="url(#c1-ink)"/>
+        <line class="ln" x1="539" y1="275" x2="545" y2="275" marker-end="url(#c1-ink)"/>
+        <path class="ln-mut dash" d="M584,304 V328 H252 V306" marker-end="url(#c1-mut)"/>
+        <text class="t-label" x="420" y="348" text-anchor="middle">Refused write: id in the journal → duplicate; else retry</text>
         <!-- wake and observer -->
         <rect class="box" x="206" y="388" width="428" height="52" rx="8"/>
         <text class="t-title" x="420" y="409" text-anchor="middle">CommitWakeup::wake</text>
@@ -253,7 +258,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <line class="ln-acc" x1="756" y1="208" x2="764" y2="208"/>
         <line class="ln-acc" x1="756" y1="264" x2="764" y2="264"/>
         <line class="ln-acc" x1="756" y1="320" x2="764" y2="320"/>
-        <line class="ln-acc" x1="618" y1="275" x2="754" y2="275" marker-end="url(#c1-acc)"/>
+        <line class="ln-acc" x1="622" y1="275" x2="754" y2="275" marker-end="url(#c1-acc)"/>
         <text class="t-label t-acc" x="699" y="268" text-anchor="middle">write</text>
         <line class="ln-mut dash" x1="756" y1="222" x2="636" y2="222" marker-end="url(#c1-mut)"/>
         <text class="t-label" x="699" y="215" text-anchor="middle">read</text>
@@ -272,7 +277,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
     <figcaption>Black arrows: the command's own way. The write is one statement with three parts; the tasks are inserted only when the event was. The wake-up reaches the processors of this process only; the task runtime finds the tasks at its next claim.</figcaption>
   </figure>
   <dl class="parts">
-    <div><dt>Entry point</dt><dd><code>Cqrsx::source(name)</code> gives a <code>Source</code>; <code>execute</code> and <code>execute_with_id</code> find the executor of the aggregate type and start a causation chain from this source. A task handler uses <code>TaskContext::execute</code>, which continues the task's chain.</dd></div>
+    <div><dt>Entry point</dt><dd><code>Cqrsx::execute</code> takes the id of the command from the caller, finds the executor of the aggregate type and starts a causation chain: the correlation id is the command's own id. <code>Cqrsx::with_metadata</code> adds the application's metadata. A task handler uses <code>TaskCommand::execute</code>, which runs its one command under the id of the task and continues the task's chain.</dd></div>
     <div><dt>Executor</dt><dd><code>StoreCommandExecutor</code>: the lock registry, the conflict retry policy, one <code>CommandAttempt</code> for its life, the commit wake-up and the observer. A second executor of the same type is like a second process: it has locks of its own.</dd></div>
     <div><dt>Aggregate lock</dt><dd>A private registry with one line per key that is busy right now; an idle registry is empty. Limits: <code>LockLimits</code>, defaults <code>DEFAULT_LOCK_MAX_WAIT</code> (1 s) and <code>DEFAULT_LOCK_MAX_WAITERS</code> (128).</dd></div>
     <div><dt>Decision</dt><dd><code>Decide::decide(self, &amp;state, &amp;rules)</code>: a command decides one event or a rejection, pure and synchronous, on the committed state.</dd></div>
@@ -283,28 +288,29 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
 
 <section id="steps">
   <h2>One command step by step</h2>
-  <p class="prose">The demo books a seat: <code>POST /api/concerts/{id}/commands</code> with <code>BookSeat</code>. Its handler calls <code>cqrsx.source("ui").execute_with_id::&lt;Concert&gt;(command_id, &amp;concert_id, command)</code>; the concert decides <code>SeatBooked</code>, and its reactions plan the task <code>encore_record_ticket</code> for the fan's ledger.</p>
+  <p class="prose">The demo books a seat: <code>POST /api/concerts/{id}/commands</code> with <code>BookSeat</code>. Its handler takes the <code>CommandId</code> from the header <code>Idempotency-Key</code>, or makes one, and calls <code>cqrsx.execute::&lt;Concert&gt;(&amp;concert_id, command_id, command)</code>; the concert decides <code>SeatBooked</code>, and its reactions plan the task <code>encore_record_ticket</code> for the fan's ledger.</p>
   <div class="tablewrap">
     <table class="steps">
       <thead><tr><th>Step</th><th>What happens</th><th>Storage</th><th>If it fails here</th></tr></thead>
       <tbody>
-        <tr><td>1. Entry</td><td>The framework finds the executor of <code>Concert</code> and builds the metadata with <code>CommandMetadata::root</code>: the command's id (the id passed to <code>execute_with_id</code>, or a new v7 for <code>execute</code>) is also its correlation and causation id; the source <code>ui</code> and <code>recorded_at</code> join them. Every event the command commits stores this map.</td><td>none</td><td>No executor of the type: <code>Unavailable</code>, the wiring fault is logged.</td></tr>
+        <tr><td>1. Entry</td><td>The framework finds the executor of <code>Concert</code> and runs the command with the id the caller gave. The command starts a chain: its id is also its correlation id. Every event the command commits stores the command id and the correlation id.</td><td>none</td><td>No executor of the type: <code>Unavailable</code>, the wiring fault is logged.</td></tr>
         <tr><td>2. Lock</td><td>The command takes the concert's lock at once when it is free, otherwise it waits in the key's line, first in, first out. The id's text is formatted once here, and every attempt uses it.</td><td>none</td><td>The line already holds 128 waiters, or the lock does not come within 1 s: <code>Unavailable</code>, logged as <code>command refused before it ran</code> with <code>too_many_waiters</code> or <code>timed_out</code>. Nothing is loaded or written.</td></tr>
         <tr><td>3. Load</td><td><code>EventSourcedStore::load_aggregate</code> reads the latest snapshot, then the events after its <code>last_sequence</code>, and applies them in order.</td><td>SELECT … FROM snapshots WHERE aggregate_type = $1 AND aggregate_id = $2; SELECT … FROM events WHERE … AND sequence &gt; $3 ORDER BY sequence</td><td>A storage error: <code>Unavailable</code>. A snapshot that no longer deserializes is ignored and the whole history is loaded. An event that does not decode fails the load.</td></tr>
-        <tr><td>4. Decide</td><td><code>BookSeat</code> decides on the committed state with the aggregate's rules: <code>SeatBooked</code>, or a rejection such as a seat that is taken.</td><td>none</td><td>A rejection: <code>CommandError::Rejected</code>, nothing written (the demo answers 422 with the rejection's code).</td></tr>
-        <tr><td>5. Plan</td><td>The planner applies the event to a copy of the state and runs <code>Concert</code>'s reactions on the <code>Decided</code>: <code>SeatBooked</code> plans <code>encore_record_ticket</code>, with the attempt budget of its type's policy. The core stamps the command's causation on the task and derives its id: a UUID v5 of the aggregate type and id, the command id, the task's format and its ordinal.</td><td>none</td><td>A <code>TaskPlanError</code>: <code>Unavailable</code>, logged once with the category <code>task_plan</code>; nothing written.</td></tr>
-        <tr><td>6. Commit</td><td><code>AggregateStore::commit</code> hands the event, the snapshot (when this commit crosses a multiple of the interval, 10 in the framework) and the task to <code>persist_with_tasks</code>: one statement. The event gets the sequence <code>last_sequence + 1</code> and, in <code>tx</code>, the id of its transaction, its place in the journal.</td><td>WITH written_snapshot AS (…), written_events AS (INSERT INTO events …), written_tasks AS (INSERT INTO transactional_outbox … WHERE EXISTS (SELECT 1 FROM written_events)) SELECT … AS written</td><td>The sequence or the snapshot's revision is taken: <code>Conflict</code>, the attempt runs again (<a href="#conflicts">next section</a>). A broken connection: <code>Unavailable</code>, and the outcome is unknown: the event may be committed. It is not retried.</td></tr>
-        <tr><td>7. Wake</td><td>A commit with an event wakes the projection processors of <code>Concert</code> in this process (<code>CommitWakeup::wake</code>), before the lock is released.</td><td>none</td><td>Nothing to fail: the wake-up carries no data. A processor that was not waiting finds the commit at its next read.</td></tr>
-        <tr><td>8. Release and report</td><td>The lock passes to the next command in the line. The observer hears a <code>CommandReport</code>: the id, the command, the metadata and the <code>Outcome</code> (<code>Accepted { tasks }</code>, <code>Rejected</code>, <code>Conflict</code>, <code>Unavailable</code>). Then the caller gets <code>CommitReport</code>, the event and the tasks, or <code>CommandError</code>.</td><td>none</td><td>An observer that panics panics the caller; the commit stays. The demo answers 200 with the formats of the tasks, 409 for <code>Conflict</code>, 503 for <code>Unavailable</code>.</td></tr>
+        <tr><td>4. Compare</td><td>The attempt compares the command id with the command ids of the events the load applied, those after the snapshot (<code>AggregateContext::sequence_of_command</code>). An event of this id means the command was applied already: the attempt ends as <code>CommandError::Duplicate { sequence }</code>, with the number of the event of the first execution. Nothing is decided, planned or written, the processors are not woken, the attempt is not retried and nothing is logged. An older repeat is not found here; the attempt that writes nothing finds it (steps 5 to 7). The content of the command is not compared: the id decides.</td><td>none</td><td>Nothing to fail: the events are in memory.</td></tr>
+        <tr><td>5. Decide</td><td><code>BookSeat</code> decides on the committed state with the aggregate's rules: <code>SeatBooked</code>, or a rejection such as a seat that is taken. A rejection wrote nothing, so the attempt looks the command id up in the aggregate's journal: an id found there is the duplicate, whatever the rules say to the repeat; otherwise the command is rejected, and its id is decided again next time.</td><td>none; after a rejection: SELECT sequence FROM events WHERE aggregate_type = $1 AND aggregate_id = $2 AND command_id = $3</td><td>A rejection: <code>CommandError::Rejected</code>, nothing written (the demo answers 422 with the rejection's code), or <code>Duplicate</code> when the lookup finds the id. A storage error on the lookup: <code>Unavailable</code>.</td></tr>
+        <tr><td>6. Plan</td><td>The planner applies the event to a copy of the state and runs <code>Concert</code>'s reactions on the <code>Decided</code>: <code>SeatBooked</code> plans <code>encore_record_ticket</code>, with the attempt budget of its type's policy. The core stamps the command's causation on the task and derives its id: a UUID v5 of the aggregate type and id, the command id, the task's format and its ordinal.</td><td>none; after a refusal: the lookup of step 5</td><td>A <code>TaskPlanError</code>: the attempt looks the command id up; found, the answer is <code>Duplicate</code>; otherwise <code>Unavailable</code>, logged once with the category <code>task_plan</code>; nothing written. A storage error on the lookup: <code>Unavailable</code>.</td></tr>
+        <tr><td>7. Commit</td><td>The attempt stamps the event with the command id, the correlation id and the time just before the commit (<code>recorded_at</code>, in whole microseconds); <code>AggregateStore::commit</code> hands the event, the snapshot (when this commit crosses a multiple of the interval, 10 in the framework) and the task to <code>persist_with_tasks</code>: one statement. The event gets the sequence <code>last_sequence + 1</code> and, in <code>tx</code>, the id of its transaction, its place in the journal.</td><td>WITH written_snapshot AS (…), written_events AS (INSERT INTO events …), written_tasks AS (INSERT INTO transactional_outbox … WHERE EXISTS (SELECT 1 FROM written_events)) SELECT … AS written; after a refused write: the lookup of step 5</td><td>The sequence, the command of the aggregate or the snapshot's revision is taken: the attempt looks the command id up. Found: <code>Duplicate</code> with the number of that event, and the command is not retried. Not found: <code>Conflict</code>, the attempt runs again (<a href="#conflicts">next section</a>). A storage error on the lookup: <code>Unavailable</code>. A broken connection during the write: <code>Unavailable</code>, and the outcome is unknown: the event may be committed. It is not retried.</td></tr>
+        <tr><td>8. Wake</td><td>A commit with an event wakes the projection processors of <code>Concert</code> in this process (<code>CommitWakeup::wake</code>), before the lock is released.</td><td>none</td><td>Nothing to fail: the wake-up carries no data. A processor that was not waiting finds the commit at its next read.</td></tr>
+        <tr><td>9. Release and report</td><td>The lock passes to the next command in the line. The observer hears a <code>CommandReport</code>: the aggregate's id, the command id, the command, the metadata and the <code>Outcome</code> (<code>Accepted { tasks }</code>, <code>Rejected</code>, <code>Duplicate { sequence }</code>, <code>Conflict</code>, <code>Unavailable</code>). Then the caller gets <code>CommitReport</code>, the event and the tasks, or <code>CommandError</code>.</td><td>none</td><td>An observer that panics panics the caller; the commit stays. The demo answers 201 with the sequence and the type of the event, 200 for <code>Duplicate</code>, 409 for <code>Conflict</code>, 503 for <code>Unavailable</code>.</td></tr>
       </tbody>
     </table>
   </div>
-  <p class="prose">Steps 3 to 6 are one attempt. The aggregate never sees the outbox: it decides an event, and the reactions turn the event into tasks. A command never runs an effect itself; the effect is a task, and the task commits with the event or not at all.</p>
+  <p class="prose">Steps 3 to 7 are one attempt. The aggregate never sees the outbox: it decides an event, and the reactions turn the event into tasks. A command never runs an effect itself; the effect is a task, and the task commits with the event or not at all.</p>
 </section>
 
 <section id="conflicts">
   <h2>Conflicts and retries</h2>
-  <p class="prose">Two guards keep one aggregate consistent. Inside a process the lock orders the commands of a key, so commands of one executor never conflict with each other. Between processes, or between two executors of one type, nothing is shared but the database: the write is an optimistic check. The event's primary key is <code>(aggregate_type, aggregate_id, sequence)</code>: of two commands that loaded the same state, the second finds its sequence taken. Without a snapshot the insert is <code>ON CONFLICT DO NOTHING</code> and the statement reports zero written rows; with a snapshot the snapshot's revision check fails first or the primary key raises an error that rolls the snapshot back with the event. Either way the attempt is <code>AttemptError::Conflict</code> and nothing of it was written.</p>
+  <p class="prose">Two guards keep one aggregate consistent. Inside a process the lock orders the commands of a key, so commands of one executor never conflict with each other. Between processes, or between two executors of one type, nothing is shared but the database: the write is an optimistic check. The event's primary key is <code>(aggregate_type, aggregate_id, sequence)</code>: of two commands that loaded the same state, the second finds its sequence taken. A second unique key, the index <code>events_command_idx</code> over <code>(aggregate_type, aggregate_id, command_id)</code>, keeps one event of an aggregate per command: the same command id a second time on one aggregate finds its key taken when the comparison of <a href="#steps">step 4</a> did not see its event: a repeat older than the snapshot, or the same command written by another node after the load. Without a snapshot the insert is <code>ON CONFLICT DO NOTHING</code>, which covers both keys, and the statement reports zero written rows; with a snapshot the snapshot's revision check fails first or a unique key raises an error that rolls the snapshot back with the event. Either way nothing of the attempt was written, and the attempt looks its command id up in the journal: found, it answers the duplicate; not found, it is <code>AttemptError::Conflict</code>.</p>
   <figure>
     <div class="scroll diagram">
       <svg viewBox="0 0 1000 286" role="img" aria-label="Node A and node B load concert c-1 at sequence 41. A commits sequence 42 first. B's write of sequence 42 finds it taken and is a conflict; B pauses about 5 ms, reloads at 42 and decides again: either a commit of 43 or a rejection." style="min-width:820px">
@@ -342,10 +348,11 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
     <figcaption>Two nodes take commands for one concert. Each lock is local, so both load the same state; the database lets one write through. The loser repeats the whole attempt on the fresh state, inside its own lock.</figcaption>
   </figure>
   <ul class="plain">
-    <li><strong>What is retried.</strong> Only <code>AttemptError::Conflict</code>. A rejection is an answer; a storage error may hide a commit that happened, so it is never repeated (<code>Unavailable</code>).</li>
+    <li><strong>What is retried.</strong> Only <code>AttemptError::Conflict</code>. A rejection and a duplicate are answers; a storage error may hide a commit that happened, so it is never repeated (<code>Unavailable</code>).</li>
     <li><strong>How.</strong> <code>AggregateConflictRetryPolicy::default</code>: three attempts in all, a pause of 5 ms before the second and 10 ms before the third (doubling, at most 50 ms), each ±20 %. After the last conflict the answer is <code>CommandError::Conflict</code>.</li>
     <li><strong>Inside the lock.</strong> The retry runs while the command still holds its lock, so the next command of the key waits for it and never sees a half-done command.</li>
-    <li><strong>Every attempt starts over.</strong> It reloads the aggregate, decides a clone of the command with a clone of its metadata and plans again from its own decision. The task ids do not change: they are derived from the command id, not from the attempt. Only the tasks of the attempt that committed reach the outbox.</li>
+    <li><strong>Every attempt starts over.</strong> It reloads the aggregate, compares the command id with the loaded events again, decides a clone of the command with a clone of its metadata and plans again from its own decision. The task ids do not change: they are derived from the command id, not from the attempt. Only the tasks of the attempt that committed reach the outbox.</li>
+    <li><strong>The same command on two nodes.</strong> After a refused write the attempt looks the command id up in the journal, which tells a conflict caused by the same command id, written by another node, from a race with another command. The first ends as a duplicate with the number of the event the other node wrote, in the same attempt and without a retry; after the second the command decides again on the fresh state.</li>
   </ul>
 </section>
 
@@ -365,11 +372,12 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
         <div><dt>A refusal runs nothing <span class="g">G-03</span></dt><dd>A command refused by the lock loads, plans and writes nothing.</dd></div>
         <div><dt>One load, one decision per attempt <span class="g">G-04</span></dt><dd>The decision sees the committed state; the planner sees that state and the state after the event.</dd></div>
         <div><dt>Bounded retry on a conflict <span class="g">G-05</span></dt><dd>Three attempts, each reloading the aggregate and planning its tasks again.</dd></div>
+        <div><dt>Once per command id <span class="g">G-39</span></dt><dd>The same id a second time on one aggregate is answered as a duplicate with the event of its first execution, and nothing is written or published. A repeat whose event the load read is not even decided. An older repeat is decided like a new command, and the attempt that writes nothing (a rejection, a refused plan, a refused write) looks the id up in the journal and answers the duplicate. An accepted command reads nothing for it.</dd></div>
         <div><dt>Atomic write <span class="g">G-06</span></dt><dd>Event, snapshot and tasks in one statement; at most one event per command; never a task without its event.</dd></div>
         <div><dt>Tasks only from the committed attempt <span class="g">G-15</span></dt><dd>A rejected or conflicting attempt publishes no task; a refused plan writes nothing <span class="g">G-08</span>.</dd></div>
-        <div><dt>Stable task ids <span class="g">G-13</span></dt><dd>Every attempt of a command plans the same ids; the same command id on the same aggregate cannot publish its tasks twice.</dd></div>
+        <div><dt>Stable task ids <span class="g">G-13</span></dt><dd>Every attempt of a command plans the same ids.</dd></div>
         <div><dt>Wake before the answer <span class="g">G-09</span></dt><dd>A commit with an event wakes the processors of its aggregate type before the caller is answered.</dd></div>
-        <div><dt>Causation on every event <span class="g">G-12</span></dt><dd>Command, correlation and causation id, source and <code>recorded_at</code> in the metadata of every event.</dd></div>
+        <div><dt>Causation on every event <span class="g">G-12</span></dt><dd>The command id, the correlation id and <code>recorded_at</code> on every event, as fields and columns; the application's metadata apart; the task's <code>command_id</code> and <code>correlation_id</code> in its metadata.</dd></div>
       </dl>
     </div>
     <div>
@@ -377,7 +385,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
       <dl class="claims">
         <div><dt>Order between processes <span class="g">G-11</span></dt><dd>Two processes, or two executors of one type, meet only at the optimistic check: the loser retries, and after three conflicts it gets <code>Conflict</code>.</dd></div>
         <div><dt>A known outcome after a storage error <span class="g">G-10</span></dt><dd><code>Unavailable</code> may follow a commit that happened. The command is not repeated automatically.</dd></div>
-        <div><dt>A command id that deduplicates events</dt><dd>The command id makes the task ids collide, which fails a repeated write that plans tasks. A repeated command without tasks commits a second event; whether that is allowed is the aggregate's decision.</dd></div>
+        <div><dt>A repeat answered with the first outcome <span class="g">G-39</span></dt><dd>A command id used a second time on one aggregate (a caller's retry, or a task delivered again, whose command has the id of the task) is answered as a duplicate with the number of the event of its first execution. The answer does not return the tasks of the first execution, and the content of the repeat is not compared: the id decides. A repeat older than the snapshot may be decided and planned before it is recognised, so a decision and its reactions must have no effect but their result.</dd></div>
         <div><dt>Reading your own write</dt><dd>The answer means the event is in the journal. The views are updated after it, by their processors.</dd></div>
         <div><dt>Reports in commit order, always</dt><dd>The observer hears the commands of one aggregate in commit order, unless on a multi-threaded runtime the next command commits and reports between the release of the lock and the report.</dd></div>
       </dl>
@@ -392,8 +400,9 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
       <thead><tr><th>Place</th><th>What happens</th><th>How the system reacts</th><th>What you see</th></tr></thead>
       <tbody>
         <tr><td>A hot aggregate</td><td>All its commands queue on one lock: a key takes one command per time under the lock (a load, a decision, a plan and one write, with their round trips to the database).</td><td>Commands beyond 128 waiters, or waiting longer than 1 s, are refused at once and write nothing. More nodes do not help one key: they only add conflicts.</td><td><code>Unavailable</code> answers; the warning <code>command refused before it ran</code>.</td></tr>
-        <tr><td>One key on two nodes</td><td>Each node has its own lock; both may load the same state.</td><td>The loser retries inside its lock, three attempts in all, then answers <code>Conflict</code>. Routing the commands of a key to one node keeps conflicts away.</td><td><code>Conflict</code> answers (409 in the demo).</td></tr>
-        <tr><td>Connection lost during the write</td><td>The statement may have committed.</td><td><code>Unavailable</code>, not retried. Repeating the command with the same command id fails if it plans tasks (their ids are taken); without tasks it may commit twice.</td><td>The error <code>command execution failed</code> with the category <code>connection</code>.</td></tr>
+        <tr><td>One key on two nodes</td><td>Each node has its own lock; both may load the same state.</td><td>The loser retries inside its lock, three attempts in all, then answers <code>Conflict</code>; when both nodes got the same command, the loser looks the id up after its refused write and answers <code>Duplicate</code> without a retry. Routing the commands of a key to one node keeps conflicts away.</td><td><code>Conflict</code> answers (409 in the demo).</td></tr>
+        <tr><td>A repeat older than the snapshot</td><td>The load does not read its event, so the command is decided and planned like a new one and its write is refused.</td><td>If the decision passes: four accesses (the snapshot, the events after it, the write, the lookup of the id) and the answer is <code>Duplicate</code>; nothing is written. When the write carries a snapshot, PostgreSQL rejects the statement and rolls it back, the snapshot with it. If the rules refuse the repeat: three accesses, the same answer.</td><td>The error <code>duplicate key value violates unique constraint</code> in the PostgreSQL log, when the refused write carried a snapshot.</td></tr>
+        <tr><td>Connection lost during the write</td><td>The statement may have committed.</td><td><code>Unavailable</code>, not retried. Repeating the command with the same command id is answered as a duplicate if the first attempt committed, and is applied if it did not.</td><td>The error <code>command execution failed</code> with the category <code>connection</code>.</td></tr>
         <tr><td>A caller that drops the command</td><td>A command's future is not cancellation-safe while its write is in flight (an HTTP client that disconnected).</td><td>The event and its tasks may be committed while nobody learns it, and the processors are not woken: they find the event at their next poll. A caller that must know the outcome runs the command in a task of its own (<a href="../cqrsx/README.md#rules-worth-knowing">rules worth knowing</a>).</td><td>Nothing in the answer path.</td></tr>
         <tr><td>A snapshot of an old shape</td><td>The aggregate's type changed; stored snapshots no longer deserialize.</td><td>Every load reads the whole history until the next snapshot is written over the old row.</td><td>Slower loads, no error.</td></tr>
         <tr><td>A reaction that fails</td><td>A task that cannot be built refuses the command that decided its event.</td><td>Every such command is <code>Unavailable</code> with nothing written, until the reaction is fixed.</td><td><code>command execution failed</code> with the category <code>task_plan</code>.</td></tr>
@@ -408,11 +417,11 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
   <ul class="plain">
     <li><a href="components.md#inventory">Components, inventory</a>: every type named here with its contract; <a href="components.md#naming-and-integration-rules">naming and integration rules</a>; the rules an application follows, including the cancellation of a command, in <a href="../cqrsx/README.md#rules-worth-knowing">the core's README</a>.</li>
     <li><a href="typical_scenario.md">A typical application</a>: aggregate, commands, reactions, the framework, step by step.</li>
-    <li><a href="guarantees.md">Guarantees</a> G-01 to G-15, with the code and the tests behind each.</li>
+    <li><a href="guarantees.md">Guarantees</a> G-01 to G-15 and G-39, with the code and the tests behind each.</li>
     <li><a href="../cqrsx/README.md">cqrsx</a> and <a href="../cqrsx-framework/README.md">cqrsx-framework</a>: the crates, their settings (<code>COMMAND_LOCK_MAX_WAIT_MS</code>, <code>COMMAND_LOCK_MAX_WAITERS</code>, <code>SNAPSHOT_EVERY</code> under the application's prefix) and operations; <a href="crates.md">crates and their boundaries</a>.</li>
     <li>Next: <a href="read-path.html">read path</a>, how the event reaches the views; <a href="task-path.html">task path</a>, how the task reaches its handler.</li>
   </ul>
-  <p class="foot">Verified against the code of <code>cqrsx::command</code> (executor, attempt, locks, retry, planner, observer), <code>cqrsx::journal::store</code>, <code>cqrsx::reactions</code>, <code>cqrsx_framework::postgres::outbox</code> and <code>cqrsx_framework</code> (<code>Source</code>, the assembly of the executors). Defaults are the library's and the framework's; an application may set its own.</p>
+  <p class="foot">Verified against the code of <code>cqrsx::command</code> (executor, attempt, locks, retry, planner, observer), <code>cqrsx::journal::store</code>, <code>cqrsx::reactions</code>, <code>cqrsx_framework::postgres::outbox</code> and <code>cqrsx_framework</code> (<code>command</code>, the assembly of the executors). Defaults are the library's and the framework's; an application may set its own.</p>
 </section>
 </div>
 </body>

@@ -112,12 +112,14 @@ impl<A: Aggregate + 'static, R: EventRepository + 'static> Rebuilder for History
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::command::CommandId;
     use crate::{
         domain::aggregate::tests::{Delta, Ledger},
         journal::serialized_event::SerializedEvent,
         memory::{event_repository::MemoryEventRepository, view_repository::MemoryViewRepository},
         view::{View, projection::ViewProjection, repository::ViewRepository},
     };
+    use chrono::{SubsecRound, Utc};
     use serde::{Deserialize, Serialize};
     use std::{
         collections::HashMap,
@@ -141,6 +143,9 @@ mod tests {
         SerializedEvent::try_from(&EventEnvelope::<Ledger> {
             aggregate_id: id.into(),
             sequence,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: Delta(1),
             metadata: HashMap::new(),
         })
@@ -250,6 +255,9 @@ mod tests {
                         &[EventEnvelope {
                             aggregate_id: "b".into(),
                             sequence: 1,
+                            command_id: CommandId::generate(),
+                            correlation_id: CommandId::generate(),
+                            recorded_at: Utc::now().trunc_subsecs(6),
                             payload: Delta(1),
                             metadata: HashMap::new(),
                         }],

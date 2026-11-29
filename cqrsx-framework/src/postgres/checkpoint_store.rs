@@ -267,7 +267,7 @@ impl CheckpointStore for PostgresCheckpointStore {
                 .bind(key.projection())
                 .bind(key.aggregate_type())
                 .bind(token.value())
-                .bind(error),
+                .bind(crate::diagnostics::last_error(error)),
         )
         .await
     }

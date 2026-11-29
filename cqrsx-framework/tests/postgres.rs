@@ -24,20 +24,20 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use cqrsx::domain::aggregate::Aggregate;
-use cqrsx::domain::command::Decide;
+use cqrsx::domain::command::{CommandId, Decide};
 use cqrsx::domain::event::Events;
-use cqrsx::journal::PersistenceError;
 use cqrsx::journal::repository::EventRepository;
 use cqrsx::journal::serialized_event::{EventFormat, SerializedEvent};
+use cqrsx::journal::{EventStamp, PersistenceError};
 use cqrsx::worker::runtime::worker_pool_config::TaskWorkerPoolConfig;
 use cqrsx::{
     task::{NewTask, Task, TaskSchedule, format::TaskFormat},
     worker::{
         TaskResult,
         adapter::TaskAdapter,
-        context::TaskContext,
+        context::{Executors, TaskCommand, TaskContext},
         dispatcher::TaskDispatcher,
         executor::{TaskExecutor, default_executor::DefaultTaskExecutor},
         queue::{
@@ -72,6 +72,8 @@ use tokio::{sync::Barrier, task::JoinSet};
 mod command;
 #[path = "postgres/compatibility.rs"]
 mod compatibility;
+#[path = "postgres/duplicate.rs"]
+mod duplicate;
 #[path = "postgres/event_repository.rs"]
 mod event_repository;
 #[path = "postgres/outbox.rs"]
@@ -90,5 +92,7 @@ mod runtime;
 mod schema;
 #[path = "postgres/support.rs"]
 mod support;
+#[path = "postgres/task_command.rs"]
+mod task_command;
 #[path = "postgres/task_queue.rs"]
 mod task_queue;

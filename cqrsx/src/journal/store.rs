@@ -1,9 +1,9 @@
 // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
-    domain::{aggregate::Aggregate, event::EventEnvelope},
+    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     journal::{
-        AggregateContext, AggregateStore, PersistenceError,
+        AggregateContext, AggregateStore, EventStamp, PersistenceError,
         repository::EventRepository,
         serialized_event::{SerializedEvent, deserialize_events, serialize_events},
         snapshot::SerializedSnapshot,
@@ -11,7 +11,7 @@ use crate::{
     },
     task::NewTask,
 };
-use std::{collections::HashMap, fmt, marker::PhantomData, num::NonZeroUsize, sync::Arc};
+use std::{fmt, marker::PhantomData, num::NonZeroUsize, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SnapshotPolicy {
@@ -206,6 +206,14 @@ where
     /// #         todo!()
     /// #     }
     /// #
+    /// #     async fn sequence_of_command<A: Aggregate>(
+    /// #         &self,
+    /// #         _aggregate_id: &str,
+    /// #         _command_id: cqrsx::domain::command::CommandId,
+    /// #     ) -> Result<Option<usize>, PersistenceError> {
+    /// #         todo!()
+    /// #     }
+    /// #
     /// #     async fn persist<A: Aggregate>(
     /// #         &self,
     /// #         _events: &[SerializedEvent],
@@ -371,6 +379,14 @@ where
     /// #         todo!()
     /// #     }
     /// #
+    /// #     async fn sequence_of_command<A: Aggregate>(
+    /// #         &self,
+    /// #         _aggregate_id: &str,
+    /// #         _command_id: cqrsx::domain::command::CommandId,
+    /// #     ) -> Result<Option<usize>, PersistenceError> {
+    /// #         todo!()
+    /// #     }
+    /// #
     /// #     async fn persist<A: Aggregate>(
     /// #         &self,
     /// #         _events: &[SerializedEvent],
@@ -472,21 +488,27 @@ where
             SnapshotPolicy::Disabled => self.repository.events::<A>(aggregate_id).await?,
             SnapshotPolicy::Every(_) => self.repository.events_after::<A>(aggregate_id, context.last_sequence).await?,
         };
+        context.applied_commands.reserve_exact(events_to_apply.len());
         // Decoded and applied one by one, never collected: an event that does not decode fails the load, and the
         // state the events before it built is dropped with the context.
         for event in events_to_apply {
             let envelope: EventEnvelope<A> = event.decode(&self.event_upcasters)?;
+            context.applied_commands.push((envelope.command_id, envelope.sequence));
             context.last_sequence = envelope.sequence;
             context.aggregate.apply(envelope.payload);
         }
         Ok(context)
     }
 
+    async fn sequence_of_command(&self, aggregate_id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
+        self.repository.sequence_of_command::<A>(aggregate_id, command_id).await
+    }
+
     async fn commit(
         &self,
         events: Vec<A::Event>,
         context: CommittedAggregate<A>,
-        metadata: HashMap<String, String>,
+        stamp: EventStamp,
         tasks: &[NewTask],
     ) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
         let aggregate_id = context.aggregate_id.clone();
@@ -505,7 +527,7 @@ where
                 revision,
             )?)
         };
-        let wrapped_events = Self::wrap_events(&aggregate_id, last_sequence, events, &metadata);
+        let wrapped_events = Self::wrap_events(&aggregate_id, last_sequence, events, &stamp);
         let serialized_events: Vec<SerializedEvent> = serialize_events(&wrapped_events)?;
         self.repository
             .persist_with_tasks::<A>(&serialized_events, snapshot_update, tasks)
@@ -536,12 +558,12 @@ where
         })
     }
 
-    /// Method to wrap a set of events with the additional metadata needed for persistence and publishing
+    /// Wraps a set of events with their sequence numbers and `stamp`, as persistence and publishing need them.
     fn wrap_events(
         aggregate_id: &str,
         last_sequence: usize,
         resultant_events: Vec<A::Event>,
-        base_metadata: &HashMap<String, String>,
+        stamp: &EventStamp,
     ) -> Vec<EventEnvelope<A>> {
         resultant_events
             .into_iter()
@@ -549,8 +571,11 @@ where
             .map(|(offset, payload)| EventEnvelope {
                 aggregate_id: aggregate_id.to_string(),
                 sequence: last_sequence + offset + 1,
+                command_id: stamp.command_id,
+                correlation_id: stamp.correlation_id,
+                recorded_at: stamp.recorded_at,
                 payload,
-                metadata: base_metadata.clone(),
+                metadata: stamp.metadata.clone(),
             })
             .collect()
     }
@@ -566,6 +591,8 @@ pub struct CommittedAggregate<A: Aggregate> {
     pub last_sequence: usize,
     /// The last committed snapshot revision for this aggregate instance.
     pub snapshot_revision: Option<usize>,
+    /// The command id and the sequence of every event the load applied (those after the snapshot), in order.
+    applied_commands: Vec<(CommandId, usize)>,
 }
 
 // By hand: the aggregate need not be `Debug`.
@@ -586,6 +613,7 @@ impl<A: Aggregate> CommittedAggregate<A> {
             aggregate: A::default(),
             last_sequence: 0,
             snapshot_revision: None,
+            applied_commands: Vec::new(),
         }
     }
 }
@@ -593,6 +621,12 @@ impl<A: Aggregate> CommittedAggregate<A> {
 impl<A: Aggregate> AggregateContext<A> for CommittedAggregate<A> {
     fn aggregate(&self) -> &A {
         &self.aggregate
+    }
+
+    fn sequence_of_command(&self, command_id: CommandId) -> Option<usize> {
+        self.applied_commands
+            .iter()
+            .find_map(|&(applied, sequence)| (applied == command_id).then_some(sequence))
     }
 }
 
@@ -606,6 +640,7 @@ impl<A: Aggregate> TryFrom<SerializedSnapshot> for CommittedAggregate<A> {
             aggregate,
             last_sequence: snapshot.last_sequence,
             snapshot_revision: Some(snapshot.revision),
+            applied_commands: Vec::new(),
         })
     }
 }
@@ -614,12 +649,14 @@ impl<A: Aggregate> TryFrom<SerializedSnapshot> for CommittedAggregate<A> {
 pub(crate) mod tests {
     // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
     // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
+    use crate::domain::command::CommandId;
     use crate::{
         domain::{aggregate::Aggregate, command::Decide, event::Events},
         journal::{
             PersistenceError, repository::EventRepository, serialized_event::SerializedEvent, snapshot::SerializedSnapshot,
         },
     };
+    use chrono::{SubsecRound, Utc};
     use serde::{Deserialize, Serialize};
     use std::{collections::HashMap, num::NonZeroUsize, sync::Mutex};
 
@@ -771,6 +808,13 @@ pub(crate) mod tests {
         async fn snapshot<A: Aggregate>(&self, _aggregate_id: &str) -> Result<Option<SerializedSnapshot>, PersistenceError> {
             self.snapshot_result.lock().unwrap().take().unwrap()
         }
+        async fn sequence_of_command<A: Aggregate>(
+            &self,
+            _aggregate_id: &str,
+            _command_id: CommandId,
+        ) -> Result<Option<usize>, PersistenceError> {
+            Ok(None)
+        }
         async fn persist<A: Aggregate>(
             &self,
             events: &[SerializedEvent],
@@ -804,6 +848,17 @@ pub(crate) mod tests {
     pub(crate) const TEST_AGGREGATE_ID: &str = "test-aggregate-C";
     pub(crate) const EVENT_VERSION: &str = "1.0";
 
+    /// A stamp with fresh ids and the time of now, whole microseconds, carrying `metadata`.
+    pub(crate) fn test_stamp(metadata: HashMap<String, String>) -> EventStamp {
+        let command_id = CommandId::generate();
+        EventStamp {
+            command_id,
+            correlation_id: command_id,
+            recorded_at: Utc::now().trunc_subsecs(6),
+            metadata,
+        }
+    }
+
     pub(crate) fn test_serialized_event(seq: usize, event: TestEvents) -> SerializedEvent {
         let event_type = event.event_type().to_owned();
         let event_version = event.event_version().to_owned();
@@ -814,8 +869,98 @@ pub(crate) mod tests {
             aggregate_type: "TestAggregate".to_string(),
             event_type,
             event_version,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload,
             metadata: serde_json::to_value(HashMap::<String, String>::new()).unwrap(),
+        }
+    }
+
+    /// What a context knows of the commands: the events the load applied, and no others.
+    mod command_ids_of_the_load {
+        use super::*;
+        use crate::journal::AggregateStore;
+
+        fn event_of(command_id: CommandId, sequence: usize) -> SerializedEvent {
+            SerializedEvent {
+                command_id,
+                ..test_serialized_event(sequence, TestEvents::SomethingWasDone)
+            }
+        }
+
+        fn snapshot_at(last_sequence: usize, payload: serde_json::Value) -> SerializedSnapshot {
+            SerializedSnapshot {
+                aggregate_id: TEST_AGGREGATE_ID.to_string(),
+                payload,
+                last_sequence,
+                revision: 1,
+            }
+        }
+
+        fn ids<const N: usize>() -> [CommandId; N] {
+            std::array::from_fn(|_| CommandId::generate())
+        }
+
+        #[tokio::test]
+        async fn a_load_without_snapshots_knows_the_command_of_every_event() {
+            let [first, second, third, stranger] = ids();
+            let repo = MockRepo::with_events(Ok(vec![event_of(first, 1), event_of(second, 2), event_of(third, 3)]));
+            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo);
+            let context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
+            let known = [first, second, third, stranger].map(|command_id| context.sequence_of_command(command_id));
+            assert_eq!(known, [Some(1), Some(2), Some(3), None]);
+        }
+
+        #[tokio::test]
+        async fn a_load_with_a_snapshot_knows_only_the_events_after_it() {
+            let [on_the_snapshot, fourth, fifth] = ids();
+            // The repository reads the events after the snapshot; the one on it is not among them.
+            let repo = MockRepo::with_last_events(
+                Ok(vec![event_of(fourth, 4), event_of(fifth, 5)]),
+                Ok(Some(snapshot_at(
+                    3,
+                    serde_json::to_value(TestAggregate { something_happened: 3 }).unwrap(),
+                ))),
+            );
+            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(3));
+            let context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
+            let known = [on_the_snapshot, fourth, fifth].map(|command_id| context.sequence_of_command(command_id));
+            assert_eq!(known, [None, Some(4), Some(5)]);
+        }
+
+        #[tokio::test]
+        async fn an_empty_aggregate_knows_no_command() {
+            for snapshots in [false, true] {
+                let repo = if snapshots {
+                    MockRepo::with_last_events(Ok(Vec::new()), Ok(None))
+                } else {
+                    MockRepo::with_events(Ok(Vec::new()))
+                };
+                let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo);
+                let store = if snapshots { store.with_snapshots(every(2)) } else { store };
+                let context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
+                assert_eq!(
+                    context.sequence_of_command(CommandId::generate()),
+                    None,
+                    "snapshots: {snapshots}"
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn a_snapshot_that_does_not_parse_leaves_the_whole_history_to_the_load() {
+            let [first, second] = ids();
+            let repo = MockRepo::with_last_events(
+                Ok(vec![event_of(first, 1), event_of(second, 2)]),
+                Ok(Some(snapshot_at(2, serde_json::json!({ "incompatible": "structure" })))),
+            );
+            let store = EventSourcedStore::<MockRepo, TestAggregate>::new(repo).with_snapshots(every(2));
+            let context = store.load_aggregate(TEST_AGGREGATE_ID).await.unwrap();
+            assert_eq!(
+                [first, second].map(|command_id| context.sequence_of_command(command_id)),
+                [Some(1), Some(2)]
+            );
         }
     }
 
@@ -833,6 +978,7 @@ pub(crate) mod tests {
         use crate::journal::store::tests::TestAggregate;
         use crate::journal::store::tests::TestEvents;
         use crate::journal::store::tests::test_serialized_event;
+        use crate::journal::store::tests::test_stamp;
 
         #[tokio::test]
         async fn load() {
@@ -918,6 +1064,7 @@ pub(crate) mod tests {
                 aggregate: TestAggregate::default(),
                 last_sequence: 0,
                 snapshot_revision: None,
+                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
             };
             let event_envelopes = store
                 .commit(
@@ -927,7 +1074,7 @@ pub(crate) mod tests {
                         TestEvents::SomethingWasDone,
                     ],
                     context,
-                    HashMap::default(),
+                    test_stamp(HashMap::default()),
                     &[],
                 )
                 .await
@@ -958,6 +1105,7 @@ pub(crate) mod tests {
         use crate::journal::store::tests::TestEvents;
         use crate::journal::store::tests::every;
         use crate::journal::store::tests::test_serialized_event;
+        use crate::journal::store::tests::test_stamp;
 
         #[tokio::test]
         async fn load() {
@@ -1064,9 +1212,10 @@ pub(crate) mod tests {
                 aggregate: TestAggregate::default(),
                 last_sequence: 0,
                 snapshot_revision: Some(0),
+                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
             };
             let event_envelopes = store
-                .commit(vec![TestEvents::Started], context, HashMap::default(), &[])
+                .commit(vec![TestEvents::Started], context, test_stamp(HashMap::default()), &[])
                 .await
                 .unwrap();
             assert_eq!(1, event_envelopes.len());
@@ -1091,9 +1240,15 @@ pub(crate) mod tests {
                 aggregate: TestAggregate::default(),
                 last_sequence: 2,
                 snapshot_revision: Some(1),
+                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
             };
             let event_envelopes = store
-                .commit(vec![TestEvents::SomethingWasDone], context, HashMap::default(), &[])
+                .commit(
+                    vec![TestEvents::SomethingWasDone],
+                    context,
+                    test_stamp(HashMap::default()),
+                    &[],
+                )
                 .await
                 .unwrap();
             assert_eq!(1, event_envelopes.len());
@@ -1124,6 +1279,7 @@ pub(crate) mod tests {
                 aggregate: TestAggregate::default(),
                 last_sequence: 0,
                 snapshot_revision: Some(0),
+                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
             };
             let event_envelopes = store
                 .commit(
@@ -1133,7 +1289,7 @@ pub(crate) mod tests {
                         TestEvents::SomethingWasDone,
                     ],
                     context,
-                    HashMap::default(),
+                    test_stamp(HashMap::default()),
                     &[],
                 )
                 .await
@@ -1167,12 +1323,13 @@ pub(crate) mod tests {
                 aggregate: TestAggregate::default(),
                 last_sequence: 1,
                 snapshot_revision: Some(1),
+                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
             };
             let event_envelopes = store
                 .commit(
                     vec![TestEvents::SomethingWasDone, TestEvents::SomethingWasDone],
                     context,
-                    HashMap::default(),
+                    test_stamp(HashMap::default()),
                     &[],
                 )
                 .await
@@ -1208,6 +1365,7 @@ pub(crate) mod tests {
                 aggregate: TestAggregate::default(),
                 last_sequence: 0,
                 snapshot_revision: Some(0),
+                ..CommittedAggregate::empty(TEST_AGGREGATE_ID)
             };
             let event_envelopes = store
                 .commit(
@@ -1219,7 +1377,7 @@ pub(crate) mod tests {
                         TestEvents::SomethingWasDone,
                     ],
                     context,
-                    HashMap::default(),
+                    test_stamp(HashMap::default()),
                     &[],
                 )
                 .await
@@ -1244,8 +1402,14 @@ pub(crate) mod tests {
         )
         .unwrap();
         let context = super::CommittedAggregate::empty(TEST_AGGREGATE_ID);
-        let result =
-            crate::journal::AggregateStore::commit(&store, vec![TestEvents::Started], context, HashMap::new(), &[task]).await;
+        let result = crate::journal::AggregateStore::commit(
+            &store,
+            vec![TestEvents::Started],
+            context,
+            test_stamp(HashMap::new()),
+            &[task],
+        )
+        .await;
         let Err(PersistenceError::Unexpected(error)) = result else {
             panic!("a repository without an outbox refuses tasks");
         };
@@ -1272,6 +1436,7 @@ mod contract_tests {
     use super::*;
     use crate::journal::serialized_event::tests::property_config;
     use proptest::prelude::*;
+    use std::collections::HashMap;
 
     proptest! {
         #![proptest_config(property_config())]
@@ -1289,7 +1454,7 @@ mod contract_tests {
         )));
         let context = CommittedAggregate::empty("a");
         assert!(
-            matches!(store.commit(vec![TestEvents::Started], context, HashMap::new(), &[]).await, Err(PersistenceError::Connection(e)) if e.to_string() == "persist failed")
+            matches!(store.commit(vec![TestEvents::Started], context, test_stamp(HashMap::new()), &[]).await, Err(PersistenceError::Connection(e)) if e.to_string() == "persist failed")
         );
         let store = EventSourcedStore::<_, TestAggregate>::new(MockRepo::with_last_events(
             Err(PersistenceError::Unexpected("tail failed".into())),
@@ -1330,7 +1495,8 @@ mod contract_tests {
     #[tokio::test]
     async fn committed_envelopes_preserve_every_field_and_nonzero_sequence() {
         let metadata = HashMap::from([("trace".into(), "🦀".into())]);
-        let expected_metadata = metadata.clone();
+        let stamp = test_stamp(metadata.clone());
+        let expected = stamp.clone();
         let store = EventSourcedStore::<_, TestAggregate>::new(MockRepo::with_commit(Box::new(move |events, snapshot| {
             assert!(snapshot.is_none());
             assert_eq!(events.len(), 2);
@@ -1339,7 +1505,11 @@ mod contract_tests {
                 assert_eq!(event.sequence, 10 + i);
                 assert_eq!(event.aggregate_type, TestAggregate::TYPE);
                 assert_eq!(event.event_version, EVENT_VERSION);
-                assert_eq!(event.metadata, serde_json::json!(expected_metadata));
+                assert_eq!(
+                    (event.command_id, event.correlation_id, event.recorded_at),
+                    (expected.command_id, expected.correlation_id, expected.recorded_at)
+                );
+                assert_eq!(event.metadata, serde_json::json!(expected.metadata));
                 assert_eq!(
                     event.payload,
                     serde_json::json!([TestEvents::Started, TestEvents::SomethingWasDone][i])
@@ -1352,7 +1522,7 @@ mod contract_tests {
             .commit(
                 vec![TestEvents::Started, TestEvents::SomethingWasDone],
                 context,
-                metadata.clone(),
+                stamp.clone(),
                 &[],
             )
             .await
@@ -1361,6 +1531,10 @@ mod contract_tests {
         for (i, event) in result.iter().enumerate() {
             assert_eq!(event.aggregate_id, "id");
             assert_eq!(event.sequence, 10 + i);
+            assert_eq!(
+                (event.command_id, event.correlation_id, event.recorded_at),
+                (stamp.command_id, stamp.correlation_id, stamp.recorded_at)
+            );
             assert_eq!(event.metadata, metadata);
         }
     }
@@ -1368,10 +1542,11 @@ mod contract_tests {
 
 #[cfg(test)]
 mod serialization_failure_tests {
-    use super::tests::MockRepo;
+    use super::tests::{MockRepo, test_stamp};
     use super::*;
     use crate::domain::{command::Decide, event::Events};
     use serde::{Deserialize, Serialize, Serializer};
+    use std::collections::HashMap;
     #[derive(Clone, Debug, PartialEq, Deserialize)]
     struct Event(bool);
     impl Serialize for Event {
@@ -1432,9 +1607,10 @@ mod serialization_failure_tests {
                 aggregate: State(snapshot),
                 last_sequence: 0,
                 snapshot_revision: None,
+                ..CommittedAggregate::empty("a")
             };
             let error = store
-                .commit(vec![Event(!snapshot)], context, HashMap::new(), &[])
+                .commit(vec![Event(!snapshot)], context, test_stamp(HashMap::new()), &[])
                 .await
                 .unwrap_err();
             assert!(matches!(error, PersistenceError::Deserialization(_)));
@@ -1451,9 +1627,10 @@ mod serialization_failure_tests {
                 aggregate: Guarded,
                 last_sequence: sequence,
                 snapshot_revision: version,
+                ..CommittedAggregate::empty("overflow")
             };
             let error = store
-                .commit(vec![GuardedEvent; count], context, HashMap::new(), &[])
+                .commit(vec![GuardedEvent; count], context, test_stamp(HashMap::new()), &[])
                 .await
                 .unwrap_err();
             assert!(matches!(error, PersistenceError::Unexpected(_)));
@@ -1481,10 +1658,11 @@ mod serialization_failure_tests {
                 aggregate: TestAggregate::default(),
                 last_sequence: usize::MAX - 1,
                 snapshot_revision: Some(usize::MAX - 1),
+                ..CommittedAggregate::empty("max")
             };
             assert_eq!(
                 store
-                    .commit(vec![TestEvents::SomethingWasDone], context, HashMap::new(), &[])
+                    .commit(vec![TestEvents::SomethingWasDone], context, test_stamp(HashMap::new()), &[])
                     .await
                     .unwrap()[0]
                     .sequence,

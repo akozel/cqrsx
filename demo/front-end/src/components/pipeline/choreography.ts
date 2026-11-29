@@ -176,10 +176,13 @@ export function createChoreography(options: ChoreographyOptions = {}) {
   function onFanCommand(s: ActivitySignal) {
     if (s.entry.aggregate_type !== 'Fan') return
     const accepted = s.type === 'command.accepted'
+    // A duplicate is the same task delivered again: its command was applied before, so the step succeeded.
+    const duplicate = s.type === 'command.duplicate'
     // Accepted: forks at the Fan events + outbox (wallet projection and the mail task together).
+    // A duplicate stops at the aggregate: nothing was written, so nothing follows.
     enqueue(
       'fan',
-      750 + (accepted ? STEP_MS : 1500),
+      750 + (accepted || duplicate ? STEP_MS : 1500),
       () => {
         const into = walk(
           'fan',
@@ -188,8 +191,12 @@ export function createChoreography(options: ChoreographyOptions = {}) {
           250,
         )
         later('fan', into, () => {
-          if (accepted) {
+          if (accepted || duplicate) {
             flash('fan', 'fan_aggregate', 'ok', 600)
+            if (duplicate) {
+              hide('fan', 600)
+              return
+            }
             const ms = walk(
               'fan',
               ['fan_aggregate-fan_store', 'fan_store-read_db', 'read_db-ui', 'ui-user'],
@@ -206,7 +213,7 @@ export function createChoreography(options: ChoreographyOptions = {}) {
           }
         })
       },
-      accepted ? 0 : GAP_MS,
+      accepted || duplicate ? 0 : GAP_MS,
     )
   }
 

@@ -1,6 +1,7 @@
 // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
-use crate::domain::aggregate::Aggregate;
+use crate::domain::{aggregate::Aggregate, command::CommandId};
+use chrono::{DateTime, Utc};
 pub use cqrsx_macros::{Event, Events};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, fmt};
@@ -261,8 +262,9 @@ pub trait Event {
 /// - `aggregate_id`
 /// - `sequence`
 ///
-/// Thus an `EventEnvelope` provides a uniqueness value along with an event `payload` and
-/// `metadata`. `Clone`, `Debug` and `PartialEq` need only the event's, not the aggregate's.
+/// Thus an `EventEnvelope` provides a uniqueness value along with an event `payload`. `command_id`,
+/// `correlation_id` and `recorded_at` are the framework's data of the event; `metadata` is the application's.
+/// `Clone`, `Debug` and `PartialEq` need only the event's, not the aggregate's.
 pub struct EventEnvelope<A>
 where
     A: Aggregate,
@@ -271,9 +273,16 @@ where
     pub aggregate_id: String,
     /// The sequence number for an aggregate instance.
     pub sequence: usize,
+    /// The id of the command that committed the event.
+    pub command_id: CommandId,
+    /// The id of the first command of the chain the command belongs to; equal to `command_id` for a command that
+    /// starts one.
+    pub correlation_id: CommandId,
+    /// When the attempt that committed the event wrote it, in whole microseconds.
+    pub recorded_at: DateTime<Utc>,
     /// The event payload with all business information.
     pub payload: A::Event,
-    /// Additional metadata for use in auditing, logging or debugging purposes.
+    /// The application's metadata, given with the command; the framework does not read it.
     pub metadata: HashMap<String, String>,
 }
 
@@ -282,6 +291,9 @@ impl<A: Aggregate> Clone for EventEnvelope<A> {
         Self {
             aggregate_id: self.aggregate_id.clone(),
             sequence: self.sequence,
+            command_id: self.command_id,
+            correlation_id: self.correlation_id,
+            recorded_at: self.recorded_at,
             payload: self.payload.clone(),
             metadata: self.metadata.clone(),
         }
@@ -293,6 +305,9 @@ impl<A: Aggregate> fmt::Debug for EventEnvelope<A> {
         f.debug_struct("EventEnvelope")
             .field("aggregate_id", &self.aggregate_id)
             .field("sequence", &self.sequence)
+            .field("command_id", &self.command_id)
+            .field("correlation_id", &self.correlation_id)
+            .field("recorded_at", &self.recorded_at)
             .field("payload", &self.payload)
             .field("metadata", &self.metadata)
             .finish()
@@ -301,7 +316,22 @@ impl<A: Aggregate> fmt::Debug for EventEnvelope<A> {
 
 impl<A: Aggregate> PartialEq for EventEnvelope<A> {
     fn eq(&self, other: &Self) -> bool {
-        (&self.aggregate_id, self.sequence, &self.payload, &self.metadata)
-            == (&other.aggregate_id, other.sequence, &other.payload, &other.metadata)
+        (
+            &self.aggregate_id,
+            self.sequence,
+            self.command_id,
+            self.correlation_id,
+            self.recorded_at,
+            &self.payload,
+            &self.metadata,
+        ) == (
+            &other.aggregate_id,
+            other.sequence,
+            other.command_id,
+            other.correlation_id,
+            other.recorded_at,
+            &other.payload,
+            &other.metadata,
+        )
     }
 }

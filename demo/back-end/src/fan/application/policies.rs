@@ -11,6 +11,12 @@ pub const CHAIN_RETRY_AFTER: Duration = Duration::from_secs(1);
 /// The attempt budget of both policies without `ENCORE_TASK_MAX_ATTEMPTS`.
 const DEFAULT_TASK_MAX_ATTEMPTS: NonZeroU16 = NonZeroU16::new(6).unwrap();
 
+/// The pause of the e-mail policy after the first failed attempt without `ENCORE_TASK_RETRY_BASE_MS`.
+const DEFAULT_TASK_RETRY_BASE: Duration = Duration::from_secs(1);
+
+/// The longest pause of the e-mail policy without `ENCORE_TASK_RETRY_MAX_MS`.
+const DEFAULT_TASK_RETRY_MAX: Duration = Duration::from_secs(8);
+
 /// The policies of the ledger: a step of the chain and an e-mail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policies {
@@ -28,8 +34,8 @@ impl Policies {
     pub fn from_setup(setup: &Setup) -> Result<Self, SetupError> {
         let attempts: NonZeroU16 = setup.env("TASK_MAX_ATTEMPTS", DEFAULT_TASK_MAX_ATTEMPTS)?;
         let (base, max) = (
-            setup.millis("TASK_RETRY_BASE_MS", 1000)?,
-            setup.millis("TASK_RETRY_MAX_MS", 8000)?,
+            setup.millis("TASK_RETRY_BASE_MS", DEFAULT_TASK_RETRY_BASE)?,
+            setup.millis("TASK_RETRY_MAX_MS", DEFAULT_TASK_RETRY_MAX)?,
         );
         if base > max {
             let message = format!("must not exceed {}", setup.variable("TASK_RETRY_MAX_MS"));

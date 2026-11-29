@@ -15,8 +15,8 @@
 //!
 //! ```
 //! use cqrsx::{
-//!     command::planner::{Decision, TaskPlanError, TaskPlanner},
-//!     domain::{aggregate::Aggregate, command::Decide, event::Events},
+//!     command::{causation::Causation, planner::{Decision, TaskPlanError, TaskPlanner}},
+//!     domain::{aggregate::Aggregate, command::{CommandId, Decide}, event::Events},
 //! };
 //! use cqrsx::task::{NewTask, Task};
 //! use serde::{Deserialize, Serialize};
@@ -90,6 +90,8 @@
 //! let event = OrderEvent::Placed { total: 30 };
 //! let (before, mut state) = (Order::default(), Order::default());
 //! state.apply(event.clone());
+//! let command_id = CommandId::generate();
+//! let causation = Causation { command_id, correlation_id: command_id };
 //! let decision = Decision {
 //!     aggregate_id: &"o-1".into(),
 //!     before: &before,
@@ -97,7 +99,7 @@
 //!     command: &30,
 //!     event: &event,
 //!     metadata: &HashMap::new(),
-//!     causation: None,
+//!     causation: &causation,
 //! };
 //! let tasks = planner.plan(&decision).unwrap();
 //! let formats: Vec<String> = tasks.iter().map(|task| task.format().to_string()).collect();
@@ -105,7 +107,7 @@
 //! assert_eq!(tasks[1].payload()["total"], 30);
 //! ```
 use crate::{
-    command::causation::{Causation, CausationError},
+    command::causation::Causation,
     domain::aggregate::Aggregate,
     task::{NewTask, TaskValidationError, format::TaskFormat},
 };
@@ -123,10 +125,10 @@ pub struct Decision<'a, A: Aggregate> {
     pub command: &'a A::Command,
     /// What the command decided: its one event.
     pub event: &'a A::Event,
-    /// The command's metadata, stored with every event.
+    /// The application's metadata of the command, stored with its event.
     pub metadata: &'a HashMap<String, String>,
-    /// The causation in `metadata` ([`Causation::from_event_metadata`]); the core stamps it on every task.
-    pub causation: Option<&'a Causation>,
+    /// The command's causation; the core stamps it on every task.
+    pub causation: &'a Causation,
 }
 
 // By hand: the states and the command need not be `Debug`, and the metadata is the caller's data.
@@ -162,10 +164,6 @@ pub enum TaskPlanError {
     /// A planned task is invalid.
     #[error(transparent)]
     Task(#[from] TaskValidationError),
-    /// The metadata names a command but does not carry its causation, so its tasks could be neither stamped
-    /// nor identified.
-    #[error(transparent)]
-    Causation(#[from] CausationError),
     /// The planner refused the decision for a reason of its own.
     #[error("{0}")]
     Application(#[source] Box<dyn Error + Send + Sync + 'static>),
@@ -220,10 +218,8 @@ impl<A: Aggregate> Planning<A> {
         (self.clone_command)(command)
     }
 
-    /// The tasks of one attempt's decision: planned, then stamped with the causation
-    /// of `metadata` and identified by `Causation::task_id` from `key`, the text of `id`, the ordinal counted
-    /// per format over the whole plan. Without causation the tasks keep the planner's ids and metadata. A
-    /// causation that does not parse refuses a non-empty plan only: an empty one has nothing to stamp.
+    /// The tasks of one attempt's decision: planned, then stamped with `causation` and identified by
+    /// `Causation::task_id` from `key`, the text of `id`, the ordinal counted per format over the whole plan.
     #[allow(clippy::too_many_arguments, reason = "one attempt's decision and its id's text")]
     pub(crate) fn plan(
         &self,
@@ -234,8 +230,8 @@ impl<A: Aggregate> Planning<A> {
         command: &A::Command,
         event: &A::Event,
         metadata: &HashMap<String, String>,
+        causation: &Causation,
     ) -> Result<Vec<NewTask>, TaskPlanError> {
-        let causation = Causation::from_event_metadata(metadata);
         let decision = Decision {
             aggregate_id: id,
             before,
@@ -243,15 +239,12 @@ impl<A: Aggregate> Planning<A> {
             command,
             event,
             metadata,
-            causation: causation.as_ref().ok().and_then(Option::as_ref),
+            causation,
         };
         let tasks = self.planner.plan(&decision)?;
         if tasks.is_empty() {
             return Ok(tasks);
         }
-        let Some(causation) = causation? else {
-            return Ok(tasks);
-        };
         let mut ordinals: HashMap<TaskFormat, usize> = HashMap::new();
         Ok(tasks
             .into_iter()
@@ -269,7 +262,10 @@ impl<A: Aggregate> Planning<A> {
 mod tests {
     use super::*;
     use crate::{
-        domain::{command::Decide, event::Events},
+        domain::{
+            command::{CommandId, Decide},
+            event::Events,
+        },
         task::{Task, TaskSchedule},
     };
     use proptest::prelude::*;
@@ -384,14 +380,26 @@ mod tests {
             command: &1,
             event: &Counted(1),
             metadata: &HashMap::new(),
-            causation: None,
+            causation: &causation(),
         })
+    }
+
+    fn causation() -> Causation {
+        let command_id = CommandId::generate();
+        Causation {
+            command_id,
+            correlation_id: command_id,
+        }
     }
 
     #[test]
     fn a_decision_prints_its_aggregate_event_and_causation_but_not_the_metadata() {
         let (before, after) = (Counter(0), Counter(1));
         let metadata = HashMap::from([("token".to_owned(), "t0k3n".to_owned())]);
+        let causation = Causation {
+            command_id: CommandId::from(Uuid::nil()),
+            correlation_id: CommandId::from(Uuid::nil()),
+        };
         let decision = Decision::<Counter> {
             aggregate_id: &"c-1".into(),
             before: &before,
@@ -399,11 +407,13 @@ mod tests {
             command: &1,
             event: &Counted(1),
             metadata: &metadata,
-            causation: None,
+            causation: &causation,
         };
         assert_eq!(
             format!("{decision:?}"),
-            r#"Decision { aggregate_type: "counter", aggregate_id: c-1, event: Counted(1), causation: None, .. }"#
+            format!(
+                r#"Decision {{ aggregate_type: "counter", aggregate_id: c-1, event: Counted(1), causation: {causation:?}, .. }}"#
+            )
         );
     }
 
@@ -443,9 +453,6 @@ mod tests {
         assert!(application.source().unwrap().downcast_ref::<std::io::Error>().is_some());
         let task = TaskPlanError::from(TaskValidationError::PayloadNotObject);
         assert_eq!(task.to_string(), "task payload must be a JSON object");
-        let causation = TaskPlanError::from(CausationError::Missing("causation_id"));
-        assert_eq!(causation.to_string(), "causation key `causation_id` is missing");
-        assert!(format!("{causation:?}").contains("Missing"));
     }
 
     /// Plans what it is given: a fixed list of tasks.
@@ -457,9 +464,18 @@ mod tests {
         }
     }
 
-    fn plan_with(tasks: Vec<NewTask>, metadata: &HashMap<String, String>) -> Result<Vec<NewTask>, TaskPlanError> {
+    fn plan_with(tasks: Vec<NewTask>, causation: &Causation) -> Result<Vec<NewTask>, TaskPlanError> {
         let (before, after) = (Counter(0), Counter(1));
-        Planning::new(Fixed(tasks)).plan(&"c-1".into(), "c-1", &before, &after, &1, &Counted(1), metadata)
+        Planning::new(Fixed(tasks)).plan(
+            &"c-1".into(),
+            "c-1",
+            &before,
+            &after,
+            &1,
+            &Counted(1),
+            &HashMap::new(),
+            causation,
+        )
     }
 
     fn ping(value: u32) -> NewTask {
@@ -468,13 +484,13 @@ mod tests {
 
     #[test]
     fn planned_tasks_are_stamped_and_identified_by_format_and_ordinal() {
-        let causation = Causation::root("ui");
+        let causation = causation();
         let scheduled = ping(1)
             .with_metadata(serde_json::from_value(json!({ "tenant": "t-1", "command_id": "stale" })).unwrap())
             .with_max_attempts(NonZeroU16::new(4).unwrap())
             .with_schedule(TaskSchedule::after(Duration::from_secs(3)).unwrap());
         let pong = NewTask::try_new(Pong {}).unwrap();
-        let tasks = plan_with(vec![scheduled.clone(), pong.clone(), ping(2)], &causation.event_metadata()).unwrap();
+        let tasks = plan_with(vec![scheduled.clone(), pong.clone(), ping(2)], &causation).unwrap();
         let ping_format = TaskFormat::of::<Ping>();
         assert_eq!(
             tasks.iter().map(NewTask::id).collect::<Vec<_>>(),
@@ -491,7 +507,6 @@ mod tests {
                 "tenant": "t-1",
                 "command_id": causation.command_id.to_string(),
                 "correlation_id": causation.correlation_id.to_string(),
-                "causation_id": causation.causation_id.to_string(),
             }),
             "the application keys stay, a stale causation key is replaced"
         );
@@ -502,27 +517,12 @@ mod tests {
     }
 
     #[test]
-    fn without_causation_the_tasks_keep_their_ids_and_metadata() {
-        let planned = vec![
-            ping(1).with_metadata(serde_json::from_value(json!({ "tenant": "t-1" })).unwrap()),
-            ping(2),
-        ];
-        let metadata = HashMap::from([("source".to_owned(), "ui".to_owned())]);
-        assert_eq!(plan_with(planned.clone(), &metadata).unwrap(), planned);
-    }
-
-    #[test]
-    fn a_causation_that_does_not_parse_refuses_tasks_but_not_an_empty_plan() {
-        let metadata = HashMap::from([("command_id".to_owned(), "cmd-1".to_owned())]);
-        assert!(matches!(
-            plan_with(vec![ping(1)], &metadata),
-            Err(TaskPlanError::Causation(CausationError::NotUuid("command_id")))
-        ));
-        assert_eq!(plan_with(vec![], &metadata).unwrap(), vec![]);
+    fn an_empty_plan_stays_empty() {
+        assert_eq!(plan_with(vec![], &causation()).unwrap(), vec![]);
     }
 
     /// The aggregate id, before, state, command, event and causation a planner saw.
-    type View = (String, u32, u32, u32, Counted, Option<Causation>);
+    type View = (String, u32, u32, u32, Counted, Causation);
 
     /// Hands the planner's view of the decision to the test.
     struct Seen(std::sync::Mutex<Option<View>>);
@@ -535,14 +535,14 @@ mod tests {
                 d.state.0,
                 *d.command,
                 d.event.clone(),
-                d.causation.cloned(),
+                d.causation.clone(),
             ));
             Ok(vec![])
         }
     }
 
     #[test]
-    fn the_planner_gets_the_parsed_causation_and_none_for_a_malformed_one() {
+    fn the_planner_gets_the_decision_and_the_causation_of_the_command() {
         let seen = Arc::new(Seen(std::sync::Mutex::new(None)));
         struct Shared(Arc<Seen>);
         impl TaskPlanner<Counter> for Shared {
@@ -551,7 +551,7 @@ mod tests {
             }
         }
         let planning = Planning::new(Shared(seen.clone()));
-        let causation = Causation::root("ui");
+        let causation = causation();
         planning
             .plan(
                 &"c-1".into(),
@@ -560,18 +560,14 @@ mod tests {
                 &Counter(5),
                 &3,
                 &Counted(3),
-                &causation.event_metadata(),
+                &HashMap::new(),
+                &causation,
             )
             .unwrap();
         assert_eq!(
             seen.0.lock().unwrap().take(),
-            Some(("c-1".to_owned(), 2, 5, 3, Counted(3), Some(causation)))
+            Some(("c-1".to_owned(), 2, 5, 3, Counted(3), causation))
         );
-        let malformed = HashMap::from([("command_id".to_owned(), "cmd-1".to_owned())]);
-        planning
-            .plan(&"c-1".into(), "c-1", &Counter(0), &Counter(1), &1, &Counted(1), &malformed)
-            .unwrap();
-        assert_eq!(seen.0.lock().unwrap().take().unwrap().5, None);
         assert_eq!(planning.clone_command(&9), 9);
     }
 
@@ -586,9 +582,9 @@ mod tests {
                     _ => NewTask::from_payload(TaskFormat::try_new("ping", 2).unwrap(), json!({})).unwrap(),
                 })
                 .collect();
-            let metadata = Causation::root("ui").event_metadata();
-            let first = plan_with(tasks.clone(), &metadata).unwrap();
-            let again = plan_with(tasks, &metadata).unwrap();
+            let causation = causation();
+            let first = plan_with(tasks.clone(), &causation).unwrap();
+            let again = plan_with(tasks, &causation).unwrap();
             let ids: std::collections::HashSet<Uuid> = first.iter().map(NewTask::id).collect();
             prop_assert_eq!(ids.len(), first.len(), "every planned task has an id of its own");
             prop_assert_eq!(

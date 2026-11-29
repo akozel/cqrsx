@@ -101,7 +101,7 @@ podman compose exec mongo mongosh                              # or: mongosh mon
 ```
 
 ```sql
-SELECT aggregate_type, aggregate_id, sequence, event_type, metadata FROM events ORDER BY aggregate_type, aggregate_id, sequence;
+SELECT aggregate_type, aggregate_id, sequence, event_type, command_id, correlation_id, recorded_at FROM events ORDER BY aggregate_type, aggregate_id, sequence;
 SELECT task_type, status, attempts, last_error FROM transactional_outbox ORDER BY created_at;
 ```
 
@@ -247,7 +247,7 @@ Key points, each visible on screen; the details are in [`DESIGN.md`](DESIGN.md):
 
 - **Two aggregates.** `Concert` owns the seats and the business rules R1–R8; a rejected click leaves no trace
   (`Δ events = 0`). `Fan`, a fan's ledger per concert (D-14), only receives commands from outbox tasks and guards
-  against repeated and reordered deliveries (R9–R11). See [§1.3](DESIGN.md#13-aggregates) and
+  against reordered deliveries (R9). See [§1.3](DESIGN.md#13-aggregates) and
   [§1.5](DESIGN.md#15-rules).
 - **One command → exactly one event**, committed with its snapshot and the tasks its aggregate's reactions plan, in one
   statement ([§1.4](DESIGN.md#14-commands-events-tasks)).
@@ -339,11 +339,11 @@ against databases nobody listens on.
 
 | Back-end target | What it checks |
 |---|---|
-| unit tests next to the code | rules R1–R11 one by one, one event per command, the reactions and the task handlers (the table of answers of `DESIGN.md` §1.6), the folds of the read models, the wallet assembled from the fan's ledgers, the module scenarios on the framework in memory |
+| unit tests next to the code | rules R1–R9 one by one, one event per command, the reactions and the task handlers (the table of answers of `DESIGN.md` §1.6), the folds of the read models, the wallet assembled from the fan's ledgers, the module scenarios on the framework in memory |
 | `tests/architecture.rs` | the module and layer rules, read from the source text: who may name whom inside a module, across modules and of the framework; a file or directory never repeats a name its path already says (`concert/domain/aggregate.rs`, not `concert/domain/concert.rs`) |
 | `tests/contracts.rs` | what the operator and the front-end rely on, against the golden files (below), plus the values of the activity entries and the task settlements on every outcome |
-| `tests/http.rs` | the HTTP API on the framework in memory: validation, the error shape, the read side |
-| `tests/write_side.rs` | against a real PostgreSQL (the read models in memory): an accepted command writes one event and one task with one correlation id, a rejected one writes nothing, metadata is stored, bookings racing for one concert wait for its lock; the concert halls follow the journal, are rebuilt in place, healed and restored after a wipe |
+| `tests/http.rs` | the HTTP API on the framework in memory: validation, the error shape, the command answers (`201`, `200` for a repeated `Idempotency-Key`, `400` for a bad one), the read side |
+| `tests/write_side.rs` | against a real PostgreSQL (the read models in memory): an accepted command writes one event and one task with one correlation id, a rejected one writes nothing, the event stores the command id, the correlation id and the instant, bookings racing for one concert wait for its lock; the concert halls follow the journal, are rebuilt in place, healed and restored after a wipe |
 
 The sidecar's unit tests cover the X-ray (hash, whitelist, queries), the demo lifecycle and the moody mail
 service. The front-end's vitest covers the pure functions (`seatState`, `outboxStatus`, `diff`, fan ledger ids), the

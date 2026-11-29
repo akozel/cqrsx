@@ -8,27 +8,25 @@ use tokio::net::TcpListener;
 use tower_http::trace::TraceLayer;
 
 impl Module {
-    /// The routes of the module, one of its [endpoints](Module::endpoints): its handlers take the framework as their
-    /// state (`State<Arc<Cqrsx>>`) and reach the commands, the views and the module's dependencies through it. Two
-    /// modules routing one path fail the build of the framework with axum's panic.
-    pub fn routes(self, routes: Router<Arc<Cqrsx>>) -> Self {
-        self.endpoints(routes)
+    /// The routes of the module: its handlers take the framework as their state (`State<Arc<Cqrsx>>`) and reach the
+    /// commands, the views and the module's dependencies through it. The routes of every module are merged when the
+    /// framework is assembled: two modules routing one path fail `build` with axum's panic, before any store is opened.
+    pub fn routes(mut self, routes: Router<Arc<Cqrsx>>) -> Self {
+        self.routes.push(routes);
+        self
     }
 }
 
 impl Cqrsx {
     /// The routes of every module under this framework, in the order the modules were registered, with a trace of every
-    /// request (`TraceLayer::new_for_http`). Two modules routing one path fail with axum's panic.
+    /// request (`TraceLayer::new_for_http`). `build` already refused two modules routing one path.
     pub fn router(self: &Arc<Self>) -> Router {
-        self.endpoints::<Router<Arc<Cqrsx>>>()
-            .fold(Router::new(), |router, routes| router.merge(routes.clone()))
-            .layer(TraceLayer::new_for_http())
-            .with_state(self.clone())
+        self.routes.clone().layer(TraceLayer::new_for_http()).with_state(self.clone())
     }
 }
 
 /// Serves [`Cqrsx::router`] on `listener` until the framework stops ([`Cqrsx::stopping`]): the server of
-/// [`Builder::serve`](crate::build::Builder::serve) and the `inbound` of [`Cqrsx::run`].
+/// [`Builder::serve`](crate::build::Builder::serve) and the `server` of [`Cqrsx::run`].
 pub async fn server(listener: TcpListener, cqrsx: Arc<Cqrsx>) -> io::Result<()> {
     // axum 0.8: `with_graceful_shutdown` returns an `IntoFuture`, not a `Future`: awaiting it converts.
     ::axum::serve(listener, cqrsx.router())
@@ -95,8 +93,7 @@ mod tests {
                 .unwrap(),
         );
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
         let checkpoints = cqrsx.checkpoints().unwrap().clone();
@@ -132,6 +129,17 @@ mod tests {
             "the processors gave their checkpoints back: {rows:?}"
         );
         assert!(TcpStream::connect(addr).await.is_err(), "the server stopped");
+    }
+
+    /// A module that routes `GET /health`.
+    fn health(_: &Setup) -> Result<Module, SetupError> {
+        Ok(Module::new("health").routes(Router::new().route("/health", get(|| async { "ok" }))))
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "Overlapping")]
+    async fn two_modules_routing_one_path_fail_the_build_before_any_store_opens() {
+        let _ = memory_builder().module(health).module(health).build().await;
     }
 
     #[tokio::test]

@@ -12,19 +12,9 @@ const concertRules = [
 ]
 const fanRules = [
   {
-    code: 'R9 already_recorded',
-    when: 'RecordTicket',
-    check: 'the booking is not recorded yet — otherwise the task counts as done (redelivery)',
-  },
-  {
-    code: 'R10 unknown_ticket',
+    code: 'R9 unknown_ticket',
     when: 'RecordCancellation',
     check: 'the ticket exists — otherwise retry in 1 s (the cancellation overtook the record task)',
-  },
-  {
-    code: 'R11 already_cancelled',
-    when: 'RecordCancellation',
-    check: 'the ticket is still active — otherwise the task counts as done (redelivery)',
   },
 ]
 
@@ -42,7 +32,7 @@ export default {
   },
   svc_fan: {
     title: 'Fan service',
-    lead: 'The downstream side: one stream per fan and concert with the tickets they hold there. It only ever receives commands from outbox tasks, so its rules are about idempotency, not business.',
+    lead: 'The downstream side: one stream per fan and concert with the tickets they hold there. It only ever receives commands from outbox tasks, so its one rule is about the order of delivery, not business.',
     points: [
       'Commands arrive from the Concert outbox worker with the correlation_id of the original click.',
       'Its events start the second outbox chain: the e-ticket or the refund e-mail.',
@@ -80,8 +70,8 @@ export default {
     title: 'Command → Concert',
     lead: 'A request, not a fact: AnnounceConcert, BookSeat or CancelBooking.',
     points: [
-      'Carries metadata: command_id, correlation_id (follows the whole chain), causation_id and source = ui.',
-      'Accepted → 200 with the outbox tasks it produced, as soon as the event is in the journal (the read models follow a moment later); rejected → 422 with the rule code.',
+      'Carries its own command_id and starts a chain (correlation_id = command_id); the event it commits stores command_id, correlation_id and recorded_at as columns, and each task carries command_id and correlation_id (follows the whole chain).',
+      'Accepted → 201 with the event it committed, as soon as the event is in the journal (the read models follow a moment later); the same Idempotency-Key again → 200 duplicate, nothing is written twice; rejected → 422 with the rule code.',
       'Try the 🧪 rule breakers: a deliberately wrong command and the exact rule that stops it.',
     ],
   },
@@ -109,8 +99,8 @@ export default {
     lead: 'The worker side of the outbox: polls transactional_outbox every 300 ms, leases a task and runs its handler.',
     points: [
       'encore_record_ticket → Fan.RecordTicket; encore_record_cancellation → Fan.RecordCancellation.',
-      'The Fan answer becomes the task result: R9/R11 (already done) = completed; R10 (too early) = retry in 1 s.',
-      'At-least-once delivery: a redelivered task is harmless because the Fan rules are idempotent.',
+      'The Fan answer becomes the task result: accepted or duplicate (the task was delivered before) = completed; R9 (too early) = retry in 1 s.',
+      'At-least-once delivery: a redelivered task is harmless because its command carries the id of the task and the aggregate applies a command id once; the Fan rules need not be idempotent.',
       'Up to 6 attempts per task; the status lives in the outbox panel of the X-ray.',
     ],
   },
@@ -118,13 +108,13 @@ export default {
     title: 'Command → Fan',
     lead: 'RecordTicket or RecordCancellation: internal commands that only the Concert outbox worker sends.',
     points: [
-      'source = task:encore_record_ticket, causation_id = the task id, correlation_id = the original click.',
+      'Continues the chain of its task: the same correlation_id as the original click; its command_id is the id of its task.',
       'Never exposed over HTTP: the UI cannot write to a fan wallet directly.',
     ],
   },
   fan_aggregate: {
     title: 'Aggregate Fan — the rules',
-    lead: 'One stream per fan and concert: the tickets they hold there. Its rules protect against repeated or reordered task delivery:',
+    lead: 'One stream per fan and concert: the tickets they hold there. Its one rule protects against reordered task delivery:',
     rules: fanRules,
     points: [
       'Events: TicketRecorded (with the refund amount remembered) and TicketCancelled.',

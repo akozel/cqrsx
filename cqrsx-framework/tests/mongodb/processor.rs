@@ -2,6 +2,7 @@
 //! the journal in memory.
 use crate::support::{Balance, NAME, Node, Recording, caught_up, commit_all, key, mem_ledgers, until, views};
 use cqrsx::{
+    domain::command::CommandId,
     journal::wakeup::CommitWakeup,
     memory::event_repository::MemoryEventRepository,
     projection::checkpoint::{CheckpointStore, RebuildReply},
@@ -18,7 +19,7 @@ async fn commit(journal: &MemoryEventRepository, wakeup: &CommitWakeup, keys: &[
     commit_all(keys, per_key, move |id, value| {
         let executor = executor.clone();
         async move {
-            executor.execute(&id, value).await.unwrap();
+            executor.execute(&id, CommandId::generate(), value).await.unwrap();
         }
     })
     .await;

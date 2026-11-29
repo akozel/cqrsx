@@ -142,7 +142,8 @@ mod tests {
             domain::ConcertError,
         };
         use cqrsx::{
-            command::{CommandError, metadata::CommandMetadata},
+            command::{CommandError, causation::Causation},
+            domain::command::CommandId,
             journal::AggregateStore,
             task::format::TaskFormat,
             testing::unavailable_store::UnavailableStore,
@@ -155,27 +156,17 @@ mod tests {
         #[tokio::test]
         async fn every_command_is_logged_with_its_type_and_its_fan() {
             let h = harness(store_in_memory());
-            h.execute(&concert_id(), announce(), CommandMetadata::root("ui"))
-                .await
-                .unwrap();
-            h.execute(&concert_id(), book("A1", "fox", Uuid::now_v7()), CommandMetadata::root("ui"))
+            h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
+            h.execute(&concert_id(), CommandId::generate(), book("A1", "fox", Uuid::now_v7()))
                 .await
                 .unwrap();
             // Refused: the feed below says so.
             let _ = h
-                .execute(
-                    &concert_id(),
-                    book("A1", "panda", Uuid::now_v7()),
-                    CommandMetadata::root("ui"),
-                )
+                .execute(&concert_id(), CommandId::generate(), book("A1", "panda", Uuid::now_v7()))
                 .await;
-            h.execute(
-                &concert_id(),
-                cancel("A1", "fox", Uuid::now_v7()),
-                CommandMetadata::root("ui"),
-            )
-            .await
-            .unwrap();
+            h.execute(&concert_id(), CommandId::generate(), cancel("A1", "fox", Uuid::now_v7()))
+                .await
+                .unwrap();
             let logged: Vec<(String, Value, Value)> = h
                 .activity()
                 .iter()
@@ -201,7 +192,7 @@ mod tests {
         #[tokio::test]
         async fn an_announcement_publishes_no_task_and_is_logged() {
             let h = harness(store_in_memory());
-            let executed = h.execute(&concert_id(), announce(), CommandMetadata::root("ui")).await;
+            let executed = h.execute(&concert_id(), CommandId::generate(), announce()).await;
             assert!(executed.is_ok());
             assert!(committed(&executed).is_empty());
             assert!(h.executor.take_published_tasks().is_empty());
@@ -216,10 +207,8 @@ mod tests {
         #[tokio::test]
         async fn a_second_announcement_is_rejected_and_logged_with_its_code() {
             let h = harness(store_in_memory());
-            h.execute(&concert_id(), announce(), CommandMetadata::root("ui"))
-                .await
-                .unwrap();
-            let executed = h.execute(&concert_id(), announce(), CommandMetadata::root("ui")).await;
+            h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
+            let executed = h.execute(&concert_id(), CommandId::generate(), announce()).await;
             assert_eq!(executed, Err(CommandError::Rejected(ConcertError::AlreadyAnnounced)));
             let log = h.activity();
             assert_eq!(log[1].kind, "command.rejected");
@@ -227,16 +216,12 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_booking_publishes_record_ticket_with_the_price_of_the_fact_and_its_causation() {
+        async fn a_booking_publishes_record_ticket_with_the_price_of_the_fact_and_its_chain() {
             let h = harness(store_in_memory());
-            h.execute(&concert_id(), announce(), CommandMetadata::root("ui"))
-                .await
-                .unwrap();
-            let metadata = CommandMetadata::root("ui");
-            let booking_id = metadata.causation.command_id;
-            let executed = h
-                .execute(&concert_id(), book("a1", "fox", booking_id), metadata.clone())
-                .await;
+            h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
+            let command_id = CommandId::generate();
+            let booking_id = Uuid::from(command_id);
+            let executed = h.execute(&concert_id(), command_id, book("a1", "fox", booking_id)).await;
             assert!(executed.is_ok());
             assert_eq!(committed(&executed), ["encore_record_ticket v1"]);
             let tasks = h.executor.take_published_tasks();
@@ -249,12 +234,16 @@ mod tests {
             let id = json!(booking_id);
             assert_eq!(
                 tasks[0].metadata(),
-                &json!({ "command_id": id, "correlation_id": id, "causation_id": id }),
+                &json!({ "command_id": id, "correlation_id": id }),
                 "wire contract of transactional_outbox.metadata"
             );
+            let causation = Causation {
+                command_id,
+                correlation_id: command_id,
+            };
             assert_eq!(
                 tasks[0].id(),
-                metadata.causation.task_id(
+                causation.task_id(
                     "Concert",
                     "radiohead-2026-11-21",
                     &TaskFormat::try_new("encore_record_ticket", 1).unwrap(),
@@ -265,17 +254,16 @@ mod tests {
             assert_eq!(tasks[0].max_attempts().get(), 6);
             let events = h.executor.store().load_events(concert_id().as_str()).await.unwrap();
             assert_eq!(events.len(), 2);
-            assert_eq!(events[1].metadata["command_id"], booking_id.to_string());
+            assert_eq!(events[1].command_id, command_id);
+            assert_eq!(events[1].correlation_id, command_id, "a command of a user starts its chain");
         }
 
         #[tokio::test]
         async fn an_unknown_seat_is_rejected_and_publishes_no_task() {
             let h = harness(store_in_memory());
-            h.execute(&concert_id(), announce(), CommandMetadata::root("ui"))
-                .await
-                .unwrap();
+            h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
             let executed = h
-                .execute(&concert_id(), book("Z9", "fox", Uuid::now_v7()), CommandMetadata::root("ui"))
+                .execute(&concert_id(), CommandId::generate(), book("Z9", "fox", Uuid::now_v7()))
                 .await;
             assert_eq!(
                 executed,
@@ -288,19 +276,13 @@ mod tests {
         #[tokio::test]
         async fn a_taken_seat_is_rejected_and_writes_nothing() {
             let h = harness(store_in_memory());
-            h.execute(&concert_id(), announce(), CommandMetadata::root("ui"))
-                .await
-                .unwrap();
-            h.execute(&concert_id(), book("B4", "fox", Uuid::now_v7()), CommandMetadata::root("ui"))
+            h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
+            h.execute(&concert_id(), CommandId::generate(), book("B4", "fox", Uuid::now_v7()))
                 .await
                 .unwrap();
             h.executor.take_published_tasks();
             let executed = h
-                .execute(
-                    &concert_id(),
-                    book("B4", "panda", Uuid::now_v7()),
-                    CommandMetadata::root("ui"),
-                )
+                .execute(&concert_id(), CommandId::generate(), book("B4", "panda", Uuid::now_v7()))
                 .await;
             assert!(matches!(
                 executed,
@@ -315,17 +297,17 @@ mod tests {
             let store = ProbeStore::default();
             let h = harness(store.clone());
             let booking_id = Uuid::now_v7();
-            h.execute(&concert_id(), announce(), CommandMetadata::root("ui"))
-                .await
-                .unwrap();
-            h.execute(&concert_id(), book("A1", "fox", booking_id), CommandMetadata::root("ui"))
+            h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
+            h.execute(&concert_id(), CommandId::generate(), book("A1", "fox", booking_id))
                 .await
                 .unwrap();
             h.executor.take_published_tasks();
             let loads = store.loads();
-            let metadata = CommandMetadata::root("ui");
-            let cancellation_id = metadata.causation.command_id;
-            let executed = h.execute(&concert_id(), cancel("a1", "fox", cancellation_id), metadata).await;
+            let command_id = CommandId::generate();
+            let cancellation_id = Uuid::from(command_id);
+            let executed = h
+                .execute(&concert_id(), command_id, cancel("a1", "fox", cancellation_id))
+                .await;
             assert!(executed.is_ok());
             assert_eq!(committed(&executed), ["encore_record_cancellation v1"]);
             assert_eq!(store.loads() - loads, 1, "one load: the command's own, under its lock");
@@ -339,19 +321,13 @@ mod tests {
         #[tokio::test]
         async fn cancelling_somebody_elses_ticket_publishes_no_task() {
             let h = harness(store_in_memory());
-            h.execute(&concert_id(), announce(), CommandMetadata::root("ui"))
-                .await
-                .unwrap();
-            h.execute(&concert_id(), book("B4", "fox", Uuid::now_v7()), CommandMetadata::root("ui"))
+            h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
+            h.execute(&concert_id(), CommandId::generate(), book("B4", "fox", Uuid::now_v7()))
                 .await
                 .unwrap();
             h.executor.take_published_tasks();
             let executed = h
-                .execute(
-                    &concert_id(),
-                    cancel("B4", "panda", Uuid::now_v7()),
-                    CommandMetadata::root("ui"),
-                )
+                .execute(&concert_id(), CommandId::generate(), cancel("B4", "panda", Uuid::now_v7()))
                 .await;
             assert_eq!(executed, Err(CommandError::Rejected(ConcertError::NotYourTicket)));
             assert!(committed(&executed).is_empty());
@@ -362,11 +338,7 @@ mod tests {
         async fn an_unavailable_ledger_makes_the_cancellation_unavailable_and_it_is_logged() {
             let h = harness(UnavailableStore);
             let executed = h
-                .execute(
-                    &concert_id(),
-                    cancel("B4", "fox", Uuid::now_v7()),
-                    CommandMetadata::root("ui"),
-                )
+                .execute(&concert_id(), CommandId::generate(), cancel("B4", "fox", Uuid::now_v7()))
                 .await;
             assert_eq!(executed, Err(CommandError::Unavailable));
             assert!(committed(&executed).is_empty());

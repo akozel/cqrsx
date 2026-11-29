@@ -213,7 +213,10 @@ async fn worker_test_aggregate_redelivers_after_success_without_acknowledgement(
     let first = claim(&queue).await.pop().unwrap();
     assert_eq!(
         handler
-            .invoke(&TaskContext::new(first.attempt().clone(), Duration::ZERO))
+            .invoke(
+                &TaskContext::new(first.attempt().clone(), Duration::ZERO),
+                TaskCommand::new(first.attempt(), Executors::default())
+            )
             .await,
         TaskResult::Done
     );

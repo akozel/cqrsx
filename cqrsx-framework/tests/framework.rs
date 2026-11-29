@@ -14,6 +14,9 @@ mod database;
 #[path = "framework/modules.rs"]
 mod modules;
 #[cfg(all(feature = "projections-postgres", feature = "projections-mongodb"))]
+#[path = "framework/nodes.rs"]
+mod nodes;
+#[cfg(all(feature = "projections-postgres", feature = "projections-mongodb"))]
 #[path = "framework/postgres.rs"]
 mod postgres;
 #[path = "framework/scenario.rs"]

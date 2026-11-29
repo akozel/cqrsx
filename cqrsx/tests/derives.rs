@@ -10,9 +10,10 @@
     clippy::indexing_slicing
 )]
 use cqrsx::{
+    command::{CommandError, CommandExecutor, CommitReport, metadata::CommandMetadata},
     domain::{
         aggregate::Aggregate,
-        command::{Command, Decide, Label},
+        command::{Command, CommandId, Decide, Label},
         event::{Event, Events},
         rejection::Rejection,
     },
@@ -20,7 +21,7 @@ use cqrsx::{
     worker::{
         TaskHandler, TaskResult,
         adapter::{TaskAdapter, json::JsonTaskAdapter},
-        context::TaskContext,
+        context::{Executors, TaskCommand, TaskContext},
         dependencies::DependencyId,
         dispatcher::TaskDispatcherError,
         handlers::TaskHandlers,
@@ -31,7 +32,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::{
     fmt::{Debug, Display},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use uuid::Uuid;
 
@@ -110,7 +111,7 @@ struct IssueRefund {
 struct Refunds(std::sync::Arc<std::sync::Mutex<Vec<IssueRefund>>>);
 
 impl TaskHandler<IssueRefund> for Refunds {
-    async fn handle(&self, refund: IssueRefund, _: &TaskContext) -> TaskResult {
+    async fn handle(&self, refund: IssueRefund, _: &TaskContext, _: TaskCommand) -> TaskResult {
         self.0.lock().unwrap().push(refund);
         TaskResult::Done
     }
@@ -138,12 +139,15 @@ async fn a_derived_task_keeps_its_labels_in_the_metadata() {
     .unwrap();
     let decoded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let adapter = JsonTaskAdapter::new(Refunds(decoded.clone()));
-    let context = |attempt| TaskContext::new(attempt, std::time::Duration::ZERO);
-    assert_eq!(adapter.invoke(&context(claim)).await, TaskResult::Done);
+    let invoke = |attempt: TaskAttempt| {
+        let command = TaskCommand::new(&attempt, Executors::default());
+        let ctx = TaskContext::new(attempt, std::time::Duration::ZERO);
+        let adapter = &adapter;
+        async move { adapter.invoke(&ctx, command).await }
+    };
+    assert_eq!(invoke(claim).await, TaskResult::Done);
     assert_eq!(
-        adapter
-            .invoke(&context(TaskAttempt::try_first(&refund(), json!({})).unwrap()))
-            .await,
+        invoke(TaskAttempt::try_first(&refund(), json!({})).unwrap()).await,
         TaskResult::Done
     );
     assert_eq!(*decoded.lock().unwrap(), [refund(), refund()]);
@@ -494,7 +498,9 @@ async fn a_task_handler_function_is_a_handler_with_its_context_and_its_dependenc
         std::time::Duration::ZERO,
     );
     assert_eq!(
-        stamp_refund.handle(refund(), &bare).await,
+        stamp_refund
+            .handle(refund(), &bare, TaskCommand::new(bare.attempt(), Executors::default()))
+            .await,
         TaskResult::fail(format!(
             "the dependency `{}` is not provided",
             DependencyId::of::<Time>().name()
@@ -513,4 +519,58 @@ fn assembly_refuses_a_task_handler_whose_dependency_nobody_provides() {
             dependency: DependencyId::of::<String>().name(),
         })
     );
+}
+
+/// Answers every command of a tally and records the aggregate and the command id it ran under.
+#[derive(Default)]
+struct RecordingTallies(Mutex<Vec<(String, CommandId)>>);
+
+impl CommandExecutor<Tally> for RecordingTallies {
+    async fn execute_with_metadata(
+        &self,
+        id: &String,
+        command_id: CommandId,
+        _: TallyCommand,
+        _: CommandMetadata,
+    ) -> Result<CommitReport<Tally>, CommandError<OverTheLimit>> {
+        self.0.lock().unwrap().push((id.clone(), command_id));
+        Ok(CommitReport::default())
+    }
+}
+
+/// Resets the tally of the refund's tenant: the one command of the task.
+#[task_handler]
+async fn reset_tally(refund: IssueRefund, command: TaskCommand) -> TaskResult {
+    let reset = TallyCommand::Reset(Reset { by: "refund".into() });
+    match command.execute::<Tally>(&refund.tenant, reset).await {
+        Ok(_) => TaskResult::done(),
+        Err(_) => TaskResult::retry("tally"),
+    }
+}
+
+#[tokio::test]
+async fn a_task_handler_function_with_a_command_runs_it_under_the_id_of_the_task() {
+    assert_eq!(<reset_tally as TaskHandler<IssueRefund>>::DEPENDENCIES, []);
+    let refund = || IssueRefund {
+        tenant: "acme".into(),
+        amount: 80,
+        r#type: 2,
+    };
+    let tallies = Arc::new(RecordingTallies::default());
+    let dispatcher = TaskHandlers::new()
+        .handler(reset_tally)
+        .executor::<Tally, _>(tallies.clone())
+        .build()
+        .unwrap();
+    let claim = TaskAttempt::try_first(&refund(), json!({})).unwrap();
+    let task_id = claim.task_id();
+    assert_eq!(
+        dispatcher.dispatch(Arc::new(claim), std::time::Duration::ZERO).await,
+        TaskResult::done()
+    );
+    assert_eq!(*tallies.0.lock().unwrap(), [("acme".to_owned(), CommandId::from(task_id))]);
+    // Called as a function, with the command of a test: no executor of the tally, so the command is not run.
+    let attempt = TaskAttempt::try_first(&refund(), json!({})).unwrap();
+    let command = TaskCommand::new(&attempt, Executors::default());
+    assert_eq!(reset_tally.call(refund(), command).await, TaskResult::retry("tally"));
 }

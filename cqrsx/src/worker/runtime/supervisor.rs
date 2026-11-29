@@ -8,8 +8,11 @@ use crate::worker::{
     runtime::{TaskRuntimeError, worker_pool_config::TaskWorkerPoolConfig},
 };
 use async_channel::Sender;
-use std::sync::Arc;
-use tokio::{sync::Notify, time::MissedTickBehavior};
+use std::{collections::VecDeque, sync::Arc};
+use tokio::{
+    sync::Notify,
+    time::{Instant, MissedTickBehavior},
+};
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 use uuid::Uuid;
@@ -19,7 +22,9 @@ const RECOVERY_BATCH_LIMIT: usize = 32;
 /// One producer claims once fewer deliveries than the refill level wait, up to the free capacity of the
 /// bounded channel; at most C deliveries run and Q wait.
 /// Every worker shares the one dispatcher, and a worker restarted after it died (a panic outside every handler, e.g. in
-/// an executor of one's own: the executor catches a handler's panic) gets it again. Token cancellation
+/// an executor of one's own: the executor catches a handler's panic) gets it again. Workers that die
+/// [`worker_restart_limit`](TaskWorkerPoolConfig::worker_restart_limit) times within the window stop the runtime as a
+/// shutdown does, and it answers [`TaskRuntimeError::WorkerRestartLimit`]. Token cancellation
 /// stops admission/dequeue and drains only started invocations for a common H+S budget.
 /// A configuration error cancels the supplied token before returning. Pass a
 /// child token to isolate a pool; clones share cancellation with the caller. Dropping a
@@ -76,6 +81,8 @@ pub(super) async fn run_prepared<Q: TaskQueue + 'static, E: TaskExecutor + 'stat
         buffer_refill_percent = config.buffer_refill_percent(),
         lease_seconds = config.lease().as_secs(), owner = %owner, "task runtime started");
     let refill_level = config.buffer_refill_level();
+    let mut restarts = Restarts::new(&config);
+    let mut failure = None;
     let mut interval = tokio::time::interval(config.poll_interval());
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
@@ -88,6 +95,11 @@ pub(super) async fn run_prepared<Q: TaskQueue + 'static, E: TaskExecutor + 'stat
                     panicked = exit.panicked, cancelled = exit.cancelled,
                     owner = %owner, "task worker stopped; restarting");
                 if shutdown.is_cancelled() {
+                    break;
+                }
+                if let Err(error) = restarts.record(Instant::now()) {
+                    error!(component = "task", owner = %owner, error = %error, "task runtime stopped");
+                    failure = Some(error);
                     break;
                 }
                 pool.spawn(index, dispatcher.clone());
@@ -132,7 +144,39 @@ pub(super) async fn run_prepared<Q: TaskQueue + 'static, E: TaskExecutor + 'stat
     shutdown.cancel();
     pool.drain().await;
     drop(sender);
-    Ok(())
+    failure.map_or(Ok(()), Err)
+}
+
+/// The restarts of died workers within the window of the configuration: the instants of those still inside it.
+struct Restarts {
+    limit: u32,
+    window: std::time::Duration,
+    within: VecDeque<Instant>,
+}
+
+impl Restarts {
+    fn new(config: &TaskWorkerPoolConfig) -> Self {
+        Self {
+            limit: config.worker_restart_limit(),
+            window: config.worker_restart_window(),
+            within: VecDeque::new(),
+        }
+    }
+
+    /// Counts a restart at `now`: the limit reached within the window is the runtime's failure.
+    fn record(&mut self, now: Instant) -> Result<(), TaskRuntimeError> {
+        while self.within.front().is_some_and(|&at| now.duration_since(at) >= self.window) {
+            self.within.pop_front();
+        }
+        self.within.push_back(now);
+        if self.within.len() >= self.limit as usize {
+            return Err(TaskRuntimeError::WorkerRestartLimit {
+                restarts: self.limit,
+                window: self.window,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Puts a claimed batch into the bounded channel of the workers. `TaskQueue::claim` returns at most `limit` tasks, and
@@ -184,6 +228,31 @@ mod tests {
             .lease(Duration::from_secs(120))
             .build()
             .unwrap()
+    }
+
+    /// The limit counts the restarts inside the window only: restarts spread wider than the window never reach it.
+    #[test]
+    fn the_restart_limit_counts_the_restarts_within_the_window() {
+        let config = TaskWorkerPoolConfig::builder()
+            .worker_restart_limit(3)
+            .worker_restart_window(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut spread = Restarts::new(&config);
+        for seconds in [0, 10, 20, 30, 40] {
+            assert!(spread.record(at(seconds)).is_ok(), "one restart per window at {seconds} s");
+        }
+        let mut burst = Restarts::new(&config);
+        assert!(burst.record(at(0)).is_ok() && burst.record(at(5)).is_ok());
+        assert_eq!(
+            burst.record(at(9)),
+            Err(TaskRuntimeError::WorkerRestartLimit {
+                restarts: 3,
+                window: Duration::from_secs(10)
+            })
+        );
     }
 
     #[tokio::test]

@@ -9,25 +9,33 @@ use crate::{
     setup::{Setup, SetupError},
 };
 use cqrsx::{
-    command::CommandError,
+    command::observer::{AnyCommandObserver, AnyCommandReport, AnyOutcome},
     domain::{
         aggregate::Aggregate,
         command::{Command, Decide, Label},
         event::{EventEnvelope, Events},
         rejection::Rejection,
     },
+    projection::processor::observer::ProjectionObserver,
     reactions::{Decided, Reactions, Then},
     task::{
         Task,
         policy::{RetryPause, TaskPolicy},
     },
     view::View,
-    worker::{TaskHandler, TaskResult, context::TaskContext, dependencies::DependencyId},
+    worker::{
+        TaskHandler, TaskResult,
+        context::{TaskCommand, TaskContext},
+        dependencies::DependencyId,
+    },
 };
+// The id of a command is in every test's hands.
+pub(crate) use cqrsx::domain::command::CommandId;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    io,
     num::NonZeroU16,
     sync::{
         Arc, Mutex,
@@ -195,27 +203,6 @@ impl Decide<Wallet> for Record {
     }
 }
 
-/// An aggregate no module registers: the type of a command the framework does not know.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Stranger;
-
-impl Aggregate for Stranger {
-    const TYPE: &'static str = "stranger";
-    type Id = String;
-    type Command = Record;
-    type Event = WalletEvent;
-    type Rejection = AlreadyRecorded;
-    type Rules = ();
-
-    fn apply(&mut self, _: WalletEvent) {}
-}
-
-impl Decide<Stranger> for Record {
-    fn decide(self, _: &Stranger, _: &()) -> Result<WalletEvent, AlreadyRecorded> {
-        Ok(WalletEvent::Recorded { seat: self.seat })
-    }
-}
-
 /// A recorded ticket is mailed to its fan.
 impl Reactions for Wallet {
     fn react(decided: &Decided<'_, Self>, then: &mut Then) {
@@ -239,15 +226,12 @@ impl Task for RecordTicket {
     const VERSION: i32 = 1;
 }
 
-/// Records the ticket; one already recorded is done.
+/// Records the ticket; the step delivered again is a duplicate, which is done.
 pub(crate) struct RecordInWallet;
 
 impl TaskHandler<RecordTicket> for RecordInWallet {
-    async fn handle(&self, task: RecordTicket, ctx: &TaskContext) -> TaskResult {
-        match ctx.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await {
-            Err(CommandError::Rejected(AlreadyRecorded)) => TaskResult::Done,
-            other => other.into(),
-        }
+    async fn handle(&self, task: RecordTicket, _: &TaskContext, command: TaskCommand) -> TaskResult {
+        command.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await.into()
     }
 }
 
@@ -284,7 +268,7 @@ pub(crate) struct SendMail;
 impl TaskHandler<MailTicket> for SendMail {
     const DEPENDENCIES: &'static [DependencyId] = &[DependencyId::of::<Mailbox>()];
 
-    async fn handle(&self, task: MailTicket, ctx: &TaskContext) -> TaskResult {
+    async fn handle(&self, task: MailTicket, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
         let mailbox = ctx.dependency::<Mailbox>().expect("the build checks the dependencies");
         let crash = mailbox
             .crashes
@@ -353,6 +337,16 @@ pub(crate) fn wallets(_: &Setup) -> Result<Module, SetupError> {
         .task(SendMail, mail))
 }
 
+/// Both modules without their views: a node of the event store and the outbox alone.
+pub(crate) fn shows_and_wallets_without_views(_: &Setup) -> Result<Module, SetupError> {
+    Ok(Module::new("shows_and_wallets")
+        .aggregate::<Show>(())
+        .aggregate::<Wallet>(())
+        .provide(Arc::new(Mailbox::default()))
+        .task(RecordInWallet, TaskPolicy::default())
+        .task(SendMail, TaskPolicy::default()))
+}
+
 /// A builder over the stores in memory, for the journal and the views: what a test adds its modules to.
 pub(crate) fn memory_builder() -> Builder {
     Cqrsx::with_settings(Settings::default())
@@ -381,12 +375,11 @@ pub(crate) fn book(seat: &str, fan: &str) -> Book {
     }
 }
 
-/// Every booking `(show, seat, fan)` through the source `ui`.
+/// Every booking `(show, seat, fan)` through the entry point.
 pub(crate) async fn book_every(cqrsx: &Cqrsx, bookings: &[(&str, &str, &str)]) {
     for (show, seat, fan) in bookings {
         cqrsx
-            .source("ui")
-            .execute::<Show>(&(*show).into(), book(seat, fan))
+            .execute::<Show>(&(*show).into(), CommandId::generate(), book(seat, fan))
             .await
             .unwrap();
     }
@@ -410,19 +403,83 @@ pub(crate) async fn capture<T>(work: impl std::future::Future<Output = T>) -> (T
 /// scenario's name in the environment (see `cqrsx_fixtures::process`).
 pub(crate) use cqrsx_fixtures::process::scenario;
 
-/// The variables of the framework's settings (the core's `OUTBOX_*`): a child process starts without them.
-const VARIABLES: [&str; 7] = [
-    "OUTBOX_STORAGE_TIMEOUT_MS",
-    "OUTBOX_WORKER_CONCURRENCY",
-    "OUTBOX_BUFFER_CAPACITY",
-    "OUTBOX_BUFFER_REFILL_PERCENT",
-    "OUTBOX_POLL_MS",
-    "OUTBOX_HANDLER_TIMEOUT_MS",
-    "OUTBOX_LEASE_MS",
-];
-
 /// Runs the unit test `test` (its `module_path!()` and name) again in a child process with the `scenario`, after
 /// `configure` set its environment; the child must pass exactly that test.
 pub(crate) fn isolated(test: &str, scenario: &str, configure: impl FnOnce(&mut std::process::Command)) {
-    cqrsx_fixtures::process::isolated(&VARIABLES, test, scenario, configure);
+    // The task runtime's own variables, read without a prefix: a child process starts without them.
+    cqrsx_fixtures::process::isolated(&crate::settings::OUTBOX, test, scenario, configure);
+}
+
+/// Writes the aggregate type, the command and the outcome of every command.
+#[derive(Default)]
+pub(crate) struct Log(pub(crate) Mutex<Vec<String>>);
+
+impl AnyCommandObserver for Log {
+    fn observe(&self, report: &AnyCommandReport<'_>) {
+        let outcome = match &report.outcome {
+            AnyOutcome::Accepted { .. } => "accepted".to_owned(),
+            AnyOutcome::Rejected(rejection) => format!("{} {}", rejection.code(), rejection.parameters()),
+            AnyOutcome::Duplicate { sequence } => format!("duplicate {sequence}"),
+            AnyOutcome::Conflict | AnyOutcome::Unavailable => "other".to_owned(),
+        };
+        let (name, labels) = (report.command.name(), report.command.labels());
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{} {name} {labels:?} {outcome}", report.aggregate_type));
+    }
+}
+
+/// An observer of a processor that hears nothing.
+pub(crate) struct Silent;
+
+impl ProjectionObserver for Silent {}
+
+/// The bytes a `tracing` subscriber writes, kept for the test that reads them; clones share them.
+#[derive(Clone, Default)]
+pub(crate) struct RecordingWriter(pub(crate) Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for RecordingWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for RecordingWriter {
+    type Writer = Self;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+/// The lines a process writes through the `log` crate when no `tracing` subscriber is installed.
+pub(crate) struct RecordingLogger(Mutex<Vec<String>>);
+
+impl RecordingLogger {
+    pub(crate) const fn new() -> Self {
+        Self(Mutex::new(Vec::new()))
+    }
+
+    /// The lines written so far, one per line.
+    pub(crate) fn lines(&self) -> String {
+        self.0.lock().unwrap().join("\n")
+    }
+}
+
+impl log::Log for RecordingLogger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        self.0.lock().unwrap().push(record.args().to_string());
+    }
+
+    fn flush(&self) {}
 }

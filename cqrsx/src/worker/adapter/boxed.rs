@@ -4,7 +4,7 @@ use crate::task::{Task, format::TaskFormat};
 use crate::worker::{
     TaskHandler, TaskResult,
     adapter::{TaskAdapter, json::JsonTaskAdapter},
-    context::TaskContext,
+    context::{TaskCommand, TaskContext},
     dependencies::DependencyId,
 };
 use serde::de::DeserializeOwned;
@@ -17,7 +17,7 @@ type InvokeFuture<'a> = Pin<Box<dyn Future<Output = TaskResult> + Send + 'a>>;
 trait DynTaskAdapter: Send + Sync {
     fn dyn_formats(&self) -> Vec<TaskFormat>;
     fn dyn_dependencies(&self) -> Vec<DependencyId>;
-    fn dyn_invoke<'a>(&'a self, ctx: &'a TaskContext) -> InvokeFuture<'a>;
+    fn dyn_invoke<'a>(&'a self, ctx: &'a TaskContext, command: TaskCommand) -> InvokeFuture<'a>;
 }
 
 impl<T: TaskAdapter> DynTaskAdapter for T {
@@ -29,8 +29,8 @@ impl<T: TaskAdapter> DynTaskAdapter for T {
         self.dependencies()
     }
 
-    fn dyn_invoke<'a>(&'a self, ctx: &'a TaskContext) -> InvokeFuture<'a> {
-        Box::pin(self.invoke(ctx))
+    fn dyn_invoke<'a>(&'a self, ctx: &'a TaskContext, command: TaskCommand) -> InvokeFuture<'a> {
+        Box::pin(self.invoke(ctx, command))
     }
 }
 
@@ -77,8 +77,8 @@ impl TaskAdapter for BoxedTaskAdapter {
         self.0.dyn_dependencies()
     }
 
-    async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
-        self.0.dyn_invoke(ctx).await
+    async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
+        self.0.dyn_invoke(ctx, command).await
     }
 }
 
@@ -86,7 +86,10 @@ impl TaskAdapter for BoxedTaskAdapter {
 mod tests {
     use super::*;
     use crate::task::attempt::TaskAttempt;
-    use crate::worker::dispatcher::{TaskDispatcher, TaskDispatcherError};
+    use crate::worker::{
+        context::Executors,
+        dispatcher::{TaskDispatcher, TaskDispatcherError},
+    };
     use serde::{Deserialize, Serialize};
     use serde_json::json;
     use std::{
@@ -144,7 +147,7 @@ mod tests {
     }
 
     impl TaskHandler<Greeting> for Recorder {
-        async fn handle(&self, payload: Greeting, _: &TaskContext) -> TaskResult {
+        async fn handle(&self, payload: Greeting, _: &TaskContext, _: TaskCommand) -> TaskResult {
             tokio::task::yield_now().await;
             let count = self.next();
             self.calls.lock().unwrap().push(format!("greeting {} #{count}", payload.name));
@@ -153,7 +156,7 @@ mod tests {
     }
 
     impl TaskHandler<Invoice> for Recorder {
-        async fn handle(&self, payload: Invoice, _: &TaskContext) -> TaskResult {
+        async fn handle(&self, payload: Invoice, _: &TaskContext, _: TaskCommand) -> TaskResult {
             let count = self.next();
             self.calls
                 .lock()
@@ -224,12 +227,9 @@ mod tests {
         for result in [TaskResult::Done, TaskResult::retry("later"), TaskResult::fail("rejected")] {
             let calls = Calls::default();
             let adapter = BoxedTaskAdapter::json::<Greeting, _>(Recorder::returning(&calls, result.clone()));
-            let actual = adapter
-                .invoke(&TaskContext::new(
-                    attempt::<Greeting>(json!({ "name": "fox" })),
-                    Duration::ZERO,
-                ))
-                .await;
+            let attempt = attempt::<Greeting>(json!({ "name": "fox" }));
+            let command = TaskCommand::new(&attempt, Executors::default());
+            let actual = adapter.invoke(&TaskContext::new(attempt, Duration::ZERO), command).await;
             assert_eq!(format!("{actual:?}"), format!("{result:?}"));
             assert_eq!(calls.lock().unwrap().len(), 1);
         }
@@ -248,7 +248,7 @@ mod tests {
                     TaskFormat::try_new("legacy", 2).unwrap(),
                 ]
             }
-            async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+            async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
                 self.seen.lock().unwrap().push(ctx.attempt().format().to_string());
                 TaskResult::Done
             }

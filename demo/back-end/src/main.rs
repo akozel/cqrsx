@@ -3,15 +3,12 @@
 //! API of the modules next to the task runtime and the projection processors until a signal.
 use cqrsx_framework::{Cqrsx, mongodb::MongoDb, postgres::Postgres};
 use encore_backend::{DEMO_DEFAULTS, concert, fan, operations};
+use std::process::ExitCode;
 
-fn fail(message: impl std::fmt::Display) -> ! {
-    tracing::error!("{message}");
-    eprintln!("encore-backend: {message}");
-    std::process::exit(2)
-}
-
+/// The exit code tells the supervisor whether a new start can help: 0 after the signal, 78 for the configuration, 70 for
+/// a defect, 75 for a failure of the moment.
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     dotenvy::dotenv().ok();
     let served = Cqrsx::from_env("ENCORE")
         .defaults(DEMO_DEFAULTS)
@@ -22,7 +19,10 @@ async fn main() {
         .module(operations::module)
         .serve(cqrsx_framework::axum::server)
         .await;
-    if let Err(error) = served {
-        fail(error)
-    }
+    let Err(error) = served else {
+        return ExitCode::SUCCESS;
+    };
+    tracing::error!(cause = %error.cause(), "{error}");
+    eprintln!("encore-backend: {error}");
+    error.exit_code()
 }

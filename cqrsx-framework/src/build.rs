@@ -1,53 +1,33 @@
 //! How a framework is built: its settings are read, its modules set up, their registrations merged and checked into an
 //! `Assembly`, its stores opened, and the components installed from the assembly over the stores.
+mod assembly;
+pub(crate) mod install;
+
+use self::assembly::Assembly;
 #[cfg(feature = "projections-mongodb")]
-use crate::mongodb::MongoDb;
-#[cfg(feature = "event-store-postgres")]
-use crate::postgres::Postgres;
+use crate::mongodb::{MongoDb, MongoDbOpenError};
 #[cfg(feature = "event-store-postgres")]
 use crate::postgres::PostgresPools;
+#[cfg(feature = "event-store-postgres")]
+use crate::postgres::{Postgres, PostgresOpenError};
 use crate::{
     Cqrsx,
-    module::{AggregateEntry, Module, ObservedProcessor, ProjectionObserverFactory, ViewEntry},
-    settings::{Defaults, Settings, SettingsError},
+    module::Module,
+    process::FailureCause,
+    settings::{ApplicationDefaults, Settings, SettingsError},
     setup::{Lookup, Setup, SetupError},
-    stores::{EventStoreKind, Executor, Journal, ProjectionStoreKind, Stores},
-    views::{Counts, History, Registry},
+    stores::{EventStoreKind, ProjectionStoreKind, StoreChoice},
 };
 use cqrsx::{
-    command::{
-        executor::StoreCommandExecutor,
-        locks::LockLimits,
-        observer::{AnyCommandObserver, AnyCommandReport, CommandObserver, CommandReport},
-        retry::AggregateConflictRetryPolicy,
-    },
-    domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
-    journal::{AggregateStore, repository::EventRepository, wakeup::CommitWakeup},
-    mutex::get_mut,
-    projection::{
-        RebuildableProjection, checkpoint::CheckpointStore, processor::ProjectionProcessor, runtime::ProjectionRuntime,
-    },
-    reactions::{Reactions, ReactionsPlanner},
     task::policy::{Policies, PolicyError},
-    view::{View, projection::ViewProjection, repository::ViewRepository},
-    worker::{
-        adapter::boxed::BoxedTaskAdapter,
-        context::Executors,
-        dependencies::Dependencies,
-        dispatcher::{TaskDispatcher, TaskDispatcherError},
-        handlers::TaskHandlers,
-    },
+    worker::{dependencies::Dependencies, dispatcher::TaskDispatcherError, handlers::TaskHandlers},
 };
-#[cfg(test)]
-use cqrsx::{projection::processor::observer::ProjectionObserver, worker::dependencies::MissingDependency};
 use std::{
-    any::{Any, TypeId},
-    collections::{BTreeMap, HashMap, HashSet, btree_map::Entry},
+    collections::{BTreeMap, HashSet, btree_map::Entry},
     fmt,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use thiserror::Error;
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Why a framework could not be built: its settings, the first refusal of its modules, or a store it could not open.
@@ -61,6 +41,9 @@ pub enum BuildError {
     AggregateTwice(&'static str),
     #[error("the view `{0}` is registered twice: one projection per name")]
     ViewTwice(&'static str),
+    /// A view type registered for two aggregate types: a query names the view type only, so it could read one of them.
+    #[error("the view type `{0}` is registered twice: one view type, one aggregate type")]
+    ViewTypeTwice(&'static str),
     #[error("the module `{0}` registers a second observer of the commands or of the processors")]
     ObserverTwice(&'static str),
     /// One key of the framework's description ([`Cqrsx::description`]) with two values: from the framework's settings, a module
@@ -80,27 +63,43 @@ pub enum BuildError {
     /// Modules registered views and there is no `Builder::projections(..)`: a framework has no default store for them.
     #[error("the views have no store: give the builder `projections(..)`")]
     ViewsWithoutStore,
+    /// PostgreSQL did not open: its URL, a pool, the schema.
     #[cfg(feature = "event-store-postgres")]
-    #[error("{variable}: {source}")]
-    DatabaseUrl { variable: String, source: sqlx::Error },
-    #[cfg(feature = "event-store-postgres")]
-    #[error("cannot connect to PostgreSQL: {0}")]
-    MainPool(sqlx::Error),
-    #[cfg(feature = "event-store-postgres")]
-    #[error("cannot connect the history pool to PostgreSQL: {0}")]
-    HistoryPool(sqlx::Error),
-    #[cfg(feature = "event-store-postgres")]
-    #[error("cannot connect the projection pool to PostgreSQL: {0}")]
-    ProjectionPool(sqlx::Error),
+    #[error(transparent)]
+    Postgres(#[from] PostgresOpenError),
+    /// MongoDB did not open: its URI or its client.
     #[cfg(feature = "projections-mongodb")]
-    #[error("{variable}: {source}")]
-    MongoDbUri {
-        variable: String,
-        source: ::mongodb::error::Error,
-    },
-    #[cfg(feature = "projections-mongodb")]
-    #[error("MongoDB client: {0}")]
-    MongoDbClient(::mongodb::error::Error),
+    #[error(transparent)]
+    MongoDb(#[from] MongoDbOpenError),
+}
+
+impl BuildError {
+    /// What kind of failure it is. The configuration: a setting, a module's variable, a URL or URI that does not parse,
+    /// the store choice, a database that refuses the credentials or does not exist, a table missing, lacking a column or
+    /// not granted. A defect: a type, a view, an observer or a task type registered twice, one key described with two
+    /// values (the code reads one key in two ways, which no value of a variable mends for good). The rest is a failure
+    /// of the moment: a database not reachable, a module's resource it could not make.
+    pub fn cause(&self) -> FailureCause {
+        match self {
+            Self::Settings(_)
+            | Self::Setup(SetupError::Variable { .. })
+            | Self::ViewsWithoutJournal(_)
+            | Self::NoJournal
+            | Self::ViewsWithoutStore => FailureCause::Configuration,
+            Self::AggregateTwice(_)
+            | Self::ViewTwice(_)
+            | Self::ViewTypeTwice(_)
+            | Self::ObserverTwice(_)
+            | Self::DescribedTwice { .. }
+            | Self::Policy(_)
+            | Self::Tasks(_) => FailureCause::Defect,
+            Self::Setup(SetupError::Failed(_)) => FailureCause::Runtime,
+            #[cfg(feature = "event-store-postgres")]
+            Self::Postgres(error) => error.cause(),
+            #[cfg(feature = "projections-mongodb")]
+            Self::MongoDb(error) => error.cause(),
+        }
+    }
 }
 
 type ModuleRoot = Box<dyn FnOnce(&Setup) -> Result<Module, SetupError>>;
@@ -174,8 +173,8 @@ pub struct Builder {
     settings: Option<Settings>,
     prefix: String,
     lookup: Lookup,
-    defaults: Defaults,
-    stores: Stores,
+    defaults: ApplicationDefaults,
+    store_choice: StoreChoice,
     modules: Vec<ModuleRoot>,
     dependencies: Dependencies,
 }
@@ -187,7 +186,7 @@ impl fmt::Debug for Builder {
         f.debug_struct("Builder")
             .field("prefix", &self.prefix)
             .field("defaults", &self.defaults)
-            .field("views", &self.stores.views)
+            .field("projections", &self.store_choice.projections)
             .field("modules", &self.modules.len())
             .field("dependencies", &self.dependencies)
             .finish_non_exhaustive()
@@ -200,15 +199,15 @@ impl Builder {
             settings,
             prefix,
             lookup,
-            defaults: Defaults::LIBRARY,
-            stores: Stores::default(),
+            defaults: ApplicationDefaults::LIBRARY,
+            store_choice: StoreChoice::default(),
             modules: Vec::new(),
             dependencies: Dependencies::default(),
         }
     }
 
     /// The application's values where a variable is absent, and its name (`Cqrsx::from_env`, `Cqrsx::from_lookup`).
-    pub fn defaults(mut self, defaults: Defaults) -> Self {
+    pub fn defaults(mut self, defaults: ApplicationDefaults) -> Self {
         self.defaults = defaults;
         self
     }
@@ -218,7 +217,7 @@ impl Builder {
     /// fails the build). With `InMemory` (a test) they are in memory. A framework has no
     /// default: without this call the build is refused ([`BuildError::NoJournal`]).
     pub fn event_store<S: EventStore>(mut self, _: S) -> Self {
-        self.stores.event_store = Some(S::KIND);
+        self.store_choice.event_store = Some(S::KIND);
         self
     }
 
@@ -226,7 +225,7 @@ impl Builder {
     /// test, `InMemory`; the journal of PostgreSQL and MongoDB views must be in PostgreSQL.
     /// A framework has no default: modules with views and no call are refused ([`BuildError::ViewsWithoutStore`]).
     pub fn projections<S: ProjectionStore>(mut self, _: S) -> Self {
-        self.stores.views = Some(S::KIND);
+        self.store_choice.projections = Some(S::KIND);
         self
     }
 
@@ -234,14 +233,14 @@ impl Builder {
     /// test over a database nobody listens on): the framework opens none.
     #[cfg(feature = "event-store-postgres")]
     pub fn postgres_pools(mut self, pools: PostgresPools) -> Self {
-        self.stores.pools = Some(pools);
+        self.store_choice.pools = Some(pools);
         self
     }
 
     /// The client of the views in MongoDB as the application made it: the framework makes none.
     #[cfg(feature = "projections-mongodb")]
     pub fn mongodb_client(mut self, client: ::mongodb::Client) -> Self {
-        self.stores.client = Some(client);
+        self.store_choice.client = Some(client);
         self
     }
 
@@ -272,13 +271,13 @@ impl Builder {
 
     /// The settings, then what the modules registered, merged and checked as `build` checks them (an aggregate type and
     /// a view name once, a task type once, with its policy, one observer of each kind), before the stores are opened.
-    pub(crate) fn assemble(self) -> Result<Assembly, BuildError> {
+    fn assemble(self) -> Result<Assembly, BuildError> {
         let settings = match self.settings {
             Some(settings) => settings,
             None => Settings::from_lookup(&self.prefix, &*self.lookup, &self.defaults)?,
         };
-        if let Some(store) = self.stores.views.and_then(ProjectionStoreKind::durable_name)
-            && !self.stores.event_store.is_some_and(EventStoreKind::is_durable)
+        if let Some(store) = self.store_choice.projections.and_then(ProjectionStoreKind::durable_name)
+            && !self.store_choice.event_store.is_some_and(EventStoreKind::is_durable)
         {
             return Err(BuildError::ViewsWithoutJournal(store));
         }
@@ -292,8 +291,11 @@ impl Builder {
         let described = merge_described(settings.entries().into_iter().chain(setup.described()))?;
         let (mut dependencies, mut command_observer, mut projection_observer) = (Dependencies::default(), None, None);
         let mut endpoints = Vec::new();
+        // Merged here, before any store is opened: axum panics on two modules routing one path.
+        #[cfg(feature = "axum")]
+        let mut routes = ::axum::Router::new();
         let mut policies = Policies::builder();
-        let (mut registered, mut named) = (HashSet::new(), HashSet::new());
+        let (mut registered, mut named, mut view_types) = (HashSet::new(), HashSet::new(), HashSet::new());
         let (mut aggregates, mut views, mut adapters) = (Vec::new(), Vec::new(), Vec::new());
         for module in modules {
             for entry in module.aggregates {
@@ -308,6 +310,10 @@ impl Builder {
                     .insert(entry.name)
                     .then_some(())
                     .ok_or(BuildError::ViewTwice(entry.name))?;
+                view_types
+                    .insert(entry.id)
+                    .then_some(())
+                    .ok_or(BuildError::ViewTypeTwice(entry.type_name))?;
                 views.push(entry);
             }
             for task in module.tasks {
@@ -327,6 +333,10 @@ impl Builder {
                 }
             }
             endpoints.extend(module.endpoints);
+            #[cfg(feature = "axum")]
+            for module_routes in module.routes {
+                routes = routes.merge(module_routes);
+            }
         }
         Ok(Assembly {
             owner: settings.node_name().map_or_else(|| Uuid::new_v4().to_string(), str::to_owned),
@@ -337,62 +347,13 @@ impl Builder {
             projection_observer,
             described,
             endpoints,
+            #[cfg(feature = "axum")]
+            routes,
             aggregates,
             views,
             adapters,
-            stores: self.stores,
+            store_choice: self.store_choice,
         })
-    }
-}
-
-impl Assembly {
-    /// The framework: its stores opened (or taken from the application), its components installed over them from the
-    /// assembly; or the first refusal.
-    pub(crate) async fn open(mut self) -> Result<Cqrsx, BuildError> {
-        let event_store = self.stores.ensure_chosen(!self.views.is_empty())?;
-        let aggregates = std::mem::take(&mut self.aggregates);
-        let views = std::mem::take(&mut self.views);
-        let adapters = std::mem::take(&mut self.adapters);
-        let stores = std::mem::take(&mut self.stores);
-        let journal = stores.open(event_store, &self.settings).await?;
-        let mut cqrsx = self.over(journal);
-        for entry in aggregates {
-            // The rules are gone only when a test took them.
-            entry.rules.map_or(Ok(()), |rules| (entry.install)(&mut cqrsx, rules))?;
-        }
-        for entry in views {
-            (entry.install)(&mut cqrsx)?;
-        }
-        // A dispatcher needs a handler: a framework without task types runs none.
-        if !adapters.is_empty() {
-            let dispatcher = TaskDispatcher::assemble(adapters, cqrsx.dependencies.clone(), cqrsx.executors.clone())?;
-            cqrsx.dispatcher = Some(Arc::new(dispatcher));
-        }
-        Ok(cqrsx)
-    }
-
-    /// The framework before its components: the assembly over the opened stores, the one place that makes a [`Cqrsx`].
-    fn over(self, journal: Journal) -> Cqrsx {
-        let shutdown = CancellationToken::new();
-        Cqrsx {
-            settings: self.settings,
-            owner: self.owner,
-            policies: self.policies,
-            dependencies: self.dependencies,
-            command_observer: self.command_observer,
-            projection_observer: self.projection_observer,
-            command_executors: Default::default(),
-            executors: Executors::default(),
-            wakeups: Default::default(),
-            dispatcher: None,
-            views: Default::default(),
-            described: self.described,
-            journal,
-            processors: Mutex::new(ProjectionRuntime::new()),
-            endpoints: self.endpoints,
-            _stop: shutdown.clone().drop_guard(),
-            shutdown,
-        }
     }
 }
 
@@ -419,310 +380,16 @@ fn merge_described(entries: impl IntoIterator<Item = (String, String)>) -> Resul
     Ok(described)
 }
 
-/// What the settings and the modules of a framework gave it, merged and checked ([`Builder::assemble`]), and the stores
-/// it is built over: [`open`](Self::open) makes the framework of them.
-pub(crate) struct Assembly {
-    settings: Settings,
-    /// This node: the owner of the processors' checkpoints and of the claimed tasks.
-    owner: String,
-    policies: Policies,
-    dependencies: Dependencies,
-    command_observer: Option<Arc<dyn AnyCommandObserver>>,
-    projection_observer: Option<ProjectionObserverFactory>,
-    /// The settings and what the modules read and described when they were set up, by key.
-    described: BTreeMap<String, String>,
-    /// The endpoints of every module in the order the modules were registered.
-    endpoints: Vec<Box<dyn Any + Send + Sync>>,
-    aggregates: Vec<AggregateEntry>,
-    views: Vec<ViewEntry>,
-    adapters: Vec<BoxedTaskAdapter>,
-    stores: Stores,
-}
-
-impl Assembly {
-    #[cfg(test)]
-    pub(crate) fn settings(&self) -> &Settings {
-        &self.settings
-    }
-
-    #[cfg(test)]
-    /// The policies of the task types: the reactions plan with them, the task runtime pauses by them.
-    pub(crate) fn policies(&self) -> &Policies {
-        &self.policies
-    }
-
-    #[cfg(test)]
-    /// The aggregate types, in the order of the assembly.
-    pub(crate) fn aggregate_types(&self) -> Vec<&'static str> {
-        self.aggregates.iter().map(|entry| entry.name).collect()
-    }
-
-    #[cfg(test)]
-    /// The names of the views, in the order of the assembly.
-    pub(crate) fn view_names(&self) -> Vec<&'static str> {
-        self.views.iter().map(|entry| entry.name).collect()
-    }
-
-    #[cfg(test)]
-    /// The rules of the aggregate type `A`, once.
-    pub(crate) fn take_rules<A: Aggregate + 'static>(&mut self) -> Option<A::Rules> {
-        let entry = self.aggregates.iter_mut().find(|entry| entry.id == TypeId::of::<A>())?;
-        entry.rules.take()?.downcast::<A::Rules>().ok().map(|rules| *rules)
-    }
-
-    #[cfg(test)]
-    /// The observer of every command, as the observer of the commands of `A`.
-    pub(crate) fn command_observer<A: Aggregate>(&self) -> Option<Arc<dyn CommandObserver<A>>>
-    where
-        A::Command: Command,
-        A::Rejection: Rejection,
-    {
-        Some(Arc::new(AnyObserverAdapter(self.command_observer.clone()?)))
-    }
-
-    #[cfg(test)]
-    /// The observer of the processor of the view named `projection` on this node.
-    pub(crate) fn projection_observer(&self, projection: &'static str) -> Option<Arc<dyn ProjectionObserver>> {
-        let observers = self.projection_observer.as_ref()?;
-        Some(observers(ObservedProcessor {
-            projection,
-            node: &self.owner,
-        }))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn dependency<T: ?Sized + 'static>(&self) -> Result<Arc<T>, MissingDependency> {
-        self.dependencies
-            .shared::<T>()
-            .ok_or(MissingDependency(std::any::type_name::<T>()))
-    }
-
-    /// The task handlers with their dependencies, once: the assembly adds the command executors and builds them.
-    pub(crate) fn take_task_handlers(&mut self) -> TaskHandlers {
-        TaskHandlers::from_adapters(std::mem::take(&mut self.adapters), self.dependencies.clone())
-    }
-}
-
-impl Cqrsx {
-    /// Installs the executor of `A` over the framework's journal, with the rules its module registered: one per aggregate
-    /// type, shared by the entry points (`source(..).execute`) and the task handlers (`ctx.execute`).
-    pub(crate) fn install_aggregate<A>(&mut self, rules: Box<dyn Any + Send>) -> Result<(), BuildError>
-    where
-        A: Reactions + Clone + 'static,
-        A::Command: Command + Clone,
-        A::Rejection: Rejection + Send + 'static,
-    {
-        // The entry of `A` holds the rules of `A`.
-        let Ok(rules) = rules.downcast::<A::Rules>() else {
-            return Ok(());
-        };
-        let settings = &self.settings;
-        let parts = ExecutorParts::<A> {
-            rules: *rules,
-            conflict_retry: settings.conflict_retry(),
-            lock_limits: settings.lock_limits(),
-            planner: ReactionsPlanner::<A>::new(self.policies.clone()),
-            wakeup: wakeup::<A>(&mut self.wakeups),
-            observer: self.command_observer::<A>(),
-        };
-        let executor = self.journal.executor::<A>(settings.snapshot_every(), parts);
-        let executor = Arc::new(executor);
-        let executors = self.executors.clone().register::<A, _>(executor.clone());
-        self.executors = executors.map_err(|twice| BuildError::AggregateTwice(twice.0))?;
-        self.command_executors.insert(TypeId::of::<A>(), executor);
-        Ok(())
-    }
-
-    /// The observer of every command, as the observer of the commands of `A`.
-    fn command_observer<A: Aggregate>(&self) -> Option<Arc<dyn CommandObserver<A>>>
-    where
-        A::Command: Command,
-        A::Rejection: Rejection,
-    {
-        let observer = self.command_observer.clone()?;
-        Some(Arc::new(AnyObserverAdapter(observer)))
-    }
-
-    /// Installs the processor of `V` over the framework's journal and checkpoints, and the repository of its documents,
-    /// which the queries read.
-    pub(crate) fn install_view<V: View<A> + PartialEq + 'static, A: Aggregate + 'static>(&mut self) -> Result<(), BuildError> {
-        let parts = ViewParts {
-            settings: &self.settings,
-            owner: &self.owner,
-            projection_observer: &self.projection_observer,
-            wakeups: &mut self.wakeups,
-            processors: &mut self.processors,
-            views: &mut self.views,
-        };
-        self.journal.install_view::<V, A>(parts)
-    }
-
-    /// The executor of `A`, if a module registered the aggregate type.
-    pub(crate) fn executor_of<A: Aggregate + 'static>(&self) -> Option<&Executor<A>> {
-        self.command_executors.get(&TypeId::of::<A>())?.downcast_ref::<Executor<A>>()
-    }
-}
-
-/// The wake-up of the processors of `A` in `wakeups`, shared by its executor.
-fn wakeup<A: 'static>(wakeups: &mut HashMap<TypeId, CommitWakeup>) -> CommitWakeup {
-    wakeups.entry(TypeId::of::<A>()).or_default().clone()
-}
-
-/// The observer of every command as the observer of the commands of one aggregate type.
-struct AnyObserverAdapter(Arc<dyn AnyCommandObserver>);
-
-impl<A: Aggregate> CommandObserver<A> for AnyObserverAdapter
-where
-    A::Command: Command,
-    A::Rejection: Rejection,
-{
-    fn observe(&self, report: &CommandReport<'_, A>) {
-        self.0.observe(&AnyCommandReport::of(report));
-    }
-}
-
-/// What the executor of one aggregate type is made of apart from its store: the journal builds the store of the variant
-/// it keeps and hands it to [`over`](Self::over).
-pub(crate) struct ExecutorParts<A: Reactions> {
-    pub(crate) rules: A::Rules,
-    pub(crate) conflict_retry: AggregateConflictRetryPolicy,
-    pub(crate) lock_limits: LockLimits,
-    pub(crate) planner: ReactionsPlanner<A>,
-    pub(crate) wakeup: CommitWakeup,
-    pub(crate) observer: Option<Arc<dyn CommandObserver<A>>>,
-}
-
-impl<A> ExecutorParts<A>
-where
-    A: Reactions + 'static,
-    A::Command: Command + Clone,
-    A::Rejection: Rejection,
-{
-    /// The executor of `A` over `store` as every store builds it: the settings' conflict retry and lock limits, the
-    /// reactions with the policies, the wake-up of the processors of `A`, the observer of every command.
-    pub(crate) fn over<S: AggregateStore<A>>(self, store: S) -> StoreCommandExecutor<A, S> {
-        let executor = StoreCommandExecutor::new(store, self.rules, self.conflict_retry, self.lock_limits)
-            .with_task_planner(self.planner)
-            .with_commit_wakeup(self.wakeup);
-        match self.observer {
-            Some(observer) => executor.with_observer(observer),
-            None => executor,
-        }
-    }
-}
-
-/// What the registration of a view takes from the framework: borrows of its fields, so that the journal, which the
-/// installation borrows too, stays apart from them.
-#[cfg_attr(
-    not(any(feature = "test-utils", feature = "projections-postgres", feature = "projections-mongodb")),
-    expect(dead_code, reason = "only a view store installs a view: its parts are read there")
-)]
-pub(crate) struct ViewParts<'a> {
-    pub(crate) settings: &'a Settings,
-    /// This node: the owner of the processors' checkpoints.
-    pub(crate) owner: &'a str,
-    pub(crate) projection_observer: &'a Option<ProjectionObserverFactory>,
-    pub(crate) wakeups: &'a mut HashMap<TypeId, CommitWakeup>,
-    pub(crate) processors: &'a mut Mutex<ProjectionRuntime>,
-    pub(crate) views: &'a mut Registry,
-}
-
-#[cfg_attr(
-    not(any(feature = "test-utils", feature = "projections-postgres", feature = "projections-mongodb")),
-    expect(dead_code, reason = "only a view store registers a view")
-)]
-impl ViewParts<'_> {
-    /// The processor of `V` over `feed` and `checkpoints` into `documents`, and the view's queries and operations: its
-    /// checkpoint rows are read and requested through `checkpoints`, its documents verified against `history`, its lag
-    /// counted on `counter`.
-    pub(crate) fn register<V, A, R, C, D, H, K>(
-        mut self,
-        feed: Arc<R>,
-        checkpoints: Arc<C>,
-        documents: Arc<D>,
-        history: H,
-        counter: K,
-    ) where
-        V: View<A> + PartialEq + 'static,
-        A: Aggregate + 'static,
-        R: EventRepository + 'static,
-        C: CheckpointStore + 'static,
-        D: ViewRepository<V, A> + 'static,
-        H: History + 'static,
-        K: Counts + 'static,
-    {
-        let processor = self.processor::<V, A, _, _, _>(feed, checkpoints.clone(), documents.clone());
-        let processors = get_mut(self.processors, "framework processors");
-        *processors = std::mem::take(processors).with_processor(processor);
-        self.views
-            .register::<V, A, _, _, _, _>(documents, checkpoints, history, counter);
-    }
-
-    /// The processor of `V` as every store builds it: the settings' configuration, this node as the owner, the wake-up of
-    /// `A`, the observer of every processor.
-    fn processor<V, A, R, C, D>(
-        &mut self,
-        journal: Arc<R>,
-        checkpoints: Arc<C>,
-        documents: Arc<D>,
-    ) -> ProjectionProcessor<A, R, C>
-    where
-        V: View<A> + 'static,
-        A: Aggregate + 'static,
-        R: EventRepository + 'static,
-        C: CheckpointStore + 'static,
-        D: ViewRepository<V, A> + 'static,
-    {
-        let projection: Arc<dyn RebuildableProjection<A>> = Arc::new(ViewProjection::new(documents));
-        let processor = ProjectionProcessor::new(V::NAME, journal, checkpoints, projection, self.settings.processor())
-            .with_commit_wakeup(wakeup::<A>(self.wakeups))
-            .with_owner(self.owner.to_owned());
-        match self.projection_observer {
-            Some(observers) => processor.with_observer(observers(ObservedProcessor {
-                projection: V::NAME,
-                node: self.owner,
-            })),
-            None => processor,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{memory::InMemory, test_support::*};
+    use crate::{memory::InMemory, module::ObservedProcessor, test_support::*};
     use cqrsx::{
-        command::observer::{AnyCommandObserver, CommandReport},
-        command::{
-            locks::LockLimits,
-            observer::{AnyCommandReport, AnyOutcome},
-            retry::AggregateConflictRetryPolicy,
-        },
-        memory::view_repository::MemoryViewRepository,
-        projection::processor::config::{DeliveryLimits, ProcessorConfig},
-        task::{
-            format::TaskFormat,
-            policy::{RetryPause, TaskPolicy},
-        },
+        projection::processor::observer::ProjectionObserver,
+        task::{format::TaskFormat, policy::TaskPolicy},
         view::View,
-        worker::{TaskResult, dependencies::DependencyId, dispatcher::TaskDispatcherError, runtime::config::TaskRuntimeConfig},
+        worker::dependencies::DependencyId,
     };
-    use serde_json::json;
-    use std::{
-        num::{NonZeroU16, NonZeroUsize},
-        time::Duration,
-    };
-
-    fn view_parts(cqrsx: &mut Cqrsx) -> ViewParts<'_> {
-        ViewParts {
-            settings: &cqrsx.settings,
-            owner: &cqrsx.owner,
-            projection_observer: &cqrsx.projection_observer,
-            wakeups: &mut cqrsx.wakeups,
-            processors: &mut cqrsx.processors,
-            views: &mut cqrsx.views,
-        }
-    }
 
     fn refusal(builder: Builder) -> BuildError {
         ready(builder.build()).err().unwrap()
@@ -748,6 +415,39 @@ mod tests {
                 .err(),
             Some(BuildError::AggregateTwice("show"))
         ));
+    }
+
+    /// One view type that is the view of two aggregate types under two names.
+    #[derive(Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Totals;
+
+    impl View<Show> for Totals {
+        const NAME: &'static str = "show_totals";
+
+        fn apply(&mut self, _: &cqrsx::domain::event::EventEnvelope<Show>) {}
+    }
+
+    impl View<Wallet> for Totals {
+        const NAME: &'static str = "wallet_totals";
+
+        fn apply(&mut self, _: &cqrsx::domain::event::EventEnvelope<Wallet>) {}
+    }
+
+    #[test]
+    fn a_view_type_registered_for_two_aggregate_types_is_refused() {
+        let twice = module(|module| module.view::<Totals, Show>().view::<Totals, Wallet>());
+        let refused = refusal(memory_builder().module(twice));
+        assert!(
+            matches!(refused, BuildError::ViewTypeTwice(name) if name.ends_with("Totals")),
+            "{refused:?}"
+        );
+        assert_eq!(refused.cause(), FailureCause::Defect);
+        assert!(
+            refused
+                .to_string()
+                .ends_with("is registered twice: one view type, one aggregate type"),
+            "{refused}"
+        );
     }
 
     #[test]
@@ -780,37 +480,6 @@ mod tests {
             [format!("task policies: {expected}"), format!("task policies: {expected}")]
         );
         assert_eq!(expected.to_string(), "the task type `record_ticket v1` is registered twice");
-    }
-
-    #[test]
-    fn a_task_type_has_the_policy_it_was_registered_with() {
-        let slow = TaskPolicy::new(RetryPause::fixed(Duration::from_secs(9)), NonZeroU16::new(2).unwrap());
-        let roots = module(move |module| module.provide(Arc::new(Mailbox::default())).task(RecordInWallet, slow));
-        let assembly = Cqrsx::with_settings(Settings::default()).module(roots).assemble().unwrap();
-        let policies = assembly.policies();
-        assert_eq!(policies.policy_for(&TaskFormat::of::<RecordTicket>()), slow);
-        let defaults = Cqrsx::with_settings(Settings::default()).module(wallets).assemble().unwrap();
-        assert_eq!(
-            defaults.policies().policy_for(&TaskFormat::of::<RecordTicket>()),
-            TaskPolicy::new(RetryPause::fixed(Duration::from_secs(1)), NonZeroU16::new(3).unwrap())
-        );
-        assert_eq!(
-            defaults.policies().policy_for(&TaskFormat::of::<MailTicket>()),
-            TaskPolicy::new(
-                RetryPause::backoff(Duration::from_secs(1), Duration::from_secs(8)),
-                NonZeroU16::new(6).unwrap()
-            )
-        );
-        let kept = module(|module| {
-            module
-                .provide(Arc::new(Mailbox::default()))
-                .task(SendMail, TaskPolicy::default())
-        });
-        let kept = Cqrsx::with_settings(Settings::default()).module(kept).assemble().unwrap();
-        assert_eq!(
-            kept.policies().policy_for(&TaskFormat::of::<MailTicket>()),
-            TaskPolicy::default()
-        );
     }
 
     #[test]
@@ -901,7 +570,7 @@ mod tests {
             refused.to_string(),
             r#"APP_LIMIT: cannot parse "x": invalid digit found in string"#
         );
-        assert!(matches!(refused, BuildError::Setup(SetupError::Invalid { .. })));
+        assert!(matches!(refused, BuildError::Setup(SetupError::Variable { .. })));
     }
 
     #[test]
@@ -919,10 +588,6 @@ mod tests {
         );
     }
 
-    struct Silent;
-
-    impl ProjectionObserver for Silent {}
-
     #[tokio::test]
     async fn the_last_provide_wins_so_a_test_replaces_a_modules_dependency() {
         let (cqrsx, mailbox) = framework().await;
@@ -932,11 +597,10 @@ mod tests {
             "the dependency `alloc::string::String` is not provided"
         );
         cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
             .await
             .unwrap();
-        cqrsx.run_tasks().await;
+        cqrsx.run_tasks().await.unwrap();
         assert_eq!(mailbox.sent(), ["fox:A1"], "the letter went to the mailbox of the test");
     }
 
@@ -951,8 +615,8 @@ mod tests {
         assert_eq!(
             format!("{builder:?}"),
             format!(
-                "Builder {{ prefix: \"SHOP\", defaults: {:?}, views: Some(Memory), modules: 2, dependencies: Dependencies {{ count: 0 }}, .. }}",
-                Defaults::LIBRARY
+                "Builder {{ prefix: \"SHOP\", defaults: {:?}, projections: Some(Memory), modules: 2, dependencies: Dependencies {{ count: 0 }}, .. }}",
+                ApplicationDefaults::LIBRARY
             )
         );
         let setup = Setup::new("SHOP", secret, Settings::default());
@@ -967,175 +631,6 @@ mod tests {
             format!("{entry:?}"),
             r#"Module { name: "mail", aggregates: [], views: [], tasks: 1, dependencies: Dependencies { count: 0 }, endpoints: 0, .. }"#
         );
-    }
-
-    #[tokio::test]
-    async fn a_processor_and_the_read_side_print_their_names() {
-        let mut cqrsx = memory_builder().module(shows).build().await.unwrap();
-        let checkpoints = Arc::new(cqrsx::memory::checkpoint_store::MemoryCheckpointStore::default());
-        let documents = Arc::new(MemoryViewRepository::<Hall, Show>::default());
-        let journal = Arc::new(cqrsx.journal.memory().unwrap().journal.clone());
-        let processor = view_parts(&mut cqrsx).processor::<Hall, Show, _, _, _>(journal, checkpoints, documents);
-        assert_eq!(
-            format!("{processor:?}"),
-            format!(
-                "ProjectionProcessor {{ name: {:?}, aggregate_type: {:?}, owner: {:?}, upcasters: 0, config: {:?}, .. }}",
-                Hall::NAME,
-                Show::TYPE,
-                cqrsx.owner,
-                ProcessorConfig::default()
-            )
-        );
-        let read_side = ProjectionRuntime::new().with_processor(processor);
-        assert_eq!(
-            format!("{read_side:?}"),
-            format!("ProjectionRuntime {{ processors: [{:?}], .. }}", Hall::NAME)
-        );
-    }
-
-    #[tokio::test]
-    async fn the_framework_builds_every_executor_and_processor_with_its_settings() {
-        let processor = ProcessorConfig::builder()
-            .poll_interval(Duration::from_millis(300))
-            .page_size(50)
-            .lease(Duration::from_secs(30))
-            .delivery_limits(DeliveryLimits::default())
-            .build()
-            .unwrap();
-        let limits = LockLimits::try_new(Duration::from_millis(500), 7).unwrap();
-        let retry = AggregateConflictRetryPolicy::try_new(5, Duration::from_millis(1), Duration::from_millis(2), 0.0).unwrap();
-        let settings = Settings::try_new(NonZeroUsize::new(3).unwrap(), limits, processor, TaskRuntimeConfig::default())
-            .unwrap()
-            .with_conflict_retry(retry)
-            .with_node_name("node-a");
-        let defaults = memory_builder().module(shows).build().await.unwrap();
-        let set = Cqrsx::with_settings(settings)
-            .event_store(InMemory)
-            .projections(InMemory)
-            .module(shows)
-            .build()
-            .await
-            .unwrap();
-        let mut built = Vec::new();
-        for mut cqrsx in [defaults, set] {
-            let Some(Executor::Memory(executor)) = cqrsx.executor_of::<Show>() else {
-                panic!("the executor of a framework in memory is the one in memory");
-            };
-            let (executor, store) = (format!("{executor:?}"), format!("{:?}", executor.store()));
-            let checkpoints = Arc::new(cqrsx::memory::checkpoint_store::MemoryCheckpointStore::default());
-            let documents = Arc::new(MemoryViewRepository::<Hall, Show>::default());
-            let journal = Arc::new(cqrsx.journal.memory().unwrap().journal.clone());
-            let processor = view_parts(&mut cqrsx).processor::<Hall, Show, _, _, _>(journal, checkpoints, documents);
-            built.push((executor, store, format!("{processor:?}"), cqrsx.owner.clone()));
-        }
-        let executor = |retry: AggregateConflictRetryPolicy, limits: LockLimits| {
-            format!("retry_policy: {retry:?}, lock_limits: {limits:?}, commit_wakeup: true, observer: false")
-        };
-        let printed = |owner: &str, config: ProcessorConfig| format!("owner: {owner:?}, upcasters: 0, config: {config:?}, ..");
-        let [
-            (defaults_executor, defaults_store, defaults_processor, defaults_owner),
-            (set_executor, set_store, set_processor, set_owner),
-        ] = &built[..]
-        else {
-            panic!("two frameworks were built");
-        };
-        assert!(
-            defaults_executor.contains(&executor(AggregateConflictRetryPolicy::default(), LockLimits::default())),
-            "the library's defaults: {defaults_executor}"
-        );
-        assert!(defaults_store.contains("snapshot_policy: Every(10)"), "{defaults_store}");
-        assert!(
-            defaults_processor.contains(&printed(defaults_owner, ProcessorConfig::default())),
-            "{defaults_processor}"
-        );
-        assert!(
-            set_executor.contains(&executor(retry, limits)),
-            "the settings: {set_executor}"
-        );
-        assert!(set_store.contains("snapshot_policy: Every(3)"), "{set_store}");
-        assert!(set_processor.contains(&printed(set_owner, processor)), "{set_processor}");
-        assert_eq!(set_owner, "node-a");
-        let named = Cqrsx::with_settings(Settings::default().with_node_name("node-a"));
-        assert_eq!(named.assemble().unwrap().owner, "node-a");
-        // The reactions plan with the budget of each task type's policy.
-        let (cqrsx, _) = framework().await;
-        let booked = cqrsx
-            .source("ui")
-            .execute::<Show>(&"s-1".into(), book("A1", "fox"))
-            .await
-            .unwrap();
-        assert_eq!(booked.tasks[0].max_attempts().get(), 3, "the step's budget");
-    }
-
-    /// Writes the aggregate type, the command and the outcome of every command.
-    #[derive(Default)]
-    struct Log(std::sync::Mutex<Vec<String>>);
-
-    impl AnyCommandObserver for Log {
-        fn observe(&self, report: &AnyCommandReport<'_>) {
-            let outcome = match &report.outcome {
-                AnyOutcome::Rejected(rejection) => format!("{} {}", rejection.code(), rejection.parameters()),
-                outcome => (if matches!(outcome, AnyOutcome::Accepted { .. }) {
-                    "accepted"
-                } else {
-                    "other"
-                })
-                .to_owned(),
-            };
-            let (name, labels) = (report.command.name(), report.command.labels());
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("{} {name} {labels:?} {outcome}", report.aggregate_type));
-        }
-    }
-
-    /// The projections it was asked to observe, with the node.
-    #[derive(Default)]
-    struct Observed(std::sync::Mutex<Vec<String>>);
-
-    #[tokio::test]
-    async fn the_observers_of_a_module_hear_every_command_and_every_processor() {
-        let (log, observed) = (Arc::new(Log::default()), Arc::new(Observed::default()));
-        let (feed, seen) = (log.clone(), observed.clone());
-        let observers = move |_: &Setup| -> Result<Module, SetupError> {
-            Ok(Module::new("feed").observe_commands(feed).observe_projections(
-                move |processor: ObservedProcessor<'_>| -> Arc<dyn ProjectionObserver> {
-                    seen.0
-                        .lock()
-                        .unwrap()
-                        .push(format!("{}@{}", processor.projection, processor.node));
-                    Arc::new(Silent)
-                },
-            ))
-        };
-        let node = Settings::default().with_node_name("node-a");
-        let cqrsx = Cqrsx::with_settings(node)
-            .event_store(InMemory)
-            .projections(InMemory)
-            .module(shows)
-            .module(wallets)
-            .module(observers)
-            .build()
-            .await
-            .unwrap();
-        assert_eq!(cqrsx.settings().node_name(), Some("node-a"));
-        let ui = cqrsx.source("ui");
-        ui.execute::<Show>(&"s-1".into(), book("A1", "fox")).await.unwrap();
-        ui.execute::<Show>(&"s-1".into(), book("A1", "panda")).await.unwrap_err();
-        cqrsx.run_tasks().await;
-        let again = ui.execute::<Wallet>(&"fox".into(), Record { seat: "A1".into() }).await;
-        assert_eq!(again.unwrap_err(), cqrsx::command::CommandError::Rejected(AlreadyRecorded));
-        assert_eq!(
-            *log.0.lock().unwrap(),
-            [
-                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
-                r#"show Book [Label { name: "fan", value: "panda" }] seat_taken {}"#,
-                "wallet Record [] accepted",
-                "wallet Record [] already_recorded {}"
-            ]
-        );
-        assert_eq!(*observed.0.lock().unwrap(), ["halls@node-a", "tickets@node-a"]);
     }
 
     #[tokio::test]
@@ -1161,65 +656,6 @@ mod tests {
             format!("{:?}", Module::new("m").endpoints(Routes("a"))),
             r#"Module { name: "m", aggregates: [], views: [], tasks: 0, dependencies: Dependencies { count: 0 }, endpoints: 1, .. }"#
         );
-    }
-
-    #[tokio::test]
-    async fn an_assembly_hands_out_what_the_modules_registered() {
-        let log = Arc::new(Log::default());
-        let feed = log.clone();
-        let observers = move |_: &Setup| -> Result<Module, SetupError> {
-            Ok(Module::new("feed")
-                .observe_commands(feed)
-                .observe_projections(|_| Arc::new(Silent)))
-        };
-        let builder = Cqrsx::with_settings(Settings::default())
-            .module(shows)
-            .module(wallets)
-            .module(observers);
-        let mut assembly = builder.provide(Arc::new(String::from("extra"))).assemble().unwrap();
-        assert_eq!(assembly.aggregate_types(), ["show", "wallet"]);
-        assert_eq!(assembly.view_names(), ["halls", "tickets"]);
-        assert_eq!(assembly.settings().snapshot_every().get(), 10);
-        assert_eq!(assembly.take_rules::<Show>(), Some(()));
-        assert_eq!(assembly.take_rules::<Show>(), None, "once");
-        assert_eq!(
-            assembly.take_rules::<Stranger>(),
-            None,
-            "not an aggregate type of the modules"
-        );
-        assert_eq!(assembly.policies().max_attempts(&TaskFormat::of::<MailTicket>()).get(), 6);
-        assert_eq!(*assembly.dependency::<String>().unwrap(), "extra");
-        assert!(assembly.dependency::<u8>().is_err());
-        assert!(assembly.projection_observer("halls").is_some());
-        let observer = assembly.command_observer::<Show>().unwrap();
-        let metadata = std::collections::HashMap::new();
-        observer.observe(&CommandReport {
-            aggregate_id: &"s-1".to_owned(),
-            command: &book("A1", "fox"),
-            metadata: &metadata,
-            outcome: cqrsx::command::observer::Outcome::Accepted { tasks: &[] },
-        });
-        observer.observe(&CommandReport {
-            aggregate_id: &"s-1".to_owned(),
-            command: &book("A2", "fox"),
-            metadata: &metadata,
-            outcome: cqrsx::command::observer::Outcome::Unavailable,
-        });
-        assert_eq!(
-            *log.0.lock().unwrap(),
-            [
-                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
-                r#"show Book [Label { name: "fan", value: "fox" }] other"#
-            ]
-        );
-        let dispatcher = assembly.take_task_handlers().build().unwrap();
-        assert_eq!(
-            dispatcher.formats(),
-            [TaskFormat::of::<RecordTicket>(), TaskFormat::of::<MailTicket>()]
-        );
-        let mut bare = Cqrsx::with_settings(Settings::default()).module(shows).assemble().unwrap();
-        assert!(bare.command_observer::<Show>().is_none() && bare.projection_observer("halls").is_none());
-        assert!(bare.take_task_handlers().build().is_err(), "no task type");
     }
 
     /// A builder with the journal in memory and nothing else chosen.
@@ -1284,38 +720,5 @@ mod tests {
             (name == "APP_SNAPSHOT_EVERY").then(|| "x".to_owned())
         }));
         assert!(matches!(settings, BuildError::Settings(_)), "{settings:?}");
-    }
-
-    #[tokio::test]
-    async fn task_handlers_are_the_modules_with_their_dependencies() {
-        let mailbox = Arc::new(Mailbox::default());
-        let handlers = Cqrsx::with_settings(Settings::default())
-            .module(shows)
-            .module(wallets)
-            .provide(mailbox.clone())
-            .task_handlers()
-            .unwrap();
-        let dispatcher = handlers.build().unwrap();
-        assert_eq!(
-            dispatcher.formats(),
-            [TaskFormat::of::<RecordTicket>(), TaskFormat::of::<MailTicket>()]
-        );
-        let attempt = cqrsx::task::attempt::TaskAttempt::try_first(
-            &MailTicket {
-                to: "fox".into(),
-                seat: "A1".into(),
-            },
-            json!({}),
-        )
-        .unwrap();
-        assert_eq!(dispatcher.dispatch(Arc::new(attempt), Duration::ZERO).await, TaskResult::Done);
-        assert_eq!(mailbox.sent(), ["fox:A1"], "the builder's mailbox, not the module's");
-        let refused = Cqrsx::with_settings(Settings::default())
-            .module(shows)
-            .module(shows)
-            .task_handlers()
-            .err()
-            .unwrap();
-        assert!(matches!(refused, BuildError::AggregateTwice("show")));
     }
 }

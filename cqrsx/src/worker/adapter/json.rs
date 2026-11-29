@@ -1,7 +1,12 @@
 //! Checked format registration and decoding for one versioned task operation.
 
 use crate::task::{Task, decode_with_labels, format::TaskFormat};
-use crate::worker::{TaskHandler, TaskResult, adapter::TaskAdapter, context::TaskContext, dependencies::DependencyId};
+use crate::worker::{
+    TaskHandler, TaskResult,
+    adapter::TaskAdapter,
+    context::{TaskCommand, TaskContext},
+    dependencies::DependencyId,
+};
 use serde::de::DeserializeOwned;
 use std::{fmt, marker::PhantomData};
 
@@ -70,7 +75,7 @@ where
         H::DEPENDENCIES.to_vec()
     }
 
-    async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+    async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
         let delivery = ctx.attempt();
         if delivery.format() != &self.format {
             return TaskResult::fail(format!("unsupported task format for {}", self.safe_format()));
@@ -81,7 +86,7 @@ where
             decode_with_labels(T::LABELS, delivery.payload(), delivery.metadata())
         };
         match decoded {
-            Ok(payload) => self.handler.handle(payload, ctx).await,
+            Ok(payload) => self.handler.handle(payload, ctx, command).await,
             Err(_) => TaskResult::fail(format!("invalid {} task payload", self.safe_format())),
         }
     }
@@ -137,7 +142,7 @@ mod tests {
     }
 
     impl<const VERSION: i32> TaskHandler<Payload<VERSION>> for RecordingAdapter {
-        async fn handle(&self, payload: Payload<VERSION>, ctx: &TaskContext) -> TaskResult {
+        async fn handle(&self, payload: Payload<VERSION>, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
             // Keep both the owned non-Sync DTO and the borrowed context across await.
             tokio::task::yield_now().await;
             payload.marker.set(1);
@@ -172,12 +177,12 @@ mod tests {
 
     /// The context of `attempt`, as the dispatcher builds it.
     fn context(attempt: &Arc<TaskAttempt>) -> TaskContext {
-        TaskContext::from_parts(
-            attempt.clone(),
-            Duration::from_secs(1),
-            Dependencies::default(),
-            Executors::default(),
-        )
+        TaskContext::from_parts(attempt.clone(), Duration::from_secs(1), Dependencies::default())
+    }
+
+    /// The command of `attempt`, as the dispatcher builds it.
+    fn command(attempt: &TaskAttempt) -> TaskCommand {
+        TaskCommand::new(attempt, Executors::default())
     }
 
     #[tokio::test]
@@ -194,7 +199,7 @@ mod tests {
             r#"JsonTaskAdapter { format: TaskFormat { task_type: "test_operation", task_version: 1 }, .. }"#
         );
         for _ in 0..2 {
-            assert_eq!(adapter.invoke(&context(&task)).await, TaskResult::Done);
+            assert_eq!(adapter.invoke(&context(&task), command(&task)).await, TaskResult::Done);
         }
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
@@ -240,7 +245,7 @@ mod tests {
             ),
         ] {
             let task = context(&delivery(format, payload));
-            let error = adapter.invoke(&task).await;
+            let error = adapter.invoke(&task, command(task.attempt())).await;
             assert!(matches!(&error, TaskResult::Fail { reason: actual } if actual == reason));
             assert_eq!(error.to_string(), reason);
             assert!(!format!("{error:?}").contains("private_"));
@@ -258,7 +263,7 @@ mod tests {
         ] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let adapter = JsonTaskAdapter::<Payload<1>, _>::new(adapter(&calls, &task, result.clone()));
-            assert_eq!(adapter.invoke(&context(&task)).await, result);
+            assert_eq!(adapter.invoke(&context(&task), command(&task)).await, result);
             assert_eq!(calls.lock().unwrap().len(), 1);
         }
     }
@@ -277,7 +282,7 @@ mod tests {
     }
     struct NeverCalled;
     impl TaskHandler<PrivatePayload> for NeverCalled {
-        async fn handle(&self, _: PrivatePayload, _: &TaskContext) -> TaskResult {
+        async fn handle(&self, _: PrivatePayload, _: &TaskContext, _: TaskCommand) -> TaskResult {
             panic!("invalid deliveries must not reach business code")
         }
     }
@@ -294,7 +299,7 @@ mod tests {
             ),
         ] {
             let task = context(&delivery(format, json!({"private_payload_sentinel":"secret"})));
-            let error = adapter.invoke(&task).await;
+            let error = adapter.invoke(&task, command(task.attempt())).await;
             assert_eq!(error.to_string(), reason);
             assert!(!format!("{error:?}").contains("private_"));
         }
@@ -317,7 +322,7 @@ mod tests {
     struct Decoded(Arc<Mutex<Vec<Labelled>>>);
 
     impl TaskHandler<Labelled> for Decoded {
-        async fn handle(&self, payload: Labelled, _: &TaskContext) -> TaskResult {
+        async fn handle(&self, payload: Labelled, _: &TaskContext, _: TaskCommand) -> TaskResult {
             self.0.lock().unwrap().push(payload);
             TaskResult::Done
         }
@@ -334,24 +339,26 @@ mod tests {
         .unwrap();
         let format = TaskFormat::of::<Labelled>();
         let claim = |payload, metadata| {
-            context(&Arc::new(
-                TaskAttempt::try_new(Uuid::new_v4(), format.clone(), payload, metadata, 1).unwrap(),
-            ))
+            let attempt = Arc::new(TaskAttempt::try_new(Uuid::new_v4(), format.clone(), payload, metadata, 1).unwrap());
+            (context(&attempt), command(&attempt))
         };
         assert_eq!(
-            adapter
-                .invoke(&claim(published.payload().clone(), published.metadata().clone()))
-                .await,
+            {
+                let (ctx, command) = claim(published.payload().clone(), published.metadata().clone());
+                adapter.invoke(&ctx, command).await
+            },
             TaskResult::Done
         );
         // A body that still holds the key keeps its own value.
         assert_eq!(
-            adapter
-                .invoke(&claim(json!({"amount": 5, "tenant": "body"}), json!({"tenant": "metadata"})))
-                .await,
+            {
+                let (ctx, command) = claim(json!({"amount": 5, "tenant": "body"}), json!({"tenant": "metadata"}));
+                adapter.invoke(&ctx, command).await
+            },
             TaskResult::Done
         );
-        let missing = adapter.invoke(&claim(json!({"amount": 5}), json!({}))).await;
+        let (ctx, command) = claim(json!({"amount": 5}), json!({}));
+        let missing = adapter.invoke(&ctx, command).await;
         assert_eq!(missing.to_string(), "invalid labelled v1 task payload");
         assert_eq!(
             *decoded.lock().unwrap(),

@@ -1,9 +1,12 @@
 // Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
+//! The SQL texts of the event repository, built once for its tables.
+
 #[derive(Debug)]
 pub(crate) struct SqlTexts {
     select_events: String,
     select_events_after: String,
+    sequence_of_command: String,
     insert_event: String,
     count_events: String,
     count_after: String,
@@ -21,7 +24,7 @@ impl SqlTexts {
         Self {
             select_events: format!(
                 "
-SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata
+SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata
   FROM {event_table}
   WHERE aggregate_type = $1 AND aggregate_id = $2
   ORDER BY sequence"
@@ -30,15 +33,21 @@ SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payloa
             // per-connection statement cache prepares it once instead of once per new snapshot.
             select_events_after: format!(
                 "
-SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata
+SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata
   FROM {event_table}
   WHERE aggregate_type = $1 AND aggregate_id = $2 AND sequence > $3
   ORDER BY sequence"
             ),
+            sequence_of_command: format!(
+                "
+SELECT sequence
+  FROM {event_table}
+  WHERE aggregate_type = $1 AND aggregate_id = $2 AND command_id = $3"
+            ),
             insert_event: format!(
                 "
-INSERT INTO {event_table} (aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata)
-VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (aggregate_type, aggregate_id, sequence) DO NOTHING"
+INSERT INTO {event_table} (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING"
             ),
             count_events: format!(
                 "
@@ -59,7 +68,7 @@ SELECT count(*) AS events
             // planner on the feed index whatever it estimates for the range.
             feed_page: format!(
                 "
-SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata, tx::text AS position
+SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata, tx::text AS position
   FROM {event_table}
   WHERE aggregate_type = $1 AND tx > $2::text::xid8 AND tx < pg_snapshot_xmin(pg_current_snapshot())
   ORDER BY tx, aggregate_id, sequence
@@ -68,7 +77,7 @@ SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payloa
             // The rest of the transaction a full page ended in; it finished before the page was read.
             feed_tail: format!(
                 "
-SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata, tx::text AS position
+SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata, tx::text AS position
   FROM {event_table}
   WHERE aggregate_type = $1 AND tx = $2::text::xid8 AND (aggregate_id, sequence) > ($3, $4)
   ORDER BY aggregate_id, sequence"
@@ -111,6 +120,9 @@ SELECT aggregate_type, aggregate_id, last_sequence, revision, payload
     pub fn select_events(&self) -> &str {
         &self.select_events
     }
+    pub fn sequence_of_command(&self) -> &str {
+        &self.sequence_of_command
+    }
     pub fn insert_event(&self) -> &str {
         &self.insert_event
     }
@@ -150,69 +162,76 @@ SELECT aggregate_type, aggregate_id, last_sequence, revision, payload
 mod tests {
     use super::*;
     #[test]
-    fn test_queries() {
-        let query_factory = SqlTexts::new("my_events", "my_snapshots");
+    fn the_sql_texts_name_the_tables_of_the_repository() {
+        let sql = SqlTexts::new("my_events", "my_snapshots");
         assert_eq!(
-            query_factory.select_events(),
+            sql.select_events(),
             "
-SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata
+SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata
   FROM my_events
   WHERE aggregate_type = $1 AND aggregate_id = $2
   ORDER BY sequence"
         );
         assert_eq!(
-            query_factory.insert_event(),
+            sql.insert_event(),
             "
-INSERT INTO my_events (aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata)
-VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (aggregate_type, aggregate_id, sequence) DO NOTHING"
+INSERT INTO my_events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING"
         );
         assert_eq!(
-            query_factory.insert_snapshot(),
+            sql.sequence_of_command(),
+            "
+SELECT sequence
+  FROM my_events
+  WHERE aggregate_type = $1 AND aggregate_id = $2 AND command_id = $3"
+        );
+        assert_eq!(
+            sql.insert_snapshot(),
             "
 INSERT INTO my_snapshots (aggregate_type, aggregate_id, last_sequence, revision, payload)
 VALUES ($1, $2, $3, $4, $5) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
         );
         assert_eq!(
-            query_factory.update_snapshot(),
+            sql.update_snapshot(),
             "
 UPDATE my_snapshots
   SET last_sequence= $3 , payload= $6, revision= $4
   WHERE aggregate_type= $1 AND aggregate_id= $2 AND revision= $5"
         );
         assert_eq!(
-            query_factory.select_snapshot(),
+            sql.select_snapshot(),
             "
 SELECT aggregate_type, aggregate_id, last_sequence, revision, payload
   FROM my_snapshots
   WHERE aggregate_type = $1 AND aggregate_id = $2"
         );
         assert_eq!(
-            query_factory.select_events_after(),
+            sql.select_events_after(),
             "
-SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata
+SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata
   FROM my_events
   WHERE aggregate_type = $1 AND aggregate_id = $2 AND sequence > $3
   ORDER BY sequence"
         );
         assert_eq!(
-            query_factory.feed_page(),
+            sql.feed_page(),
             "
-SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata, tx::text AS position
+SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata, tx::text AS position
   FROM my_events
   WHERE aggregate_type = $1 AND tx > $2::text::xid8 AND tx < pg_snapshot_xmin(pg_current_snapshot())
   ORDER BY tx, aggregate_id, sequence
   LIMIT $3"
         );
         assert_eq!(
-            query_factory.feed_tail(),
+            sql.feed_tail(),
             "
-SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, payload, metadata, tx::text AS position
+SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata, tx::text AS position
   FROM my_events
   WHERE aggregate_type = $1 AND tx = $2::text::xid8 AND (aggregate_id, sequence) > ($3, $4)
   ORDER BY aggregate_id, sequence"
         );
         assert_eq!(
-            query_factory.head(),
+            sql.head(),
             "
 SELECT tx::text AS position
   FROM my_events
@@ -221,7 +240,7 @@ SELECT tx::text AS position
   LIMIT 1"
         );
         assert_eq!(
-            query_factory.aggregate_ids_after(),
+            sql.aggregate_ids_after(),
             "
 SELECT DISTINCT aggregate_id
   FROM my_events

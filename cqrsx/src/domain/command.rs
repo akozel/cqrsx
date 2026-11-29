@@ -1,10 +1,55 @@
-//! What a command is to the domain: what is known of it ([`Command`], [`Label`]) and how it decides ([`Decide`]).
+//! What a command is to the domain: its id ([`CommandId`]), what is known of it ([`Command`], [`Label`]) and how it
+//! decides ([`Decide`]).
 use crate::domain::aggregate::Aggregate;
 pub use cqrsx_macros::{Command, Decide};
+use serde::{Deserialize, Serialize};
+use std::{fmt, str::FromStr};
+use uuid::Uuid;
+
+/// The id of a command. The caller gives it with the command, every event the command commits stores it, and the tasks
+/// of the command derive their ids from it. [`generate`](Self::generate) makes one for an entry point that was not
+/// given an id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CommandId(Uuid);
+
+impl CommandId {
+    /// A new time-ordered id (UUID v7).
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
+
+impl From<Uuid> for CommandId {
+    fn from(id: Uuid) -> Self {
+        Self(id)
+    }
+}
+
+impl From<CommandId> for Uuid {
+    fn from(id: CommandId) -> Self {
+        id.0
+    }
+}
+
+impl FromStr for CommandId {
+    type Err = uuid::Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Uuid::parse_str(text).map(Self)
+    }
+}
+
+impl fmt::Display for CommandId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
 
 /// What is known of a command besides its decision: what an observer reports it by. `#[derive(Command)]` implements it
 /// on a command type and on the aggregate's enum of commands, by the variant's type; the core does not read it. A command
-/// does not know its own id: the entry point gives it when it starts the chain.
+/// does not know its own id ([`CommandId`]): the entry point gives it when it starts the chain.
 ///
 /// - [`name`](Self::name): the command type's name, `"CancelBooking"`.
 /// - [`labels`](Self::labels): the fields marked `#[label]`, in field order, each as its name and its `Display`; what
@@ -255,6 +300,36 @@ pub trait Decide<A: Aggregate>: Sized {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_generated_command_id_is_a_version_7_uuid_and_differs_each_time() {
+        let (first, second) = (CommandId::generate(), CommandId::generate());
+        assert_eq!(Uuid::from(first).get_version_num(), 7);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_command_id_converts_to_and_from_a_uuid() {
+        let uuid = Uuid::now_v7();
+        assert_eq!(Uuid::from(CommandId::from(uuid)), uuid);
+    }
+
+    #[test]
+    fn a_command_id_displays_as_its_uuid_and_parses_back() {
+        let id = CommandId::generate();
+        assert_eq!(id.to_string(), Uuid::from(id).to_string());
+        assert_eq!(id.to_string().parse::<CommandId>(), Ok(id));
+        assert!("not-a-uuid".parse::<CommandId>().is_err());
+    }
+
+    #[test]
+    fn a_command_id_serializes_as_the_uuid_string() {
+        let id = CommandId::generate();
+        let value = serde_json::to_value(id).unwrap();
+        assert_eq!(value, json!(Uuid::from(id).to_string()));
+        assert_eq!(serde_json::from_value::<CommandId>(value).unwrap(), id);
+    }
 
     /// Derived inside cqrsx itself: `extern crate self as cqrsx` lets the expansion's `::cqrsx` paths resolve here.
     #[derive(crate::domain::command::Command)]

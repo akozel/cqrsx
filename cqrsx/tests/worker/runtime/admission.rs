@@ -185,7 +185,7 @@ async fn thousand_tasks_are_each_executed_and_settled_successfully() {
         fn formats(&self) -> Vec<TaskFormat> {
             vec![format()]
         }
-        async fn invoke(&self, ctx: &TaskContext) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
             self.0.lock().unwrap().push(ctx.task_id());
             tokio::task::yield_now().await;
             TaskResult::Done

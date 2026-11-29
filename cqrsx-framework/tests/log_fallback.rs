@@ -11,18 +11,17 @@
 use cqrsx::worker::queue::storage_config::TaskStorageConfig;
 
 use std::{
-    collections::HashMap,
     io,
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use cqrsx::domain::aggregate::Aggregate;
-use cqrsx::domain::command::Decide;
+use cqrsx::domain::command::{CommandId, Decide};
 use cqrsx::domain::event::EventEnvelope;
 use cqrsx::domain::event::Events;
 use cqrsx::journal::AggregateContext;
-use cqrsx::journal::AggregateStore;
+use cqrsx::journal::{AggregateStore, EventStamp};
 use cqrsx::{
     command::{CommandError, executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy},
     journal::store::EventSourcedStore,
@@ -30,7 +29,7 @@ use cqrsx::{
     worker::{
         TaskResult,
         adapter::TaskAdapter,
-        context::TaskContext,
+        context::{TaskCommand, TaskContext},
         dispatcher::TaskDispatcher,
         executor::default_executor::DefaultTaskExecutor,
         queue::{
@@ -91,6 +90,9 @@ impl AggregateContext<ProbeAggregate> for ProbeContext {
     fn aggregate(&self) -> &ProbeAggregate {
         &self.0
     }
+    fn sequence_of_command(&self, _: CommandId) -> Option<usize> {
+        None
+    }
 }
 struct UnavailableStore;
 impl AggregateStore<ProbeAggregate> for UnavailableStore {
@@ -105,11 +107,14 @@ impl AggregateStore<ProbeAggregate> for UnavailableStore {
             "private_source",
         ))))
     }
+    async fn sequence_of_command(&self, _: &str, _: CommandId) -> Result<Option<usize>, cqrsx::journal::PersistenceError> {
+        Ok(None)
+    }
     async fn commit(
         &self,
         _: Vec<ProbeEvent>,
         _: ProbeContext,
-        _: HashMap<String, String>,
+        _: EventStamp,
         _: &[cqrsx::task::NewTask],
     ) -> Result<Vec<EventEnvelope<ProbeAggregate>>, cqrsx::journal::PersistenceError> {
         Err(cqrsx::journal::PersistenceError::Unexpected(Box::new(io::Error::other(
@@ -127,7 +132,7 @@ impl TaskAdapter for FailingAdapter {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![format()]
     }
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         TaskResult::fail("private_handler_reason")
     }
 }
@@ -173,7 +178,7 @@ async fn diagnostics_fall_back_to_log_without_a_tracing_subscriber_and_redact_pr
     let executor =
         StoreCommandExecutor::<ProbeAggregate, _>::new(store, (), AggregateConflictRetryPolicy::default(), LockLimits::default());
     assert!(matches!(
-        executor.execute(&"private_id".into(), ()).await,
+        executor.execute(&"private_id".into(), CommandId::generate(), ()).await,
         Err(CommandError::Unavailable)
     ));
     let executor = StoreCommandExecutor::new(
@@ -183,7 +188,7 @@ async fn diagnostics_fall_back_to_log_without_a_tracing_subscriber_and_redact_pr
         LockLimits::default(),
     );
     assert!(matches!(
-        executor.execute(&"private_id".into(), ()).await,
+        executor.execute(&"private_id".into(), CommandId::generate(), ()).await,
         Err(CommandError::Unavailable)
     ));
     let stop = CancellationToken::new();

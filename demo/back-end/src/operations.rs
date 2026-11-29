@@ -46,8 +46,8 @@ pub fn module(setup: &Setup) -> Result<Module, SetupError> {
 
 /// Encore! paces between a slow-motion delay the UI asks for and a maximum nobody may exceed.
 fn rebuild_pace(setup: &Setup) -> Result<RebuildPace, SetupError> {
-    let slow_pace = setup.millis("REBUILD_SLOW_PACE_MS", DEFAULT_SLOW_PACE.as_millis() as u64)?;
-    let max_pace = setup.millis("REBUILD_MAX_PACE_MS", DEFAULT_MAX_PACE.as_millis() as u64)?;
+    let slow_pace = setup.millis("REBUILD_SLOW_PACE_MS", DEFAULT_SLOW_PACE)?;
+    let max_pace = setup.millis("REBUILD_MAX_PACE_MS", DEFAULT_MAX_PACE)?;
     if slow_pace > max_pace {
         let message = format!("must not exceed {}", setup.variable("REBUILD_MAX_PACE_MS"));
         return Err(setup.invalid("REBUILD_SLOW_PACE_MS", message));

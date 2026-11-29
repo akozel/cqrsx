@@ -2,6 +2,7 @@
 //! processor without a database.
 use crate::{
     journal::feed::Position,
+    memory::task_queue::MAX_REASON_CHARS,
     mutex::lock,
     projection::checkpoint::{
         CheckpointError, CheckpointKey, CheckpointStatus, CheckpointStore, Claimed, LeaseToken, PendingRebuilds, RebuildReply,
@@ -235,7 +236,7 @@ impl CheckpointStore for MemoryCheckpointStore {
     async fn record_failure(&self, key: &CheckpointKey, token: LeaseToken, error: &str) -> Result<bool, CheckpointError> {
         self.fenced(key, token, |row| {
             row.failures += 1;
-            row.last_error = Some(error.to_owned());
+            row.last_error = Some(error.chars().take(MAX_REASON_CHARS).collect());
             true
         })
     }
@@ -414,6 +415,19 @@ mod tests {
         assert!(!store.advance(&key(), third.token, Position::new(1), 1).await.unwrap());
         assert!(store.advance(&key(), fourth.token, Position::new(1), 1).await.unwrap());
         store.expire_lease(&other()); // no row: nothing happens
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_recorded_failure_keeps_a_bounded_text() {
+        let store = MemoryCheckpointStore::default();
+        store.register(&key()).await.unwrap();
+        let owner = claimed(&store, "a").await;
+        assert!(store.record_failure(&key(), owner.token, &"é".repeat(10_000)).await.unwrap());
+        let row = &store.status(Some("halls")).await.unwrap()[0];
+        assert_eq!(
+            row.last_error.as_deref().map(|text| text.chars().count()),
+            Some(MAX_REASON_CHARS)
+        );
     }
 
     #[tokio::test(start_paused = true)]

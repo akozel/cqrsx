@@ -5,7 +5,13 @@ export interface EventRow {
   sequence: number
   event_type: string
   event_version: string
+  /** The command that committed the event. */
+  command_id: string
+  /** The first command of the chain the command belongs to; equal to `command_id` for a command that starts one. */
+  correlation_id: string
+  recorded_at: string
   payload: Record<string, unknown>
+  /** The application's metadata. */
   metadata: Record<string, string>
 }
 

@@ -24,13 +24,20 @@ hold the read side), Tokio runs background tasks. No binary: `cargo run` is unav
   of a failed storage operation, which a store's crate gives the core's logs); the log lines are private.
 - `cqrsx/src/mutex.rs` — `lock`, `get_mut`: the one public helper that takes a `std::sync::Mutex` (rule 10).
 - `cqrsx-framework/src` — the framework, a crate of its own on top of `cqrsx`: `lib.rs` (`Cqrsx`),
-  `build.rs` (`Builder`, the assembly over the stores), `stores.rs` (the store switch: `Journal`, the executor and the
-  task queue over the chosen stores, what every store gives the views), `settings.rs`, `module.rs`, `setup.rs`, `source.rs`,
-  `views.rs`, `memory.rs` (feature `test-utils`: the marker `InMemory` and the stores in memory, over `cqrsx::memory`),
+  `build.rs` with `build/{assembly,install}.rs` (`Builder` and its refusals; the `Assembly` of the modules and the framework
+  made of it over the stores; the components installed over them), `stores.rs` (the store switch: the choice of the
+  stores, `StoreChoice`, and the opened stores, `OpenedStores`, one line per store for the executor, the task queue and
+  the installation of a view), `settings.rs` with
+  `settings/{variables,read}.rs` (the settings; the reading of their variables; the bounds of the values read),
+  `command.rs`, `module.rs`, `setup.rs`,
+  `views.rs`, `memory.rs` (feature `test-utils`: the marker `InMemory` and `MemoryStores`, which opens and installs
+  the stores in memory over `cqrsx::memory`),
   `diagnostics.rs` (the framework's own log line);
-  `postgres.rs` + `postgres/` (feature `event-store-postgres`: the event repository, outbox, task queue, pools;
-  `checkpoint_store` and `view_repository` with `projections-postgres`), `mongodb.rs` + `mongodb/` (feature
-  `projections-mongodb`: views and projection checkpoints in MongoDB), `process.rs` with
+  `postgres.rs` + `postgres/` (feature `event-store-postgres`: the marker `Postgres`, the schemas, `PostgresPools`;
+  `settings.rs` the settings and the plan of the pools, `open.rs` the opening of the pools, the probe of the schema and
+  `PostgresOpenError`, `stores.rs` `PostgresStores`, which opens and installs its parts and the views' store; the event
+  repository, outbox, task queue, pools; `checkpoint_store` and `view_repository` with `projections-postgres`),
+  `mongodb.rs` + `mongodb/` (feature `projections-mongodb`: views and projection checkpoints in MongoDB), `process.rs` with
   `process/{lifecycle,error,logging}.rs` (the process: the task runtime and the processors next to any server, the
   logger, the shutdown signal; no feature), `axum.rs` (feature `axum`: the HTTP API over axum), `operation_utils.rs`
   (feature `operation-utils`: the operations that read without a bound or change the read side, among them the
@@ -93,8 +100,8 @@ checks code against it. The rules apply to new and changed code: old code is not
 defects are fixed wherever found.
 
 Application code on cqrsx (the demo) follows `.claude/rules/cqrsx-application.md`: modules, aggregates, tasks, command
-ids and entry points. It is the one place of these rules: a decision about how an application uses cqrsx becomes a rule
-there in the same change, a changed decision edits its rule, and the code follows the file.
+ids, events and metadata, and entry points. It is the one place of these rules: a decision about how an application uses
+cqrsx becomes a rule there in the same change, a changed decision edits its rule, and the code follows the file.
 
 ## Tests and coverage
 

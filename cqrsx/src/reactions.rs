@@ -14,7 +14,7 @@
 //! ```
 //! use cqrsx::{
 //!     command::{CommandExecutor, executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy},
-//!     domain::{aggregate::Aggregate, command::Decide, event::Events},
+//!     domain::{aggregate::Aggregate, command::{CommandId, Decide}, event::Events},
 //!     journal::store::EventSourcedStore,
 //!     memory::event_repository::MemoryEventRepository,
 //!     reactions::{Decided, Reactions, ReactionsPlanner, Then},
@@ -94,7 +94,7 @@
 //! let orders = StoreCommandExecutor::new(store, (), AggregateConflictRetryPolicy::default(), LockLimits::default())
 //!     .with_task_planner(ReactionsPlanner::<Order>::new(Policies::default()));
 //! let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-//! let reserved = runtime.block_on(orders.execute(&id, None)).unwrap();
+//! let reserved = runtime.block_on(orders.execute(&id, CommandId::generate(), None)).unwrap();
 //! assert_eq!(reserved.tasks[0].format().to_string(), "release_unpaid v1");
 //! ```
 //!
@@ -195,8 +195,8 @@ impl<'a, A: Aggregate> Decided<'a, A> {
         }
     }
 
-    /// The command's metadata, stored with its event: its causation, its time and the like. The framework carries it
-    /// on to the tasks itself; a reaction only reads it.
+    /// The application's metadata of the command, stored with its event. The command's ids are not here: the framework
+    /// carries them on to the tasks itself.
     pub fn metadata(&self) -> &'a HashMap<String, String> {
         self.metadata
     }
@@ -292,10 +292,13 @@ mod tests {
     use super::*;
     use crate::{
         command::{
-            CommandError, causation::Causation, executor::StoreCommandExecutor, locks::LockLimits, planner::Planning,
-            retry::AggregateConflictRetryPolicy,
+            CommandError, causation::Causation, executor::StoreCommandExecutor, locks::LockLimits, metadata::CommandMetadata,
+            planner::Planning, retry::AggregateConflictRetryPolicy,
         },
-        domain::{command::Decide, event::Events},
+        domain::{
+            command::{CommandId, Decide},
+            event::Events,
+        },
         journal::repository::EventRepository,
         memory::event_repository::MemoryEventRepository,
         task::{
@@ -367,7 +370,7 @@ mod tests {
         till: String,
         total: u32,
         command: String,
-        source: Option<String>,
+        channel: Option<String>,
     }
 
     impl Task for Receipt {
@@ -431,7 +434,7 @@ mod tests {
                     till: decided.aggregate_id.clone(),
                     total: decided.state.total,
                     command: format!("{:?}", decided.command),
-                    source: decided.metadata().get("source").cloned(),
+                    channel: decided.metadata().get("channel").cloned(),
                 }),
                 Sale::Burst => {
                     then.task(Ping { value: 1 });
@@ -475,8 +478,16 @@ mod tests {
             command: sale,
             event,
             metadata,
-            causation: None,
+            causation: &causation(),
         })
+    }
+
+    fn causation() -> Causation {
+        let command_id = CommandId::generate();
+        Causation {
+            command_id,
+            correlation_id: command_id,
+        }
     }
 
     fn formats(tasks: &[NewTask]) -> Vec<String> {
@@ -485,14 +496,14 @@ mod tests {
 
     #[test]
     fn a_reaction_sees_the_id_the_state_after_the_event_the_command_the_event_and_the_metadata() {
-        let metadata = HashMap::from([("source".to_owned(), "ui".to_owned())]);
+        let metadata = HashMap::from([("channel".to_owned(), "ui".to_owned())]);
         let tasks = plan(&Sale::Rung(3), &Sale::Rung(3), &metadata).unwrap();
         let [receipt] = &tasks[..] else {
             panic!("one receipt: {tasks:?}");
         };
         assert_eq!(
             receipt.payload(),
-            &json!({ "till": "t-1", "total": 8, "command": "Rung(3)", "source": "ui" }),
+            &json!({ "till": "t-1", "total": 8, "command": "Rung(3)", "channel": "ui" }),
             "the state after the event (5 + 3), not before it"
         );
         let (id, state, metadata) = ("t-2".to_owned(), Till { total: 1 }, HashMap::new());
@@ -511,7 +522,7 @@ mod tests {
 
     #[test]
     fn then_plans_in_call_order_and_the_core_numbers_the_tasks_of_each_format() {
-        let causation = Causation::root("ui");
+        let causation = causation();
         let planning = Planning::new(planner());
         let decide = || {
             planning.plan(
@@ -521,7 +532,8 @@ mod tests {
                 &Till::default(),
                 &Sale::Burst,
                 &Sale::Burst,
-                &causation.event_metadata(),
+                &HashMap::new(),
+                &causation,
             )
         };
         let tasks = decide().unwrap();
@@ -574,7 +586,7 @@ mod tests {
                 command: &Sale::Burst,
                 event: &Sale::Burst,
                 metadata: &HashMap::new(),
-                causation: None,
+                causation: &causation(),
             })
             .unwrap();
         assert_eq!(
@@ -629,7 +641,9 @@ mod tests {
         .with_task_planner(planner());
         let (_, log) = crate::diagnostics::test_support::capture(async {
             assert_eq!(
-                tills.execute(&"private_till".into(), Sale::Broken).await,
+                tills
+                    .execute(&"private_till".into(), CommandId::generate(), Sale::Broken)
+                    .await,
                 Err(CommandError::Unavailable)
             );
         })
@@ -642,7 +656,10 @@ mod tests {
         assert!(log.contains("category=\"task_plan\""), "{log}");
         assert!(!log.contains("private_"), "{log}");
         // The same executor commits a sale whose receipt builds: the event and its task, together.
-        tills.execute(&"private_till".into(), Sale::Rung(2)).await.unwrap();
+        tills
+            .execute(&"private_till".into(), CommandId::generate(), Sale::Rung(2))
+            .await
+            .unwrap();
         assert_eq!(
             (
                 journal.events::<Till>("private_till").await.unwrap().len(),
@@ -650,5 +667,23 @@ mod tests {
             ),
             (1, 1)
         );
+    }
+
+    #[tokio::test]
+    async fn the_metadata_of_the_application_given_with_a_command_reaches_its_reactions() {
+        let tills = StoreCommandExecutor::new(
+            crate::journal::store::EventSourcedStore::new(MemoryEventRepository::default()),
+            (),
+            AggregateConflictRetryPolicy::default(),
+            LockLimits::default(),
+        )
+        .with_task_planner(planner());
+        let metadata = CommandMetadata::default().with_entries([("channel", "ui")]);
+        let report = tills
+            .execute_with_metadata(&"t-1".into(), CommandId::generate(), Sale::Rung(2), metadata)
+            .await
+            .unwrap();
+        assert_eq!(report.tasks[0].payload()["channel"], "ui");
+        assert_eq!(report.events[0].metadata["channel"], "ui");
     }
 }

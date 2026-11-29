@@ -15,12 +15,11 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+use chrono::SecondsFormat;
+use cqrsx::domain::command::CommandId;
 use cqrsx_framework::Cqrsx;
 use serde::Serialize;
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// `{ concert_id, sequence, last_sequence, state, event }`: the state the events up to `sequence` fold to, with the
 /// derived figures the UI shows, and the event the state stops at.
@@ -48,7 +47,9 @@ struct Event {
     sequence: usize,
     event_type: &'static str,
     payload: ConcertEvent,
-    metadata: HashMap<String, String>,
+    command_id: CommandId,
+    correlation_id: CommandId,
+    recorded_at: String,
     summary: String,
 }
 
@@ -77,7 +78,9 @@ impl From<ConcertAt> for ConcertStateResponse {
                 event_type: event.event_type,
                 summary: summary(&event.payload),
                 payload: event.payload,
-                metadata: event.metadata,
+                command_id: event.command_id,
+                correlation_id: event.correlation_id,
+                recorded_at: event.recorded_at.to_rfc3339_opts(SecondsFormat::Micros, true),
             },
         }
     }

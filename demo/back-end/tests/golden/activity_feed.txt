@@ -1,7 +1,8 @@
-command.accepted = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, source, tasks, type
-command.failed[outcome=conflict] = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, message, outcome, source, type
-command.failed[outcome=unavailable] = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, message, outcome, source, type
-command.rejected = aggregate_id, aggregate_type, at, code, command_id, command_type, correlation_id, fan_id, id, params, source, type
+command.accepted = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, tasks, type
+command.duplicate = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, sequence, type
+command.failed[outcome=conflict] = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, message, outcome, type
+command.failed[outcome=unavailable] = aggregate_id, aggregate_type, at, command_id, command_type, correlation_id, fan_id, id, message, outcome, type
+command.rejected = aggregate_id, aggregate_type, at, code, command_id, command_type, correlation_id, fan_id, id, params, type
 projection.applied = at, events, id, projection, sequence, type, view_id
 projection.failed = at, category, failures, handler, id, message, projection, type, view_id
 projection.lease_changed[lease=acquired] = at, id, lease, owner, projection, type

@@ -15,7 +15,7 @@ use cqrsx::task::{Task, attempt::TaskAttempt, format::TaskFormat};
 use cqrsx::worker::{
     TaskResult,
     adapter::TaskAdapter,
-    context::TaskContext,
+    context::{TaskCommand, TaskContext},
     dispatcher::TaskDispatcher,
     queue::{
         TaskProcessingError, TaskQueue,
@@ -150,7 +150,7 @@ impl TaskAdapter for Adapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         if self.hang {
             std::future::pending::<()>().await;
         }
@@ -172,7 +172,7 @@ impl TaskAdapter for CountingAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         self.0.fetch_add(1, Ordering::SeqCst);
         TaskResult::Done
     }
@@ -228,7 +228,7 @@ impl TaskAdapter for IoAdapter {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![format()]
     }
-    async fn invoke(&self, _: &TaskContext) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
         let active = self.probe.active.fetch_add(1, Ordering::SeqCst) + 1;
         let _active = ActiveCall(&self.probe.active);
         self.probe.peak.fetch_max(active, Ordering::SeqCst);

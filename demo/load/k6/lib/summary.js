@@ -39,6 +39,7 @@ export function summarize(data, info) {
     status: {},
     outcomes: {
       accepted: count(m, 'cmd_accepted{phase:measured}'),
+      duplicate: count(m, 'cmd_duplicate{phase:measured}'),
       conflict: count(m, 'cmd_conflict{phase:measured}'),
       unavailable: count(m, 'cmd_unavailable{phase:measured}'),
       other: count(m, 'cmd_other{phase:measured}'),
@@ -131,7 +132,7 @@ function text(r) {
   const o = r.outcomes;
   const rejected = Object.keys(o.rejected).length > 0 ? ` (${kv(o.rejected)})` : '';
   lines.push(
-    `outcomes  accepted=${o.accepted} conflict=${o.conflict} rejected=${o.rejected_total}${rejected} unavailable=${o.unavailable} other=${o.other}`,
+    `outcomes  accepted=${o.accepted} duplicate=${o.duplicate} conflict=${o.conflict} rejected=${o.rejected_total}${rejected} unavailable=${o.unavailable} other=${o.other}`,
   );
   lines.push(
     `all phases: accepted=${r.accepted_total_all_phases} (source of outbox tasks) unavailable=${r.unavailable_total_all_phases} other=${r.other_total_all_phases}`,

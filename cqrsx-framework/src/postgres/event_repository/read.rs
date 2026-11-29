@@ -1,10 +1,11 @@
 //! Event history and snapshot reads, including checked row decoding.
 // Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
-use super::{JournalTotals, PostgresEventRepository, decode_count, decode_usize, encode_bigint, row_decode_error};
-use crate::postgres::error::PostgresRepositoryError;
+use super::{PostgresEventRepository, decode_count, decode_usize, encode_bigint, row_decode_error};
+use crate::{postgres::error::PostgresRepositoryError, views::JournalTotals};
+use chrono::{DateTime, Utc};
 use cqrsx::{
-    domain::aggregate::Aggregate,
+    domain::{aggregate::Aggregate, command::CommandId},
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
@@ -19,21 +20,23 @@ use sqlx::{
     query::Query,
 };
 use std::num::ParseIntError;
+use uuid::Uuid;
 
 impl PostgresEventRepository {
     /// Counts the saved events of aggregate type `A` and the distinct aggregates holding them, in
-    /// one query. Other aggregate types in the same table are not counted.
+    /// one query. Other aggregate types in the same table are not counted. It reads the whole journal of the type:
+    /// give the repository a pool without a statement timeout.
     ///
     /// ```
     /// use cqrsx::{domain::aggregate::Aggregate, journal::PersistenceError};
-    /// use cqrsx_framework::postgres::event_repository::{JournalTotals, PostgresEventRepository};
+    /// use cqrsx_framework::{postgres::event_repository::PostgresEventRepository, views::JournalTotals};
     ///
     /// async fn history_size<A: Aggregate>(repository: &PostgresEventRepository) -> Result<JournalTotals, PersistenceError> {
     ///     repository.totals::<A>().await
     /// }
     /// ```
     pub async fn totals<A: Aggregate>(&self) -> Result<JournalTotals, PersistenceError> {
-        let row = sqlx::query(self.query_factory.count_events())
+        let row = sqlx::query(self.sql.count_events())
             .bind(A::TYPE)
             .fetch_one(&self.pool)
             .await
@@ -51,10 +54,10 @@ impl PostgresEventRepository {
     ///
     /// ```
     /// use cqrsx::{domain::aggregate::Aggregate, journal::{PersistenceError, feed::Position}};
-    /// use cqrsx_framework::postgres::event_repository::{DEFAULT_COUNT_AFTER_CAP, PostgresEventRepository};
+    /// use cqrsx_framework::{postgres::event_repository::PostgresEventRepository, settings::DEFAULT_PROJECTION_LAG_CAP};
     ///
     /// async fn lag<A: Aggregate>(repository: &PostgresEventRepository, checkpoint: Position) -> Result<u64, PersistenceError> {
-    ///     repository.count_after::<A>(checkpoint, DEFAULT_COUNT_AFTER_CAP).await
+    ///     repository.count_after::<A>(checkpoint, DEFAULT_PROJECTION_LAG_CAP.get()).await
     /// }
     /// ```
     pub async fn count_after<A: Aggregate>(&self, after: Position, cap: u64) -> Result<u64, PersistenceError> {
@@ -62,7 +65,7 @@ impl PostgresEventRepository {
             return Err(PostgresRepositoryError::Unexpected("count cap must be positive".into()).into());
         }
         let cap = i64::try_from(cap).map_err(|error| PostgresRepositoryError::Unexpected(Box::new(error)))?;
-        let row = sqlx::query(self.query_factory.count_after())
+        let row = sqlx::query(self.sql.count_after())
             .bind(A::TYPE)
             .bind(after.to_string())
             .bind(cap)
@@ -76,7 +79,7 @@ impl PostgresEventRepository {
         &self,
         aggregate_id: &str,
     ) -> Result<Option<SerializedSnapshot>, PersistenceError> {
-        let Some(row) = sqlx::query(self.query_factory.select_snapshot())
+        let Some(row) = sqlx::query(self.sql.select_snapshot())
             .bind(A::TYPE)
             .bind(aggregate_id)
             .fetch_optional(&self.pool)
@@ -86,6 +89,25 @@ impl PostgresEventRepository {
             return Ok(None);
         };
         Ok(Some(decode_snapshot_row(&row)?))
+    }
+
+    /// The sequence of the event of `command_id` on the aggregate, by the unique index on the command: one indexed query.
+    pub(super) async fn find_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        let Some(row) = sqlx::query(self.sql.sequence_of_command())
+            .bind(A::TYPE)
+            .bind(aggregate_id)
+            .bind(Uuid::from(command_id))
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(PostgresRepositoryError::from)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(decode_usize(row.try_get("sequence").map_err(row_decode_error)?)?))
     }
 
     /// Runs an event query whose arguments are bound already and decodes its rows in order.
@@ -111,7 +133,7 @@ impl PostgresEventRepository {
         let page_limit = page_limit(limit)?;
         let mut page = self
             .fetch_feed(
-                sqlx::query(self.query_factory.feed_page())
+                sqlx::query(self.sql.feed_page())
                     .bind(A::TYPE)
                     .bind(after.to_string())
                     .bind(page_limit),
@@ -120,7 +142,7 @@ impl PostgresEventRepository {
         if page.len() == limit
             && let Some(last) = page.last()
         {
-            let tail = sqlx::query(self.query_factory.feed_tail())
+            let tail = sqlx::query(self.sql.feed_tail())
                 .bind(A::TYPE)
                 .bind(last.position.to_string())
                 .bind(last.event.aggregate_id.clone())
@@ -132,7 +154,7 @@ impl PostgresEventRepository {
 
     /// The greatest position written for `A`; `Position::START` without events.
     pub(super) async fn journal_head<A: Aggregate>(&self) -> Result<Position, PersistenceError> {
-        let row = sqlx::query(self.query_factory.head())
+        let row = sqlx::query(self.sql.head())
             .bind(A::TYPE)
             .fetch_optional(&self.pool)
             .await
@@ -152,7 +174,7 @@ impl PostgresEventRepository {
         limit: usize,
     ) -> Result<Vec<String>, PersistenceError> {
         let page_limit = page_limit(limit)?;
-        let mut rows = sqlx::query(self.query_factory.aggregate_ids_after())
+        let mut rows = sqlx::query(self.sql.aggregate_ids_after())
             .bind(A::TYPE)
             .bind(after)
             .bind(page_limit)
@@ -202,6 +224,9 @@ pub(super) fn decode_event_row(row: &PgRow) -> Result<SerializedEvent, PostgresR
         aggregate_type: row.try_get("aggregate_type").map_err(row_decode_error)?,
         event_type: row.try_get("event_type").map_err(row_decode_error)?,
         event_version: row.try_get("event_version").map_err(row_decode_error)?,
+        command_id: CommandId::from(row.try_get::<Uuid, _>("command_id").map_err(row_decode_error)?),
+        correlation_id: CommandId::from(row.try_get::<Uuid, _>("correlation_id").map_err(row_decode_error)?),
+        recorded_at: row.try_get::<DateTime<Utc>, _>("recorded_at").map_err(row_decode_error)?,
         payload: row.try_get("payload").map_err(row_decode_error)?,
         metadata: row.try_get("metadata").map_err(row_decode_error)?,
     })

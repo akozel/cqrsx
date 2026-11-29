@@ -97,17 +97,18 @@ the UI.
   `state: Active | Cancelled`); a cancelled ticket stays;
 - derived: `active_count()`, `total_spent()`.
 
-`Concert` is the source of truth for the seats and all business rules R1–R8. `Fan` is the source of truth for what
-the fan received; its rules R9–R11 only guard against repeated and reordered delivery of tasks. The state of `Fan` is
-no larger than the ticket limit, so neither the snapshot nor the wallet document grows with the fan's history.
+`Concert` is the source of truth for the seats and all business rules R1–R8. `Fan` is the source of truth for what the
+fan received; its one rule R9 only guards against a reordered delivery of tasks; a task delivered again is answered a
+duplicate by the framework (§1.6). The state of `Fan` is no larger than the ticket limit, so neither the snapshot nor
+the wallet document grows with the fan's history.
 
 ### 1.4 Commands, events, tasks
 
 | Aggregate | Command | Fields | Event (exactly one) | Task (in the same transaction) |
 |---|---|---|---|---|
 | `Concert` | `AnnounceConcert` (UI) | `artist`, `city`, `date` | `ConcertAnnounced { artist, city, date, capacity }` | — |
-| `Concert` | `BookSeat` (UI) | `seat`, `fan_id`, `fan_name`; `booking_id` = command id | `SeatBooked { seat, zone, price, fan_id, fan_name, booking_id }` | `encore_record_ticket` v1 |
-| `Concert` | `CancelBooking` (UI) | `seat`, `fan_id`; `cancellation_id` = command id | `BookingCancelled { seat, fan_id, booking_id, cancellation_id, refund }` | `encore_record_cancellation` v1 |
+| `Concert` | `BookSeat` (UI) | `seat`, `fan_id`, `fan_name`; `booking_id` is made by the entry point, apart from the command id | `SeatBooked { seat, zone, price, fan_id, fan_name, booking_id }` | `encore_record_ticket` v1 |
+| `Concert` | `CancelBooking` (UI) | `seat`, `fan_id`; `cancellation_id` is made by the entry point, apart from the command id | `BookingCancelled { seat, fan_id, booking_id, cancellation_id, refund }` | `encore_record_cancellation` v1 |
 | `Fan` | `RecordTicket` (from a task) | `booking_id`, `concert_id`, `seat`, `zone`, `price`, `fan_name` | `TicketRecorded { booking_id, concert_id, seat, zone, price, fan_name }` | `encore_send_e_ticket` v1 |
 | `Fan` | `RecordCancellation` (from a task) | `booking_id`, `cancellation_id`, `refund` | `TicketCancelled { booking_id, cancellation_id, concert_id, seat, refund }` | `encore_issue_refund` v1 |
 
@@ -125,12 +126,13 @@ atomic transaction "event + its tasks".
 - **SOLD OUT is a derived field**, not an event (D-03): `free_seats() == 0` in the aggregate, `sold == capacity` in
   the read model.
 - `event_type` is the name of the event, `event_version` is `"1.0"`.
-- **Event metadata** is a map of strings: `command_id`, `correlation_id`, `causation_id`, `source`, `recorded_at`
-  (fixed-width RFC 3339, microseconds). For UI commands `correlation_id = causation_id = command_id`,
-  `source = "ui"`. For a command from a task `correlation_id` is inherited from the task, `causation_id` is the task
-  id, `source = "task:<task type>"`. The framework creates the metadata: `cqrsx.source("ui")` at the entry, `TaskContext`
-  in a handler; the keys and the inheritance rule — `cqrsx::command::causation::Causation`, `recorded_at` is added by
-  `cqrsx::command::metadata::CommandMetadata`.
+- **What an event carries.** The fields (the columns of `events`) `command_id`, `correlation_id` and `recorded_at`
+  (the instant of the commit, microseconds); the event's `metadata` is the application's own and the demo gives none
+  (`{}`). For a UI command `correlation_id = command_id`. A command from a task has the id of its task as its
+  `command_id` and the `correlation_id` of its task. A task carries `command_id` (the command that planned it) and
+  `correlation_id` in its metadata. The command id is given by the entry: `Cqrsx::execute` takes it from the HTTP
+  handler (`CommandId`); `TaskCommand::execute` in a handler runs the task's one command under the id of the task and
+  continues the task's chain (`CommandMetadata::from_task`); the rule is in `cqrsx::command::causation::Causation`.
 
 ### 1.5 Rules
 
@@ -148,16 +150,14 @@ The rules of `Concert` are checked in `Decide<Concert>` of their commands in the
 | R7 | `seat_not_booked` | CancelBooking | the seat is booked |
 | R8 | `not_your_ticket` | CancelBooking | only the owner cancels |
 
-The rules of `Fan` (`FanError`) are technical: task delivery is at-least-once, and tasks may arrive out of order.
+The rule of `Fan` (`FanError`) is technical: tasks may arrive out of order.
 
 | # | Code | Command | Rule | Answer of the task handler |
 |---|---|---|---|---|
-| R9 | `already_recorded` | RecordTicket | the `booking_id` is not recorded yet | done: repeated delivery |
-| R10 | `unknown_ticket` | RecordCancellation | a ticket with this `booking_id` exists | retry in 1 s: the cancellation overtook the record |
-| R11 | `already_cancelled` | RecordCancellation | the ticket is still active | done: repeated delivery |
+| R9 | `unknown_ticket` | RecordCancellation | a ticket with this `booking_id` exists | retry in 1 s: the cancellation overtook the record |
 
-Rejections of `Fan` are not shown as toasts (the commands are internal), but they reach the activity feed with
-`source: "task:…"`.
+Rejections of `Fan` are not shown as toasts (the commands are internal), but they reach the activity feed as the entries
+of a command from a task (its `command_id` differs from its `correlation_id`).
 
 ### 1.6 Tasks and handlers
 
@@ -169,17 +169,19 @@ Rejections of `Fan` are not shown as toasts (the commands are internal), but the
 | `TicketCancelled` | `encore_issue_refund` v1 | `issue_refund`: a refund e-mail |
 
 Task names use only `[a-z0-9_]` (D-05). The outbox stores the task type and version, the payload (`concert_id` and
-`fan_id` are in it) and the causation metadata. The core derives the task id from the causation and the format, so a
-repeated delivery carries the same id.
+`fan_id` are in it) and the causation metadata (`command_id`, `correlation_id`). The core derives the task id from the
+causation and the format, so a repeated delivery carries the same id, which is also the id of the task's command: the
+ledger answers a repeated delivery with a duplicate.
 
 Handlers are functions with `#[task_handler]` in `back-end/src/fan/application/`, one file per task; dependencies
-arrive by type, the next command is `ctx.execute::<Fan>(..)`. Answers of the chain steps:
+arrive by type, the task's command is `command.execute::<Fan>(..)` (`record_ticket` and `record_cancellation` take it
+as `command: TaskCommand`). Answers of the chain steps:
 
 | Answer of `Fan` | Result of the task |
 |---|---|
 | accepted | done |
-| R9, R11 | done: repeated delivery |
-| R10 | retry (`unknown_ticket`) |
+| duplicate: the command id is in the ledger's journal | done |
+| R9 (`record_cancellation`) | retry (`unknown_ticket`) |
 | conflict, storage unavailable | retry (`conflict`, `unavailable`) |
 | any other rejection | the task fails |
 
@@ -303,8 +305,9 @@ run, no tasks are created.
 
 `GET /api/concerts/{id}/state-at/{sequence}`: the back-end reads the history of the concert without snapshots
 (`cqrsx.history::<Concert>`), applies `apply` to an empty aggregate up to the given `sequence` and returns the state
-and the event itself. In the UI — the ⏳ slider under the seat map: the hall is redrawn "in the past" (sepia, the
-banner "This state isn't stored anywhere — it was computed from events 1…n").
+and the event itself (`sequence`, `event_type`, `payload`, `command_id`, `correlation_id`, `recorded_at`, `summary`).
+In the UI — the ⏳ slider under the seat map: the hall is redrawn "in the past" (sepia, the banner "This state isn't
+stored anywhere — it was computed from events 1…n").
 
 ## 2. HTTP API of the back-end
 
@@ -320,12 +323,12 @@ conversions live are rules 10–12 of [Writing an application on cqrsx](../.clau
 |---|---|---|---|
 | `GET /api/health` | — | liveness | 200 |
 | `GET /api/config` | reference data | venue, ticket limit, `snapshot_every`, `rebuild_slow_pace_ms`; the same document opens the SSE (`hello`) | 200 |
-| `POST /api/concerts/{concert_id}/commands` | write | run a command (§2.2) | 200, 400, 409, 422, 503 |
+| `POST /api/concerts/{concert_id}/commands` | write | run a command (§2.2) | 201, 200, 400, 409, 422, 503 |
 | `GET /api/concerts` | `concert_halls` | `[{ concert_id, artist, city, date, sold, capacity, revenue, sold_out, last_sequence, revision }]`, `[]` for an empty read model | 200 |
 | `GET /api/concerts/{concert_id}` | `concert_halls` | `{ concert_id, revision, view }` | 200, 404 `projection_missing` |
 | `GET /api/fans/{fan_id}/wallet` | `fan_wallets` | the wallet from the fan's ledgers: `{ fan_id, ledgers: [{ concert_id, revision, last_sequence }], view }` (D-14) | 200, 404 |
-| `GET /api/concerts/{concert_id}/timeline` | journal | `[{ sequence, event_type, recorded_at, summary }]` for the slider, `summary` is a string like `"B4 → Fox"` | 200 |
-| `GET /api/concerts/{concert_id}/state-at/{sequence}` | journal | time machine: `{ sequence, last_sequence, state: { info, bookings }, event }` | 200, 404 |
+| `GET /api/concerts/{concert_id}/timeline` | journal | `[{ sequence, event_type, recorded_at, summary }]` for the slider, `recorded_at` a string like `2026-10-17T09:12:03.123456Z`, `summary` is a string like `"B4 → Fox"` | 200 |
+| `GET /api/concerts/{concert_id}/state-at/{sequence}` | journal | time machine: `{ sequence, last_sequence, state: { info, bookings }, event: { sequence, event_type, payload, command_id, correlation_id, recorded_at, summary } }` | 200, 404 |
 | `POST /api/projections/rebuild` | operations | Encore! `{ pace_ms }` with the box office open | 202, 400, 409, 503 |
 | `POST /api/concerts/{concert_id}/rebuild` | operations | rebuild one hall | 202, 400, 503 |
 | `GET /api/projections/status` | operations | checkpoint, lag, owner, state; this node's Encore! | 200, 503 |
@@ -345,23 +348,34 @@ The body is JSON with a `type` field; the internal commands of `Fan` cannot be e
 { "type": "CancelBooking", "seat": "B4", "fan_id": "fox" }
 ```
 
-`concert/presentation/http/commands/execute.rs` picks `command_id = Uuid::now_v7()`, makes it the `booking_id` or
-`cancellation_id` of the command (`execute/request.rs` turns the body into the command) and runs it with
-`cqrsx.source("ui").execute_with_id(command_id, ..)`; the framework adds the metadata (§1.4) and the tasks (§1.6).
-`execute/response.rs` gives the outcome its status and body.
+The command id comes from the optional header `Idempotency-Key`, a UUID (anything else is `400 invalid_request`, and
+the command does not run); a request without it gets `CommandId::generate()` (`shared/presentation/http.rs`:
+`parse_command_id`). `concert/presentation/http/commands/execute.rs` gives the id of a fact apart from it,
+`Uuid::now_v7()`: the `booking_id` or `cancellation_id` of the command (`execute/request.rs` turns the body into the
+command with `into_command(self, fact_id)`), and runs it with `cqrsx.execute::<Concert>(&concert_id, command_id,
+command)`; the framework stamps the events (§1.4) and plans the tasks (§1.6). `execute/response.rs` gives the outcome
+its status and body. An aggregate applies a command once: the same `Idempotency-Key` again on the same concert writes
+nothing and is answered `200` with `duplicate`, whatever its body says.
 
 ```json
-// 200
+// 201
 { "outcome": "accepted", "command_id": "0192f0c4-…", "concert_id": "radiohead-2026-11-21",
-  "tasks": ["encore_record_ticket v1"] }
+  "event": { "sequence": 17, "event_type": "SeatBooked" } }
+// 200
+{ "outcome": "duplicate", "command_id": "0192f0c4-…", "concert_id": "radiohead-2026-11-21" }
+// 400, the header is not a UUID
+{ "outcome": "invalid", "error": { "code": "invalid_request", "params": {},
+                                   "message": "invalid Idempotency-Key: …" } }
 // 422
 { "outcome": "rejected", "command_id": "0192f0c5-…", "concert_id": "radiohead-2026-11-21",
   "error": { "code": "seat_taken", "params": { "seat": "B4", "by": "Fox" },
              "message": "seat B4 is already taken by Fox" } }
 ```
 
-The answer has no `sequence`: the UI sees it in the X-ray and in the feed. `message` is an English fallback text; the
-UI takes the text from i18n by `code` and `params`.
+The `event` of `201` carries the names of the `event` of `state-at` (§1.9); the answer to a duplicate names no event,
+the feed keeps its `sequence` (`command.duplicate`). The front-end sends a UUID per user action in `Idempotency-Key`,
+repeats a command once with the same id after a network error and takes a duplicate for success. `message` is an
+English fallback text; the UI takes the text from i18n by `code` and `params`.
 
 ### 2.3 Activity feed
 
@@ -375,7 +389,8 @@ here — when each one appears:
 | `type` | When |
 |---|---|
 | `command.accepted` | a command is committed (`tasks` — the formats of its tasks) |
-| `command.rejected` | a domain rejection (`code`, `params`); for `source: "task:…"` the UI shows no toast |
+| `command.duplicate` | a command id the aggregate's journal already holds (`sequence` — the event of its first execution); nothing was written or published |
+| `command.rejected` | a domain rejection (`code`, `params`); for a command from a task (`command_id` differs from `correlation_id`) the UI shows no toast |
 | `command.failed` | a conflict or unavailability (`outcome`, `message`) |
 | `projection.applied` | a processor applied events to a document |
 | `projection.failed` | a round of a processor failed, retry after a pause |
@@ -393,14 +408,15 @@ processor does not crash, it retries; "stalled" is a state in the status.
 
 | Outcome | HTTP | `outcome` | Feed |
 |---|---|---|---|
-| accepted | 200 | `accepted` | `command.accepted` |
+| accepted | 201 | `accepted` | `command.accepted` |
+| duplicate (the command id was applied before) | 200 | `duplicate` | `command.duplicate` |
 | domain rejection (`ConcertError`) | 422 | `rejected` | `command.rejected` |
 | conflict after retries | 409 | `conflict` | `command.failed` |
 | journal unavailable or the queue for the concert's lock is full | 503 | `unavailable` | `command.failed` |
-| broken JSON, unknown or internal `type` | 400 | `invalid` | — |
+| broken JSON, unknown or internal `type`, an `Idempotency-Key` that is not a UUID | 400 | `invalid` | — |
 
 For `Fan` commands from tasks the same outcomes become the result of the task (§1.6), and the feed gets
-`command.accepted` / `command.rejected` with `source: "task:…"`; the UI shows them dimmed and without toasts.
+`command.accepted` / `command.rejected` whose `command_id` differs from their `correlation_id`; the UI shows them dimmed and without toasts.
 
 A MongoDB failure is a normal teaching scenario: the command is accepted, the read model lags and catches up by itself
 when MongoDB is back (D-17).
@@ -444,16 +460,18 @@ An answer with a table carries the query itself, so the UI can show "this is wha
   "query": "SELECT row_to_json(t) FROM (SELECT * FROM events ORDER BY … DESC LIMIT 200) t",
   "total": 57,
   "rows": [ { "aggregate_type": "Concert", "aggregate_id": "radiohead-2026-11-21", "sequence": 7,
-              "event_type": "SeatBooked", "event_version": "1.0", "payload": { }, "metadata": { } } ],
+              "event_type": "SeatBooked", "event_version": "1.0", "command_id": "0192f0c4-…", "correlation_id": "0192f0c4-…",
+              "recorded_at": "2026-10-17T09:12:03.123456+00:00", "payload": { }, "metadata": { } } ],
   "db_time": "2026-10-17T09:12:05.123Z" }
 ```
 
 ### 3.3 How the sidecar reads the databases
 
-- The select is generic: `SELECT row_to_json(t) AS row FROM (SELECT * FROM <table> ORDER BY … LIMIT $1) t`; the UI
-  decides which columns to show. Order: `events` — `metadata->>'recorded_at' DESC NULLS LAST, aggregate_id,
-  sequence DESC` (the fixed-width `recorded_at` string sorts as text), with a filter by `aggregate_id` —
-  `sequence DESC`; `snapshots` — `aggregate_type, aggregate_id`; `transactional_outbox` — `created_at DESC, id`.
+- The select is generic: `SELECT row_to_json(t) AS row FROM (SELECT * FROM <table> ORDER BY … LIMIT $1) t` (for
+  `events` the select names its columns, `command_id`, `correlation_id` and `recorded_at` among them); the UI decides
+  which columns to show. Order: `events` — `recorded_at DESC, aggregate_id, sequence DESC`, with a filter by
+  `aggregate_id` — `sequence DESC`; `snapshots` — `aggregate_type, aggregate_id`; `transactional_outbox` —
+  `created_at DESC, id`.
   No dynamic SQL: parameters are bind parameters (`sidecar/src/postgres.rs`).
 - **All PostgreSQL queries of one poll run in one transaction** `REPEATABLE READ READ ONLY`: events and tasks are read
   from one snapshot of the database, and the UI never shows an event without its task or a task without its event.
@@ -554,6 +572,7 @@ is highlighted.
 | answer `accepted` | Aggregate green; a dot → events + outbox (a "1 transaction" flash) → read database → ◇ UI → persona |
 | answer `rejected` | Aggregate flashes red, a bubble with the rule code; the arrow into events + outbox is crossed out: "nothing written" |
 | `command.*` of the `Fan` aggregate from the feed | a dot events + outbox (Concert) → Outbox worker → Command (Fan) → Aggregate (Fan), then as for an answer |
+| `command.duplicate` of the `Fan` aggregate from the feed | the same path up to Aggregate (Fan), shown as the success of the step (a task delivered again was applied before); nothing was written, so no dot goes on |
 | `task.attempt.started` | a dot events + outbox (Fan) → Outbox worker → mail server, a "busy" ring |
 | `task.attempt.failed` | a 🎲 throw, a red ring and `reason_code` on the server; a red dot along the dashed retry edge back into the outbox |
 | `task.attempt.succeeded` | a 🎲 throw, a green ring; a dot mail server → ◇ email → persona |

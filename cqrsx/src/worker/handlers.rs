@@ -107,8 +107,8 @@ impl TaskHandlers {
         self
     }
 
-    /// `executor` for the commands of `A` the handlers run ([`TaskContext::execute`](super::context::TaskContext::execute));
-    /// one per aggregate type.
+    /// `executor` for the commands of `A` the handlers run
+    /// ([`TaskCommand::execute`](super::context::TaskCommand::execute)); one per aggregate type.
     pub fn executor<A, E>(mut self, executor: Arc<E>) -> Self
     where
         A: Aggregate + 'static,
@@ -138,18 +138,21 @@ impl TaskHandlers {
 mod tests {
     use super::*;
     use crate::{
-        command::{CommandError, CommitReport},
-        domain::{command::Decide, event::Events},
+        command::{CommandError, CommitReport, metadata::CommandMetadata},
+        domain::{
+            command::{CommandId, Decide},
+            event::Events,
+        },
         task::{attempt::TaskAttempt, format::TaskFormat},
         worker::{
             TaskResult,
-            context::{ExecutorTwice, TaskContext},
+            context::{ExecutorTwice, TaskCommand, TaskContext},
             dependencies::DependencyId,
         },
     };
     use serde::{Deserialize, Serialize};
     use serde_json::json;
-    use std::{collections::HashMap, time::Duration};
+    use std::time::Duration;
 
     #[derive(Default, Serialize, Deserialize)]
     struct Ledger;
@@ -194,8 +197,9 @@ mod tests {
         async fn execute_with_metadata(
             &self,
             _: &String,
+            _: CommandId,
             _: (),
-            _: HashMap<String, String>,
+            _: CommandMetadata,
         ) -> Result<CommitReport<Ledger>, CommandError<Refused>> {
             Err(CommandError::Conflict)
         }
@@ -225,11 +229,11 @@ mod tests {
     impl TaskHandler<Record> for RecordHandler {
         const DEPENDENCIES: &'static [DependencyId] = &[DependencyId::of::<String>()];
 
-        async fn handle(&self, task: Record, ctx: &TaskContext) -> TaskResult {
+        async fn handle(&self, task: Record, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
             let Ok(prefix) = ctx.dependency::<String>() else {
                 return TaskResult::fail("no prefix");
             };
-            let answer = match ctx.execute::<Ledger>(&task.ledger, ()).await {
+            let answer = match command.execute::<Ledger>(&task.ledger, ()).await {
                 Err(CommandError::Conflict) => "conflict",
                 _ => "something else",
             };
@@ -240,7 +244,7 @@ mod tests {
     struct StampHandler;
 
     impl TaskHandler<Stamp> for StampHandler {
-        async fn handle(&self, _: Stamp, _: &TaskContext) -> TaskResult {
+        async fn handle(&self, _: Stamp, _: &TaskContext, _: TaskCommand) -> TaskResult {
             TaskResult::Done
         }
     }
@@ -252,7 +256,7 @@ mod tests {
         fn formats(&self) -> Vec<TaskFormat> {
             vec![TaskFormat::try_new("legacy", 1).unwrap()]
         }
-        async fn invoke(&self, _: &TaskContext) -> TaskResult {
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
             TaskResult::fail("legacy")
         }
     }
@@ -369,7 +373,7 @@ mod tests {
         fn formats(&self) -> Vec<TaskFormat> {
             vec![TaskFormat::of::<Stamp>()]
         }
-        async fn invoke(&self, _: &TaskContext) -> TaskResult {
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
             TaskResult::Done
         }
     }

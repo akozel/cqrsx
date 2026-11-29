@@ -1,13 +1,17 @@
-//! What a command executor tells about every command it ran: the aggregate's id, the command, its metadata and the
-//! outcome its answer reports, once per command, after the command released its aggregate's lock. An observer of every
-//! aggregate type (an activity feed in a module that names no aggregate) hears the same report with the type erased:
-//! [`AnyCommandObserver`].
+//! What a command executor tells about every command it ran: the aggregate's id, the command's id, the command, its
+//! metadata and the outcome its answer reports, once per command, after the command released its aggregate's lock. An
+//! observer of every aggregate type (an activity feed in a module that names no aggregate) hears the same report with
+//! the type erased: [`AnyCommandObserver`].
 use crate::{
-    command::{CommandError, CommitReport},
-    domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
+    command::{CommandError, CommitReport, metadata::CommandMetadata},
+    domain::{
+        aggregate::Aggregate,
+        command::{Command, CommandId},
+        rejection::Rejection,
+    },
     task::{NewTask, format::TaskFormat},
 };
-use std::{any::Any, collections::HashMap, fmt};
+use std::{any::Any, fmt};
 
 /// Hears every command an executor ran, e.g. for an activity feed
 /// ([`StoreCommandExecutor::with_observer`](super::executor::StoreCommandExecutor::with_observer)).
@@ -26,11 +30,12 @@ use std::{any::Any, collections::HashMap, fmt};
 /// use cqrsx::{
 ///     command::{
 ///         CommandExecutor, executor::StoreCommandExecutor, locks::LockLimits,
-///         observer::{CommandObserver, CommandReport, Outcome}, retry::AggregateConflictRetryPolicy,
+///         metadata::CommandMetadata, observer::{CommandObserver, CommandReport, Outcome},
+///         retry::AggregateConflictRetryPolicy,
 ///     },
 ///     journal::store::EventSourcedStore,
 ///     memory::event_repository::MemoryEventRepository,
-///     domain::{aggregate::Aggregate, command::Decide, event::Events},
+///     domain::{aggregate::Aggregate, command::{CommandId, Decide}, event::Events},
 /// };
 /// use serde::{Deserialize, Serialize};
 /// use std::sync::{Arc, Mutex};
@@ -73,10 +78,11 @@ use std::{any::Any, collections::HashMap, fmt};
 ///             Outcome::Accepted { tasks } => format!("accepted with {} tasks", tasks.len()),
 ///             Outcome::Rejected(error) => format!("rejected: {error}"),
 ///             Outcome::Conflict => "conflict".to_owned(),
+///             Outcome::Duplicate { sequence } => format!("duplicate of event {sequence}"),
 ///             Outcome::Unavailable => "unavailable".to_owned(),
 ///         };
-///         let source = report.metadata.get("source").map_or("-", String::as_str);
-///         self.0.lock().unwrap().push(format!("{} from {source}: {outcome}", report.aggregate_id));
+///         let channel = report.metadata.entries().get("channel").map_or("-", String::as_str);
+///         self.0.lock().unwrap().push(format!("{} from {channel}: {outcome}", report.aggregate_id));
 ///     }
 /// }
 ///
@@ -85,9 +91,9 @@ use std::{any::Any, collections::HashMap, fmt};
 /// let store = EventSourcedStore::<_, Counter>::new(MemoryEventRepository::default());
 /// let counters = StoreCommandExecutor::new(store, 1, AggregateConflictRetryPolicy::default(), LockLimits::default())
 ///     .with_observer(log.clone());
-/// let metadata = [("source".to_owned(), "ui".to_owned())].into();
-/// counters.execute_with_metadata(&"c-1".into(), (), metadata).await.unwrap();
-/// counters.execute(&"c-1".into(), ()).await.unwrap_err();
+/// let metadata = CommandMetadata::default().with_entries([("channel", "ui")]);
+/// counters.execute_with_metadata(&"c-1".into(), CommandId::generate(), (), metadata).await.unwrap();
+/// counters.execute(&"c-1".into(), CommandId::generate(), ()).await.unwrap_err();
 /// assert_eq!(
 ///     *log.0.lock().unwrap(),
 ///     ["c-1 from ui: accepted with 0 tasks", "c-1 from -: rejected: limit reached"]
@@ -106,10 +112,12 @@ pub trait CommandObserver<A: Aggregate>: Send + Sync {
 pub struct CommandReport<'a, A: Aggregate> {
     /// The aggregate the command ran on.
     pub aggregate_id: &'a A::Id,
+    /// The id the caller gave the command.
+    pub command_id: CommandId,
     /// The command as the caller passed it (every attempt decided a copy of it).
     pub command: &'a A::Command,
-    /// The metadata the caller passed: the map every committed event stores.
-    pub metadata: &'a HashMap<String, String>,
+    /// What the caller gave with the command: the chain it continues and the application's metadata.
+    pub metadata: &'a CommandMetadata,
     pub outcome: Outcome<'a, A>,
 }
 
@@ -121,6 +129,9 @@ pub enum Outcome<'a, A: Aggregate> {
     Rejected(&'a A::Rejection),
     /// Every attempt met a concurrent change; nothing was written.
     Conflict,
+    /// The command was applied before: the journal holds its event, number `sequence`; nothing was written or
+    /// published, and a repeat whose event the load read was not even decided.
+    Duplicate { sequence: usize },
     /// Not run, or its outcome is unknown: the lock refused it, the store failed or its tasks could not be planned.
     Unavailable,
 }
@@ -143,6 +154,7 @@ impl<A: Aggregate> fmt::Debug for Outcome<'_, A> {
             Self::Accepted { tasks } => f.debug_struct("Accepted").field("tasks", &formats(tasks)).finish(),
             Self::Rejected(error) => f.debug_tuple("Rejected").field(error).finish(),
             Self::Conflict => f.write_str("Conflict"),
+            Self::Duplicate { sequence } => f.debug_struct("Duplicate").field("sequence", sequence).finish(),
             Self::Unavailable => f.write_str("Unavailable"),
         }
     }
@@ -160,6 +172,7 @@ impl<'a, A: Aggregate> Outcome<'a, A> {
             Ok(report) => Outcome::Accepted { tasks: &report.tasks },
             Err(CommandError::Rejected(error)) => Outcome::Rejected(error),
             Err(CommandError::Conflict) => Outcome::Conflict,
+            Err(CommandError::Duplicate { sequence }) => Outcome::Duplicate { sequence: *sequence },
             Err(CommandError::Unavailable) => Outcome::Unavailable,
         }
     }
@@ -182,8 +195,9 @@ pub struct AnyCommandReport<'a> {
     pub aggregate_id: String,
     /// The aggregate's id as its type, for an observer that knows the type (`typed_id.downcast_ref::<LedgerId>()`).
     pub typed_id: &'a (dyn Any + Send + Sync),
+    pub command_id: CommandId,
     pub command: &'a dyn Command,
-    pub metadata: &'a HashMap<String, String>,
+    pub metadata: &'a CommandMetadata,
     pub outcome: AnyOutcome<'a>,
 }
 
@@ -192,6 +206,7 @@ pub enum AnyOutcome<'a> {
     Accepted { tasks: &'a [NewTask] },
     Rejected(&'a dyn Rejection),
     Conflict,
+    Duplicate { sequence: usize },
     Unavailable,
 }
 
@@ -214,6 +229,7 @@ impl fmt::Debug for AnyOutcome<'_> {
             Self::Accepted { tasks } => f.debug_struct("Accepted").field("tasks", &formats(tasks)).finish(),
             Self::Rejected(rejection) => f.debug_tuple("Rejected").field(&rejection.code()).finish(),
             Self::Conflict => f.write_str("Conflict"),
+            Self::Duplicate { sequence } => f.debug_struct("Duplicate").field("sequence", sequence).finish(),
             Self::Unavailable => f.write_str("Unavailable"),
         }
     }
@@ -231,12 +247,14 @@ impl<'a> AnyCommandReport<'a> {
             aggregate_type: A::TYPE,
             aggregate_id: report.aggregate_id.to_string(),
             typed_id: report.aggregate_id,
+            command_id: report.command_id,
             command: report.command,
             metadata: report.metadata,
             outcome: match report.outcome {
                 Outcome::Accepted { tasks } => AnyOutcome::Accepted { tasks },
                 Outcome::Rejected(error) => AnyOutcome::Rejected(error),
                 Outcome::Conflict => AnyOutcome::Conflict,
+                Outcome::Duplicate { sequence } => AnyOutcome::Duplicate { sequence },
                 Outcome::Unavailable => AnyOutcome::Unavailable,
             },
         }
@@ -330,17 +348,19 @@ mod tests {
                 AnyOutcome::Accepted { tasks } => format!("accepted with {}", tasks[0].format()),
                 AnyOutcome::Rejected(rejection) => format!("rejected: {} {}", rejection.code(), rejection.parameters()),
                 AnyOutcome::Conflict => "conflict".to_owned(),
+                AnyOutcome::Duplicate { sequence } => format!("duplicate of event {sequence}"),
                 AnyOutcome::Unavailable => "unavailable".to_owned(),
             };
             let id = report.typed_id.downcast_ref::<u32>().copied();
             self.0.lock().unwrap().push(format!(
-                "{} {} {:?} {} {:?} {:?}: {outcome}",
+                "{} {} {:?} {} {} {:?} {:?}: {outcome}",
                 report.aggregate_type,
                 report.aggregate_id,
                 id,
+                report.command_id,
                 report.command.name(),
                 report.command.labels(),
-                report.metadata.get("source"),
+                report.metadata.entries().get("channel"),
             ));
         }
     }
@@ -349,21 +369,26 @@ mod tests {
     fn an_any_report_names_the_aggregate_the_command_its_rejection_and_the_typed_id() {
         let log = Log::default();
         let task = NewTask::from_payload(TaskFormat::try_new("notify", 1).unwrap(), json!({})).unwrap();
-        let metadata = HashMap::from([("source".to_owned(), "ui".to_owned())]);
+        let metadata = CommandMetadata::default().with_entries([("channel", "ui")]);
+        let command_id = CommandId::generate();
         for outcome in [
             Outcome::Accepted {
                 tasks: std::slice::from_ref(&task),
             },
             Outcome::Rejected(&SeatTaken),
             Outcome::Conflict,
+            Outcome::Duplicate { sequence: 3 },
             Outcome::Unavailable,
         ] {
             let report = CommandReport::<Hall> {
                 aggregate_id: &7,
+                command_id,
                 command: &Book,
                 metadata: &metadata,
                 outcome,
             };
+            let erased = AnyCommandReport::of(&report);
+            assert_eq!((erased.command_id, erased.metadata), (command_id, &metadata));
             log.observe(&AnyCommandReport::of(&report));
         }
         // The fixture is an aggregate: its booking decides, its event applies and is stored by name and version.
@@ -371,13 +396,14 @@ mod tests {
         hall.apply(Booked);
         assert!(matches!(Book.decide(&hall, &()), Err(SeatTaken)));
         assert_eq!((Booked.event_type(), Booked.event_version()), ("booked", "1"));
-        let head = r#"hall 7 Some(7) Book [Label { name: "fan_id", value: "fox" }] Some("ui")"#;
+        let head = format!(r#"hall 7 Some(7) {command_id} Book [Label {{ name: "fan_id", value: "fox" }}] Some("ui")"#);
         assert_eq!(
             *log.0.lock().unwrap(),
             [
                 format!("{head}: accepted with notify v1"),
                 format!(r#"{head}: rejected: seat_taken {{"seat":"B4"}}"#),
                 format!("{head}: conflict"),
+                format!("{head}: duplicate of event 3"),
                 format!("{head}: unavailable"),
             ]
         );
@@ -386,19 +412,21 @@ mod tests {
     #[test]
     fn a_report_prints_its_aggregate_and_outcome_but_neither_the_metadata_nor_the_task_payloads() {
         let task = NewTask::from_payload(TaskFormat::try_new("notify", 1).unwrap(), json!({ "card": "4111" })).unwrap();
-        let metadata = HashMap::from([("token".to_owned(), "t0k3n".to_owned())]);
+        let metadata = CommandMetadata::default().with_entries([("token", "t0k3n")]);
         let printed: Vec<(String, String)> = [
             Outcome::Accepted {
                 tasks: std::slice::from_ref(&task),
             },
             Outcome::Rejected(&SeatTaken),
             Outcome::Conflict,
+            Outcome::Duplicate { sequence: 3 },
             Outcome::Unavailable,
         ]
         .into_iter()
         .map(|outcome| {
             let report = CommandReport::<Hall> {
                 aggregate_id: &7,
+                command_id: CommandId::generate(),
                 command: &Book,
                 metadata: &metadata,
                 outcome,
@@ -418,6 +446,10 @@ mod tests {
                     format!(r#"{erased}Rejected("seat_taken"), .. }}"#)
                 ),
                 (format!("{typed}Conflict, .. }}"), format!("{erased}Conflict, .. }}")),
+                (
+                    format!("{typed}Duplicate {{ sequence: 3 }}, .. }}"),
+                    format!("{erased}Duplicate {{ sequence: 3 }}, .. }}")
+                ),
                 (format!("{typed}Unavailable, .. }}"), format!("{erased}Unavailable, .. }}")),
             ]
         );

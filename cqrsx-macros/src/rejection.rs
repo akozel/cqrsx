@@ -226,7 +226,7 @@ mod tests {
         );
     }
 
-    /// The codes of rules R1–R11 are the names of their variants in snake case (the API contract, G-35); an acronym
+    /// The codes of rules R1–R9 are the names of their variants in snake case (the API contract, G-35); an acronym
     /// is one word.
     #[test]
     fn snake_case_splits_the_words_of_a_variant() {
@@ -239,9 +239,7 @@ mod tests {
             "TicketLimit",
             "SeatNotBooked",
             "NotYourTicket",
-            "AlreadyRecorded",
             "UnknownTicket",
-            "AlreadyCancelled",
             "HTTPTimeout",
         ]
         .iter()
@@ -258,9 +256,7 @@ mod tests {
                 "ticket_limit",
                 "seat_not_booked",
                 "not_your_ticket",
-                "already_recorded",
                 "unknown_ticket",
-                "already_cancelled",
                 "http_timeout",
             ]
         );

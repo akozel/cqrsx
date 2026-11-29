@@ -8,6 +8,7 @@ use cqrsx::{
     journal::{PersistenceError, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
 };
 use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
 
 impl PostgresEventRepository {
     pub(super) async fn persist_batch<A: Aggregate>(
@@ -23,7 +24,7 @@ impl PostgresEventRepository {
             encode_bigint(snapshot.last_sequence)?;
             encode_bigint(snapshot.revision)?;
             if snapshot.revision == 0 {
-                return Err(PostgresRepositoryError::Unexpected("snapshot version must be positive".into()).into());
+                return Err(PostgresRepositoryError::Unexpected("snapshot revision must be positive".into()).into());
             }
         }
         match snapshot_update {
@@ -39,7 +40,7 @@ impl PostgresEventRepository {
         events: &[SerializedEvent],
     ) -> Result<(), PostgresRepositoryError> {
         let mut tx: Transaction<'_, Postgres> = sqlx::Acquire::begin(&self.pool).await?;
-        insert_events::<A>(self.query_factory.insert_event(), &mut tx, events).await?;
+        insert_events::<A>(self.sql.insert_event(), &mut tx, events).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -50,8 +51,8 @@ impl PostgresEventRepository {
         events: &[SerializedEvent],
     ) -> Result<(), PostgresRepositoryError> {
         let mut tx: Transaction<'_, Postgres> = sqlx::Acquire::begin(&self.pool).await?;
-        insert_events::<A>(self.query_factory.insert_event(), &mut tx, events).await?;
-        let result = sqlx::query(self.query_factory.insert_snapshot())
+        insert_events::<A>(self.sql.insert_event(), &mut tx, events).await?;
+        let result = sqlx::query(self.sql.insert_snapshot())
             .bind(A::TYPE)
             .bind(&snapshot.aggregate_id)
             .bind(encode_bigint(snapshot.last_sequence)?)
@@ -72,8 +73,8 @@ impl PostgresEventRepository {
         events: &[SerializedEvent],
     ) -> Result<(), PostgresRepositoryError> {
         let mut tx: Transaction<'_, Postgres> = sqlx::Acquire::begin(&self.pool).await?;
-        insert_events::<A>(self.query_factory.insert_event(), &mut tx, events).await?;
-        let result = sqlx::query(self.query_factory.update_snapshot())
+        insert_events::<A>(self.sql.insert_event(), &mut tx, events).await?;
+        let result = sqlx::query(self.sql.update_snapshot())
             .bind(A::TYPE)
             .bind(&snapshot.aggregate_id)
             .bind(encode_bigint(snapshot.last_sequence)?)
@@ -106,6 +107,9 @@ async fn insert_events<A: Aggregate>(
             .bind(encode_bigint(event.sequence)?)
             .bind(event_type)
             .bind(event_version)
+            .bind(Uuid::from(event.command_id))
+            .bind(Uuid::from(event.correlation_id))
+            .bind(event.recorded_at)
             .bind(&payload)
             .bind(&metadata)
             .execute(&mut **tx)

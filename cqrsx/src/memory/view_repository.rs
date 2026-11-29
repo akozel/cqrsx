@@ -174,12 +174,14 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::command::CommandId;
     use crate::projection::EventHandler;
     use crate::{
         domain::event::EventEnvelope,
         journal::store::tests::{TestAggregate, TestEvents},
         view::projection::ViewProjection,
     };
+    use chrono::{SubsecRound, Utc};
     use serde::{Deserialize, Serialize, Serializer};
 
     #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -261,6 +263,9 @@ mod tests {
         let event = EventEnvelope {
             aggregate_id: "b".into(),
             sequence: 3,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
             payload: TestEvents::SomethingWasDone,
             metadata: Default::default(),
         };

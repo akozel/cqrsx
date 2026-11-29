@@ -92,10 +92,18 @@ async fn every_processor_of_a_runtime_runs_until_one_token_stops_them_all() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_empty_runtime_ends_at_once_and_a_runtime_prints_the_names_of_its_processors() {
+async fn an_empty_runtime_runs_until_its_token_and_a_runtime_prints_the_names_of_its_processors() {
     let empty = ProjectionRuntime::new();
     assert_eq!((empty.len(), empty.is_empty()), (0, true));
-    assert_eq!(empty.run(CancellationToken::new()).await, Ok(()));
+    let shutdown = CancellationToken::new();
+    let mut running = tokio::spawn(empty.run(shutdown.clone()));
+    assert!(
+        timeout(Duration::from_secs(3600), &mut running).await.is_err(),
+        "a runtime without processors must not end before its stop"
+    );
+    assert!(!shutdown.is_cancelled(), "nor cancel the token of the process it runs in");
+    shutdown.cancel();
+    assert_eq!(running.await.unwrap(), Ok(()));
 
     let h = Harness::new();
     let (first, _, _) = processor(&h, "first");

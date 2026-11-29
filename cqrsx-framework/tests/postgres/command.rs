@@ -2,12 +2,14 @@ use super::*;
 use cqrsx::command::{
     CommandError, CommandExecutor,
     causation::Causation,
+    metadata::CommandMetadata,
     observer::{CommandObserver, CommandReport, Outcome},
     planner::{Decision, TaskPlanError, TaskPlanner},
     retry::AggregateConflictRetryPolicy,
 };
-use cqrsx::journal::AggregateStore;
+use cqrsx::domain::command::CommandId;
 use cqrsx::journal::store::EventSourcedStore;
+use cqrsx::journal::{AggregateStore, EventStamp};
 use thiserror::Error;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -90,6 +92,14 @@ fn planned_executor(pool: &PgPool, interval: usize) -> PostgresExecutor<CommandA
     executor::<CommandAggregate>(pool, interval, ()).with_task_planner(LastValue)
 }
 
+/// The causation of a command that starts a chain.
+fn root(command_id: CommandId) -> Causation {
+    Causation {
+        command_id,
+        correlation_id: command_id,
+    }
+}
+
 /// The id the core derives for the first task of `causation`'s command on `aggregate_id`.
 fn derived_id(causation: &Causation, aggregate_id: &str) -> Uuid {
     causation.task_id(CommandAggregate::TYPE, aggregate_id, &format(), 0)
@@ -109,12 +119,10 @@ async fn a_conflicting_command_reloads_the_winner_before_deciding_and_publishes_
     let mut calls = tokio::task::JoinSet::new();
     let mut causations = HashMap::new();
     for (value, executor) in ["left", "right"].into_iter().zip(nodes.clone()) {
-        let causation = Causation::root(value);
-        causations.insert(value, causation.clone());
+        let command_id = CommandId::generate();
+        causations.insert(value, root(command_id));
         calls.spawn(async move {
-            let result = executor
-                .execute_with_metadata(&"contended".into(), record(value, 0), causation.event_metadata())
-                .await;
+            let result = executor.execute(&"contended".into(), command_id, record(value, 0)).await;
             (value, result)
         });
     }
@@ -164,9 +172,10 @@ async fn planned_work_publishes_atomically_and_rejections_write_nothing() {
     let db = Database::new().await;
     let executor = planned_executor(&db.pool, 1);
     let repository = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
-    let causation = Causation::root("integration");
+    let command_id = CommandId::generate();
+    let causation = root(command_id);
     let report = executor
-        .execute_with_metadata(&"accepted".into(), record("first", 0), causation.event_metadata())
+        .execute(&"accepted".into(), command_id, record("first", 0))
         .await
         .unwrap();
     assert_eq!(report.events.iter().map(|event| event.sequence).collect::<Vec<_>>(), [1]);
@@ -188,18 +197,22 @@ async fn planned_work_publishes_atomically_and_rejections_write_nothing() {
         json!({
             "command_id": causation.command_id.to_string(),
             "correlation_id": causation.correlation_id.to_string(),
-            "causation_id": causation.causation_id.to_string(),
         }),
-        "the core stamps the causation on every planned task"
+        "the core stamps the command and the chain on every planned task"
     );
 
     assert_eq!(
-        executor.execute(&"rejected".into(), Command::Reject).await,
+        executor
+            .execute(&"rejected".into(), CommandId::generate(), Command::Reject)
+            .await,
         Err(CommandError::Rejected(Rejected))
     );
     assert!(repository.events::<CommandAggregate>("rejected").await.unwrap().is_empty());
     assert!(repository.snapshot::<CommandAggregate>("rejected").await.unwrap().is_none());
-    executor.execute(&"accepted".into(), record("second", 1)).await.unwrap();
+    executor
+        .execute(&"accepted".into(), CommandId::generate(), record("second", 1))
+        .await
+        .unwrap();
     let rows: Vec<(String, i64, Value)> =
         sqlx::query_as("SELECT aggregate_id, aggregate_sequence, payload FROM transactional_outbox ORDER BY aggregate_sequence")
             .fetch_all(&db.pool)
@@ -216,8 +229,9 @@ async fn planned_work_publishes_atomically_and_rejections_write_nothing() {
     db.close().await;
 }
 
-/// What a report says: the id, the metadata and the ids and bodies of the tasks, or what became of the command.
-type Heard = (String, HashMap<String, String>, Result<Vec<(Uuid, Value)>, String>);
+/// What a report says: the aggregate id, the command id, the metadata and the ids and bodies of the tasks, or what became
+/// of the command.
+type Heard = (String, CommandId, CommandMetadata, Result<Vec<(Uuid, Value)>, String>);
 
 /// Notes every report.
 #[derive(Default)]
@@ -229,27 +243,31 @@ impl CommandObserver<CommandAggregate> for Reports {
             Outcome::Accepted { tasks } => Ok(tasks.iter().map(|task| (task.id(), task.payload().clone())).collect()),
             Outcome::Rejected(error) => Err(format!("rejected: {error}")),
             Outcome::Conflict => Err("conflict".to_owned()),
+            Outcome::Duplicate { sequence } => Err(format!("duplicate of event {sequence}")),
             Outcome::Unavailable => Err("unavailable".to_owned()),
         };
-        self.0
-            .lock()
-            .unwrap()
-            .push((report.aggregate_id.clone(), report.metadata.clone(), outcome));
+        self.0.lock().unwrap().push((
+            report.aggregate_id.clone(),
+            report.command_id,
+            report.metadata.clone(),
+            outcome,
+        ));
     }
 }
 
 #[tokio::test]
-async fn the_observer_reports_the_metadata_and_the_tasks_the_commit_stored() {
+async fn the_observer_reports_the_command_id_the_metadata_and_the_tasks_the_commit_stored() {
     let db = Database::new().await;
     let reports = Arc::new(Reports::default());
     let executor = planned_executor(&db.pool, 1).with_observer(reports.clone());
-    let causation = Causation::root("integration");
+    let (accepted_id, rejected_id) = (CommandId::generate(), CommandId::generate());
+    let metadata = CommandMetadata::default().with_entries([("tenant", "acme")]);
     executor
-        .execute_with_metadata(&"observed".into(), record("first", 0), causation.event_metadata())
+        .execute_with_metadata(&"observed".into(), accepted_id, record("first", 0), metadata.clone())
         .await
         .unwrap();
     assert_eq!(
-        executor.execute(&"observed".into(), Command::Reject).await,
+        executor.execute(&"observed".into(), rejected_id, Command::Reject).await,
         Err(CommandError::Rejected(Rejected))
     );
     let events = PostgresEventRepositoryWithOutbox::new(db.pool.clone())
@@ -262,14 +280,26 @@ async fn the_observer_reports_the_metadata_and_the_tasks_the_commit_stored() {
             .await
             .unwrap();
     let reports = std::mem::take(&mut *reports.0.lock().unwrap());
-    let [(id, metadata, accepted), rejected] = &reports[..] else {
+    let [(id, command_id, reported, accepted), rejected] = &reports[..] else {
         panic!("one report per command: {reports:?}");
     };
-    assert_eq!((id.as_str(), json!(metadata)), ("observed", events[0].metadata.clone()));
+    assert_eq!((id.as_str(), *command_id), ("observed", accepted_id));
+    assert_eq!(reported, &metadata);
+    assert_eq!(
+        json!(reported.entries()),
+        events[0].metadata,
+        "the entries are the event's metadata"
+    );
+    assert_eq!(events[0].command_id, accepted_id);
     assert_eq!(accepted, &Ok(outbox), "the report's tasks are the outbox rows of the commit");
     assert_eq!(
         rejected,
-        &("observed".to_owned(), HashMap::new(), Err("rejected: rejected".to_owned()))
+        &(
+            "observed".to_owned(),
+            rejected_id,
+            CommandMetadata::default(),
+            Err("rejected: rejected".to_owned())
+        )
     );
     db.close().await;
 }
@@ -278,17 +308,20 @@ async fn the_observer_reports_the_metadata_and_the_tasks_the_commit_stored() {
 async fn command_metadata_is_stored_with_the_event_and_defaults_to_an_empty_object() {
     let db = Database::new().await;
     let executor = executor::<CommandAggregate>(&db.pool, 1, ());
-    let metadata = HashMap::from([
-        ("command_id".to_owned(), "cmd-1".to_owned()),
-        ("source".to_owned(), "integration".to_owned()),
-    ]);
-    CommandExecutor::execute_with_metadata(&executor, &"metadata".into(), record("first", 0), metadata.clone())
+    // Keys that look like the framework's own are the application's data.
+    let metadata = CommandMetadata::default().with_entries([("command_id", "cmd-1"), ("source", "integration")]);
+    let first = CommandId::generate();
+    CommandExecutor::execute_with_metadata(&executor, &"metadata".into(), first, record("first", 0), metadata.clone())
         .await
         .unwrap();
-    executor.execute(&"metadata".into(), record("second", 1)).await.unwrap();
+    let second = CommandId::generate();
+    executor
+        .execute(&"metadata".into(), second, record("second", 1))
+        .await
+        .unwrap();
     assert_eq!(
         executor
-            .execute_with_metadata(&"metadata".into(), Command::Reject, metadata.clone())
+            .execute_with_metadata(&"metadata".into(), CommandId::generate(), Command::Reject, metadata.clone())
             .await,
         Err(CommandError::Rejected(Rejected))
     );
@@ -297,6 +330,14 @@ async fn command_metadata_is_stored_with_the_event_and_defaults_to_an_empty_obje
     assert_eq!(events.len(), 2, "a rejected command commits neither event nor metadata");
     assert_eq!(events[0].metadata, json!({"command_id": "cmd-1", "source": "integration"}));
     assert_eq!(events[1].metadata, json!({}));
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| (event.command_id, event.correlation_id))
+            .collect::<Vec<_>>(),
+        [(first, first), (second, second)],
+        "each event stores the id of its command, which starts its own chain"
+    );
     db.close().await;
 }
 
@@ -309,12 +350,9 @@ async fn parallel_commands_publish_the_tasks_of_their_own_decisions() {
         let executor = executor.clone();
         commands.spawn(async move {
             let id = format!("parallel-{index}");
-            let causation = Causation::root("parallel");
-            let report = executor
-                .execute_with_metadata(&id, record(&id, 0), causation.event_metadata())
-                .await
-                .unwrap();
-            (id, causation, report)
+            let command_id = CommandId::generate();
+            let report = executor.execute(&id, command_id, record(&id, 0)).await.unwrap();
+            (id, root(command_id), report)
         });
     }
     let repository = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
@@ -343,19 +381,31 @@ async fn configured_snapshot_interval_replays_snapshot_and_later_events() {
     let db = Database::new().await;
     let executor = executor::<CommandAggregate>(&db.pool, 2, ());
     let repository = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
-    executor.execute(&"snapshot".into(), record("first", 0)).await.unwrap();
+    executor
+        .execute(&"snapshot".into(), CommandId::generate(), record("first", 0))
+        .await
+        .unwrap();
     assert!(repository.snapshot::<CommandAggregate>("snapshot").await.unwrap().is_none());
-    executor.execute(&"snapshot".into(), record("second", 1)).await.unwrap();
+    executor
+        .execute(&"snapshot".into(), CommandId::generate(), record("second", 1))
+        .await
+        .unwrap();
     let snapshot = repository.snapshot::<CommandAggregate>("snapshot").await.unwrap().unwrap();
     assert_eq!(snapshot.last_sequence, 2);
     assert_eq!(snapshot.payload, json!({"values": ["first", "second"]}));
     // The third and fourth calls require state from the snapshot, then its tail.
-    executor.execute(&"snapshot".into(), record("third", 2)).await.unwrap();
+    executor
+        .execute(&"snapshot".into(), CommandId::generate(), record("third", 2))
+        .await
+        .unwrap();
     let store = EventSourcedStore::<_, CommandAggregate>::new(repository).with_snapshots(std::num::NonZeroUsize::new(2).unwrap());
     let context = store.load_aggregate("snapshot").await.unwrap();
     assert_eq!(context.last_sequence, 3);
     assert_eq!(context.aggregate.values, vec!["first", "second", "third"]);
-    executor.execute(&"snapshot".into(), record("fourth", 3)).await.unwrap();
+    executor
+        .execute(&"snapshot".into(), CommandId::generate(), record("fourth", 3))
+        .await
+        .unwrap();
     let snapshot = PostgresEventRepositoryWithOutbox::new(db.pool.clone())
         .snapshot::<CommandAggregate>("snapshot")
         .await
@@ -375,7 +425,9 @@ async fn the_constructor_needs_no_connection_and_closed_pool_errors_remain_unava
     assert_eq!(pool.size(), 0);
     pool.close().await;
     assert_eq!(
-        executor.execute(&"unused".into(), record("value", 0)).await,
+        executor
+            .execute(&"unused".into(), CommandId::generate(), record("value", 0))
+            .await,
         Err(CommandError::Unavailable)
     );
 }
@@ -418,19 +470,19 @@ impl Decide<CappedAggregate> for String {
 async fn rules_decide_and_the_metadata_is_stored_with_every_event() {
     let db = Database::new().await;
     let executor = executor::<CappedAggregate>(&db.pool, 10, Cap(2));
-    let metadata = HashMap::from([("source".to_owned(), "test".to_owned())]);
+    let metadata = CommandMetadata::default().with_entries([("source", "test")]);
     for value in ["first", "second"] {
         executor
-            .execute_with_metadata(&"capped".into(), value.into(), metadata.clone())
+            .execute_with_metadata(&"capped".into(), CommandId::generate(), value.into(), metadata.clone())
             .await
             .unwrap();
     }
     assert_eq!(
-        CommandExecutor::execute(&executor, &"capped".into(), "third".into()).await,
+        CommandExecutor::execute(&executor, &"capped".into(), CommandId::generate(), "third".into()).await,
         Err(CommandError::Rejected(Rejected)),
         "the cap from the rules rejects the third value"
     );
-    CommandExecutor::execute(&executor, &"other".into(), "first".into())
+    CommandExecutor::execute(&executor, &"other".into(), CommandId::generate(), "first".into())
         .await
         .unwrap();
     let repository = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
@@ -455,7 +507,11 @@ async fn aggregate_locks_accept_forty_parallel_commands_without_conflicts() {
     let mut commands = tokio::task::JoinSet::new();
     for index in 0..40 {
         let executor = executor.clone();
-        commands.spawn(async move { executor.execute(&"hot".into(), format!("v{index}")).await });
+        commands.spawn(async move {
+            executor
+                .execute(&"hot".into(), CommandId::generate(), format!("v{index}"))
+                .await
+        });
     }
     while let Some(result) = commands.join_next().await {
         assert!(result.unwrap().is_ok(), "without a conflict there is nothing to retry");
@@ -481,7 +537,10 @@ async fn two_executors_with_their_own_locks_meet_only_in_the_database() {
     let mut commands = tokio::task::JoinSet::new();
     for index in 0..40 {
         let node = nodes[index % 2].clone();
-        commands.spawn(async move { node.execute(&"shared".into(), format!("v{index}")).await });
+        commands.spawn(async move {
+            node.execute(&"shared".into(), CommandId::generate(), format!("v{index}"))
+                .await
+        });
     }
     let mut accepted = 0;
     while let Some(result) = commands.join_next().await {
@@ -568,11 +627,9 @@ async fn rules_that_are_not_clone_serve_the_executor_which_commits_event_snapsho
     let db = Database::new().await;
     let decided = Arc::new(AtomicUsize::new(0));
     let executor = executor::<Counted>(&db.pool, 1, Counter(decided.clone())).with_task_planner(CountedTasks);
-    let causation = Causation::root("integration");
-    let report = executor
-        .execute_with_metadata(&"core".into(), "accepted".into(), causation.event_metadata())
-        .await
-        .unwrap();
+    let command_id = CommandId::generate();
+    let causation = root(command_id);
+    let report = executor.execute(&"core".into(), command_id, "accepted".into()).await.unwrap();
     assert_eq!(decided.load(Ordering::SeqCst), 1);
     let repository = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
     let events = repository.events::<Counted>("core").await.unwrap();
@@ -606,11 +663,18 @@ mod contracts {
             self.loads.fetch_add(1, Ordering::SeqCst);
             self.inner.load_aggregate(id).await
         }
+        async fn sequence_of_command(
+            &self,
+            id: &str,
+            command_id: CommandId,
+        ) -> Result<Option<usize>, cqrsx::journal::PersistenceError> {
+            self.inner.sequence_of_command(id, command_id).await
+        }
         async fn commit(
             &self,
             events: Vec<Delta>,
             context: Self::Context,
-            metadata: HashMap<String, String>,
+            stamp: EventStamp,
             tasks: &[NewTask],
         ) -> Result<Vec<EventEnvelope<Ledger>>, cqrsx::journal::PersistenceError> {
             let attempt = self.commits.fetch_add(1, Ordering::SeqCst);
@@ -620,7 +684,7 @@ mod contracts {
                     .await
                     .unwrap();
             }
-            let result = self.inner.commit(events, context, metadata, tasks).await?;
+            let result = self.inner.commit(events, context, stamp, tasks).await?;
             if self.mode == 1 {
                 return Err(cqrsx::journal::PersistenceError::Connection(
                     "response lost after real commit".into(),
@@ -635,8 +699,13 @@ mod contracts {
     }
 
     use super::*;
+    /// E4: a unique index that is none of the journal's own, broken by a write, is a conflict as any other: the write
+    /// leaves nothing behind (no event, no snapshot, no task) and the command answers `Conflict` once its attempts are
+    /// used up, with or without a snapshot in the write.
     #[tokio::test]
-    async fn unrelated_unique_violations_are_technical_and_never_retry_commands() {
+    async fn an_unrelated_unique_index_on_events_conflicts_the_command_after_its_attempts() {
+        use cqrsx::command::{CommandError, executor::StoreCommandExecutor, retry::AggregateConflictRetryPolicy};
+        let retry = || AggregateConflictRetryPolicy::try_new(3, Duration::ZERO, Duration::ZERO, 0.0).unwrap();
         let db = Database::new().await;
         sqlx::query("CREATE UNIQUE INDEX unrelated_unique ON events (event_type)")
             .execute(&db.pool)
@@ -647,10 +716,11 @@ mod contracts {
         let before = database_state(&db.pool).await;
         assert!(matches!(
             repo.persist::<Ledger>(&[event_for("b", 1, 2)], None).await,
-            Err(PersistenceError::Unexpected(_))
+            Err(PersistenceError::Conflict)
         ));
         assert_eq!(database_state(&db.pool).await, before);
-        use cqrsx::command::{CommandError, executor::StoreCommandExecutor};
+
+        // The plain repository: every attempt loads, commits and conflicts.
         let loads = Arc::new(AtomicUsize::new(0));
         let commits = Arc::new(AtomicUsize::new(0));
         let executor = StoreCommandExecutor::new(
@@ -663,16 +733,30 @@ mod contracts {
                 durable: Arc::default(),
             },
             (),
-            Default::default(),
+            retry(),
             cqrsx::command::locks::LockLimits::default(),
         );
         assert!(matches!(
-            executor.execute(&"command".into(), 2).await,
-            Err(CommandError::Unavailable)
+            executor.execute(&"command".into(), CommandId::generate(), 2).await,
+            Err(CommandError::Conflict)
         ));
-        assert_eq!(loads.load(Ordering::SeqCst), 1);
-        assert_eq!(commits.load(Ordering::SeqCst), 1);
+        assert_eq!(loads.load(Ordering::SeqCst), 3);
+        assert_eq!(commits.load(Ordering::SeqCst), 3);
         assert_eq!(database_state(&db.pool).await, before);
+
+        // The outbox repository, the write of the framework: without a snapshot (the event is skipped and counted), then
+        // with one in every write (the statement fails and the snapshot goes back with the event).
+        for snapshot_every in [1_000, 1] {
+            let executor = executor_with::<Ledger>(&db.pool, snapshot_every, retry(), ());
+            assert!(
+                matches!(
+                    executor.execute(&"command".into(), CommandId::generate(), 2).await,
+                    Err(CommandError::Conflict)
+                ),
+                "a snapshot every {snapshot_every}"
+            );
+            assert_eq!(database_state(&db.pool).await, before, "a snapshot every {snapshot_every}");
+        }
         db.close().await;
     }
 
@@ -705,7 +789,7 @@ mod contracts {
             );
             if mode == 2 {
                 let id = id.clone();
-                let task = tokio::spawn(async move { executor.execute(&id, 10).await });
+                let task = tokio::spawn(async move { executor.execute(&id, CommandId::generate(), 10).await });
                 tokio::time::timeout(Duration::from_secs(10), durable.notified())
                     .await
                     .unwrap();
@@ -718,7 +802,9 @@ mod contracts {
                         .is_cancelled()
                 );
             } else {
-                let result = executor.execute(&id, if mode == 0 { -7 } else { 10 }).await;
+                let result = executor
+                    .execute(&id, CommandId::generate(), if mode == 0 { -7 } else { 10 })
+                    .await;
                 if mode == 0 {
                     assert!(matches!(result, Err(CommandError::Rejected(Rejected))));
                 } else {

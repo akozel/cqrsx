@@ -18,7 +18,7 @@ const trace = useTraceStore()
 const { t } = useI18n()
 const onlyConcert = ref(false)
 const onlyFan = ref(false)
-/** Cards opened by a click: the raw payload + metadata. */
+/** Cards opened by a click: the ids, the instant, the raw payload and the application's metadata. */
 const opened = ref(new Set<string>())
 function toggle(key: string) {
   const next = new Set(opened.value)
@@ -72,9 +72,9 @@ const chips = (row: EventRow) =>
             row.aggregate_id === session.concertId &&
             row.sequence === timeMachine.sequence,
           'ring-1 ring-neon-violet':
-            trace.correlationId !== null && row.metadata.correlation_id === trace.correlationId,
+            trace.correlationId !== null && row.correlation_id === trace.correlationId,
         }"
-        @mouseenter="trace.set(row.metadata.correlation_id, row.aggregate_id)"
+        @mouseenter="trace.set(row.correlation_id, row.aggregate_id)"
         @mouseleave="trace.clear()"
         @click="toggle(xray.eventKey(row))"
       >
@@ -101,7 +101,17 @@ const chips = (row: EventRow) =>
           >
         </span>
         <pre v-if="opened.has(xray.eventKey(row))" class="xray-json basis-full">{{
-          JSON.stringify({ payload: row.payload, metadata: row.metadata }, null, 2)
+          JSON.stringify(
+            {
+              command_id: row.command_id,
+              correlation_id: row.correlation_id,
+              recorded_at: row.recorded_at,
+              payload: row.payload,
+              metadata: row.metadata,
+            },
+            null,
+            2,
+          )
         }}</pre>
       </li>
     </TransitionGroup>
