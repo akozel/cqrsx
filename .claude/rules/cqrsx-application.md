@@ -7,7 +7,7 @@ paths:
 
 How application code uses cqrsx: its modules, aggregates, tasks, command ids, events and metadata, and entry points.
 The demo follows these rules; a rule marked *checked* is enforced by the named test of
-`demo/back-end/tests/architecture.rs`. A decision about how an application uses cqrsx is written here as a rule in the
+`demo/encore/back-end/tests/architecture.rs`. A decision about how an application uses cqrsx is written here as a rule in the
 same change, and a changed decision edits its rule. Rust code style is `.claude/rules/rust-style.md`.
 
 ## Modules and layers

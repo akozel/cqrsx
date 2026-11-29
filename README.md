@@ -5,17 +5,24 @@ It provides aggregates and command handling, event and snapshot persistence,
 projections, a transactional outbox, and a durable task queue with retries.
 PostgreSQL stores data, and Tokio runs background tasks.
 
-The workspace has four crates: the core [`cqrsx`](cqrsx/README.md), the framework
-[`cqrsx-framework`](cqrsx-framework/README.md), which assembles an application from the core's components over the
-stores, the derive macros [`cqrsx-macros`](cqrsx-macros/README.md) and the test fixtures of the workspace. The first
-three are published on crates.io under one version. What each holds, the rules of their boundaries and how they are
-published are in [Crates and their boundaries](doc/crates.md).
+| Directory | What |
+|---|---|
+| [`doc/`](doc/) | the documentation of the library: architecture and naming, crates, an application step by step, guarantees, how the mechanisms work |
+| [`cqrsx/`](cqrsx/) | the library, a Cargo workspace of four crates |
+| [`demo/`](demo/README.md) | the demo projects, applications on the library, each a Cargo workspace of its own |
 
-Where to start: the [quick start](cqrsx-framework/README.md#quick-start) of the framework, the rules of an application in
-the [core's README](cqrsx/README.md), an application step by step in the [typical scenario](doc/typical_scenario.md),
-the components and their names in [Components and terminology](doc/components.md), how a command, an event and a task
-travel through the framework in the pages [command path](doc/command-path.html), [read path](doc/read-path.html) and
-[task path](doc/task-path.html), and a complete application in [`demo/`](demo/README.md).
+The library has four crates: the core [`cqrsx-core`](cqrsx/cqrsx-core/README.md), the framework
+[`cqrsx-framework`](cqrsx/cqrsx-framework/README.md), which assembles an application from the core's components over
+the stores, the derive macros [`cqrsx-macros`](cqrsx/cqrsx-macros/README.md) and the test fixtures of the workspace.
+The first three are published on crates.io under one version. What each holds, the rules of their boundaries and how
+they are published are in [Crates and their boundaries](doc/crates.md).
+
+Where to start: the [quick start](cqrsx/cqrsx-framework/README.md#quick-start) of the framework, the rules of an
+application in the [core's README](cqrsx/cqrsx-core/README.md), an application step by step in the
+[typical scenario](doc/typical_scenario.md), the components and their names in
+[Components and terminology](doc/components.md), how a command, an event and a task travel through the framework in the
+pages [command path](doc/command-path.html), [read path](doc/read-path.html) and [task path](doc/task-path.html), and
+complete applications in [`demo/`](demo/README.md).
 
 ## Requirements
 
@@ -24,7 +31,7 @@ travel through the framework in the pages [command path](doc/command-path.html),
   Integration tests use `testcontainers` and require access to the Podman API socket.
 - `cargo-llvm-cov` for test coverage.
 
-Run all commands below from the root of the `event-sourcing` repository.
+Run all commands below from `cqrsx/`, the library's workspace; the demo projects have their own (`demo/README.md`).
 
 ## Build and run locally
 
@@ -50,7 +57,7 @@ podman compose up -d postgres
 delegates to an external Compose provider; install `podman-compose` and make sure
 it is available on your `PATH`.
 
-Compose creates the `cqrsx` database and applies the event-store, outbox and
+Compose (`cqrsx/compose.yaml`) creates the `cqrsx` database and applies the event-store, outbox and
 projection-checkpoint schemas of `cqrsx-framework/sql` when starting with a fresh volume. Use this connection URL:
 
 ```text
@@ -91,7 +98,7 @@ MongoDB `8.2` containers for the tests of the framework's `projections-mongodb` 
 
 The commands CI runs (formatting, clippy with and without features, the documentation and its links, the full suite
 with the CI's parallelism and seed, every crate and every feature of the framework on its own, coverage) are listed
-once, in [`CLAUDE.md`](CLAUDE.md#commands); run them from the root of the repository.
+once, in [`CLAUDE.md`](CLAUDE.md#commands); run them from `cqrsx/`.
 
 ## Code coverage
 
@@ -104,7 +111,7 @@ cargo install cargo-llvm-cov --locked
 
 CI requires **97%** line coverage for the workspace and for the core, the stores and the framework on their own; the
 coverage commands are in the same list. They need the Podman API socket configured in the Tests section. Add
-`--html --open` to one of them to browse the report (`target/llvm-cov/html/index.html`).
+`--html --open` to one of them to browse the report (`cqrsx/target/llvm-cov/html/index.html`).
 
 ## License
 

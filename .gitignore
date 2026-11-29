@@ -1,19 +1,19 @@
-# Rust build and coverage artifacts
-/target/
+# Rust build and coverage artifacts: the `target/` of every workspace, the library's and each demo project's
+target/
 **/*.rs.bk
 *.profraw
 *.profdata
-/coverage/
-/lcov.info
-/cobertura.xml
+/cqrsx/coverage/
+/cqrsx/lcov.info
+/cqrsx/cobertura.xml
 
 # Local environment
 .env
 .env.*
 !.env.example
 
-# Load-test results (demo/load/run.sh)
-/demo/load/results/
+# Load-test results (demo/encore/load/run.sh)
+/demo/encore/load/results/
 
 # Editors and operating systems
 .idea/

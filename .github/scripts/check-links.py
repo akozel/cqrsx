@@ -4,8 +4,8 @@
 Every relative link in a tracked `.md` or `.html` file must lead to a tracked file or directory, and an anchor to a
 heading (Markdown) or an `id` (HTML) of its target. A link into an untracked path, such as the ignored `doc/backlog/`,
 is broken: a clone of the repository has no such path. A link into the repository's main branch on GitHub (the
-`repository` of the root `Cargo.toml`, then `/blob/main/` for a file, `/tree/main/` for a directory) is checked the same
-way against the working tree. Other external links (`https:`, `mailto:` and the like) are not checked.
+`repository` of the library's `cqrsx/Cargo.toml`, then `/blob/main/` for a file, `/tree/main/` for a directory) is checked
+the same way against the working tree. Other external links (`https:`, `mailto:` and the like) are not checked.
 
 The documentation of a published crate (its `README.md` and the doc comments of its `src`) is also its page on docs.rs,
 which has no other file of the repository: there a link to another file is a link on GitHub main, never a relative one.
@@ -14,6 +14,7 @@ Locally a new file not yet added counts as tracked and a deleted one as gone, so
 from anywhere inside the repository: `python3 .github/scripts/check-links.py`. Exit code 1 lists the broken links.
 """
 
+import fnmatch
 import html
 import posixpath
 import re
@@ -22,8 +23,10 @@ import sys
 import tomllib
 from pathlib import Path
 
+# The library's workspace, whose members are the crates.
+LIBRARY = "cqrsx"
 # Application sources that happen to be HTML, not documentation: their links are web paths of the application.
-NOT_DOCUMENTATION = {"demo/front-end/index.html"}
+NOT_DOCUMENTATION = "demo/*/front-end/index.html"
 
 MARKDOWN_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^()\s>]+(?:\([^()\s]*\))?[^()\s>]*)>?(?:\s+\"[^\"]*\")?\s*\)")
 MARKDOWN_REFERENCE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$", re.MULTILINE)
@@ -38,18 +41,18 @@ DOC_COMMENT = re.compile(r"^\s*//[/!] ?(.*)$")
 
 def repository_links(root: Path) -> dict[str, str]:
     """The prefixes of the links into the main branch on GitHub, and what each must lead to."""
-    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    manifest = tomllib.loads((root / LIBRARY / "Cargo.toml").read_text(encoding="utf-8"))
     repository = manifest["workspace"]["package"]["repository"].rstrip("/")
     return {f"{repository}/blob/main/": "file", f"{repository}/tree/main/": "directory"}
 
 
 def published_crates(root: Path) -> list[str]:
-    """The directories of the workspace's crates that crates.io publishes: those without `publish = false`."""
-    manifest = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+    """The directories of the library's crates that crates.io publishes: those without `publish = false`."""
+    manifest = tomllib.loads((root / LIBRARY / "Cargo.toml").read_text(encoding="utf-8"))
     return [
-        member
+        f"{LIBRARY}/{member}"
         for member in manifest["workspace"]["members"]
-        if tomllib.loads((root / member / "Cargo.toml").read_text(encoding="utf-8"))["package"].get("publish", True)
+        if tomllib.loads((root / LIBRARY / member / "Cargo.toml").read_text(encoding="utf-8"))["package"].get("publish", True)
     ]
 
 
@@ -143,7 +146,9 @@ def main() -> int:
     directories = tracked_directories(files)
     on_github = repository_links(root)
     crates = published_crates(root)
-    documents = sorted(path for path in files if path.endswith((".md", ".html")) and path not in NOT_DOCUMENTATION)
+    documents = sorted(
+        path for path in files if path.endswith((".md", ".html")) and not fnmatch.fnmatch(path, NOT_DOCUMENTATION)
+    )
     crate_pages = {f"{crate}/README.md" for crate in crates}
     crate_sources = sorted(
         path for path in files if path.endswith(".rs") and any(path.startswith(f"{crate}/src/") for crate in crates)
