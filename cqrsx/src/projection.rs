@@ -5,8 +5,6 @@ pub mod checkpoint;
 pub mod processor;
 pub mod runtime;
 
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
     domain::{aggregate::Aggregate, event::EventEnvelope},
     journal::PersistenceError,
@@ -86,13 +84,13 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::journal::store::tests::TestAggregate;
+    use crate::journal::store::tests::Counter;
 
     struct Unnamed;
 
     #[async_trait]
-    impl EventHandler<TestAggregate> for Unnamed {
-        async fn handle(&self, _: &str, _: &[EventEnvelope<TestAggregate>]) -> Result<(), PersistenceError> {
+    impl EventHandler<Counter> for Unnamed {
+        async fn handle(&self, _: &str, _: &[EventEnvelope<Counter>]) -> Result<(), PersistenceError> {
             Ok(())
         }
     }
@@ -102,12 +100,12 @@ mod tests {
     struct Counting(std::sync::atomic::AtomicUsize);
 
     #[async_trait]
-    impl EventHandler<TestAggregate> for Counting {
+    impl EventHandler<Counter> for Counting {
         fn name(&self) -> String {
             "counting".into()
         }
 
-        async fn handle(&self, _: &str, _: &[EventEnvelope<TestAggregate>]) -> Result<(), PersistenceError> {
+        async fn handle(&self, _: &str, _: &[EventEnvelope<Counter>]) -> Result<(), PersistenceError> {
             match self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
                 0 => Ok(()),
                 _ => Err(PersistenceError::Conflict),
@@ -118,8 +116,8 @@ mod tests {
     #[tokio::test]
     async fn a_shared_handler_delegates_name_and_handling_to_the_one_instance() {
         let shared = Arc::new(Counting::default());
-        let erased: Arc<dyn EventHandler<TestAggregate>> = shared.clone();
-        let boxed: Vec<Box<dyn EventHandler<TestAggregate>>> = vec![Box::new(erased.clone()), Box::new(shared.clone())];
+        let erased: Arc<dyn EventHandler<Counter>> = shared.clone();
+        let boxed: Vec<Box<dyn EventHandler<Counter>>> = vec![Box::new(erased.clone()), Box::new(shared.clone())];
         assert_eq!(boxed.iter().map(|h| h.name()).collect::<Vec<_>>(), ["counting", "counting"]);
         boxed[0].handle("id", &[]).await.unwrap();
         assert!(matches!(boxed[1].handle("id", &[]).await, Err(PersistenceError::Conflict)));
@@ -128,7 +126,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_default_name_is_the_concrete_type_name_also_behind_a_box() {
-        let boxed: Box<dyn EventHandler<TestAggregate>> = Box::new(Unnamed);
+        let boxed: Box<dyn EventHandler<Counter>> = Box::new(Unnamed);
         boxed.handle("id", &[]).await.unwrap();
         assert_eq!(Unnamed.name(), std::any::type_name::<Unnamed>());
         assert_eq!(boxed.name(), std::any::type_name::<Unnamed>());

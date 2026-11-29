@@ -1,5 +1,3 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 //! The checks of [`TestFramework`](crate::testing::framework::TestFramework): a failed check panics (`# Panics` of each method).
 #![allow(
     clippy::unwrap_used,
@@ -9,7 +7,73 @@
 use crate::domain::aggregate::Aggregate;
 use std::fmt;
 
-/// Validation object for the `TestFramework` package.
+/// The decision of the command a [`TestFramework`](crate::testing::framework::TestFramework) test ran: one event or
+/// the rejection, and the checks of it.
+///
+/// # Examples
+/// ```
+/// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::Events};
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Default, Serialize, Deserialize)]
+/// # struct Concert {
+/// #     booked: Vec<String>,
+/// # }
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// # enum ConcertEvent {
+/// #     SeatBooked { seat: String },
+/// # }
+/// # impl Events for ConcertEvent {
+/// #     fn event_type(&self) -> &'static str {
+/// #         "SeatBooked"
+/// #     }
+/// #     fn event_version(&self) -> &'static str {
+/// #         "1.0"
+/// #     }
+/// # }
+/// # struct BookSeat {
+/// #     seat: String,
+/// # }
+/// # #[derive(Debug, PartialEq, thiserror::Error)]
+/// # #[error("seat {0} is already booked")]
+/// # struct SeatTaken(String);
+/// # impl Aggregate for Concert {
+/// #     const TYPE: &'static str = "concert";
+/// #     type Id = String;
+/// #     type Command = BookSeat;
+/// #     type Event = ConcertEvent;
+/// #     type Rejection = SeatTaken;
+/// #     type Rules = ();
+/// #     fn apply(&mut self, event: ConcertEvent) {
+/// #         let ConcertEvent::SeatBooked { seat } = event;
+/// #         self.booked.push(seat);
+/// #     }
+/// # }
+/// # impl Decide<Concert> for BookSeat {
+/// #     fn decide(self, concert: &Concert, _: &()) -> Result<ConcertEvent, SeatTaken> {
+/// #         if concert.booked.contains(&self.seat) {
+/// #             return Err(SeatTaken(self.seat));
+/// #         }
+/// #         Ok(ConcertEvent::SeatBooked { seat: self.seat })
+/// #     }
+/// # }
+/// # fn booked(seat: &str) -> ConcertEvent {
+/// #     ConcertEvent::SeatBooked { seat: seat.into() }
+/// # }
+/// # fn book(seat: &str) -> BookSeat {
+/// #     BookSeat { seat: seat.into() }
+/// # }
+/// use cqrsx::testing::framework::TestFramework;
+///
+/// let test = || TestFramework::<Concert>::new(()).given(vec![booked("A1")]);
+///
+/// test().when(book("A2")).then_expect_event(&booked("A2"));
+/// test().when(book("A1")).then_expect_error(&SeatTaken("A1".into()));
+/// test().when(book("A1")).then_expect_error_message("seat A1 is already booked");
+///
+/// // Any other check of the decision.
+/// let decision = test().when(book("A3")).into_result();
+/// assert!(matches!(decision, Ok(ConcertEvent::SeatBooked { seat }) if seat == "A3"));
+/// ```
 #[must_use = "the result is checked only by a `then_expect_*` method"]
 pub struct AggregateResultValidator<A>
 where
@@ -28,317 +92,37 @@ impl<A: Aggregate> fmt::Debug for AggregateResultValidator<A> {
 }
 
 impl<A: Aggregate> AggregateResultValidator<A> {
-    /// Verifies that the command decided the expected event.
+    /// Checks that the command decided `expected_event`.
     ///
     /// # Panics
     ///
     /// When the command was rejected or decided another event: the check failed.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyCommands;
-    /// # use example::MyEvents;
-    /// # use example::MyService;
-    /// # async fn test() {
-    /// use cqrsx::testing::framework::TestFramework;
-    ///
-    /// let validator = TestFramework::<MyAggregate>::new(MyService)
-    ///     .given_no_previous_events()
-    ///     .when(MyCommands::DoSomething);
-    ///
-    /// validator.then_expect_event(&MyEvents::SomethingWasDone);
-    /// # }
-    /// ```
     pub fn then_expect_event(self, expected_event: &A::Event) {
-        let event = self.result.unwrap_or_else(|err| {
-            panic!("expected success, received aggregate error: '{err}'");
-        });
-        assert_eq!(&event, expected_event, "the command decided another event");
+        match self.result {
+            Ok(event) => assert_eq!(&event, expected_event, "the command decided another event"),
+            Err(rejection) => panic!("the command was rejected instead of deciding an event: {rejection}"),
+        }
     }
 
-    /// Verifies that the command was rejected with an error whose message is `error_message`.
+    /// Checks that the command was rejected and that the rejection displays as `error_message`: for rejections that
+    /// are not `PartialEq`.
     ///
     /// # Panics
     ///
     /// When the command decided an event or was rejected with another message: the check failed.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyCommands;
-    /// # use example::MyEvents;
-    /// # use example::MyService;
-    /// use cqrsx::testing::framework::TestFramework;
-    ///
-    /// let validator = TestFramework::<MyAggregate>::new(MyService)
-    ///     .given_no_previous_events()
-    ///     .when(MyCommands::BadCommand);
-    ///
-    /// validator.then_expect_error_message("the expected error message");
-    /// ```
     pub fn then_expect_error_message(self, error_message: &str) {
-        match self.result {
-            Ok(event) => {
-                panic!("expected error, received event: '{event:?}'");
-            }
-            Err(err) => assert_eq!(
-                err.to_string(),
-                error_message,
-                "the command was rejected with another message"
-            ),
-        }
+        let rejection = match self.result {
+            Ok(event) => panic!("the command decided {event:?} instead of being rejected"),
+            Err(rejection) => rejection,
+        };
+        assert_eq!(
+            rejection.to_string(),
+            error_message,
+            "the command was rejected with another message"
+        );
     }
 
-    /// Returns the internal error payload for validation by the user.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyCommands;
-    /// # use example::MyEvents;
-    /// # use example::MyService;
-    /// # use example::MyUserError;
-    /// use cqrsx::testing::framework::TestFramework;
-    ///
-    /// let validator = TestFramework::<MyAggregate>::new(MyService)
-    ///     .given_no_previous_events()
-    ///     .when(MyCommands::BadCommand);
-    ///
-    /// let expected = MyUserError("the expected error message".to_string());
-    /// assert_eq!(expected,validator.into_result().unwrap_err());
-    /// ```
+    /// The decision itself, for a check the other methods do not make.
     pub fn into_result(self) -> Result<A::Event, A::Rejection> {
         self.result
     }
@@ -347,121 +131,23 @@ impl<A: Aggregate> AggregateResultValidator<A> {
         Self { result }
     }
 }
+
 impl<A> AggregateResultValidator<A>
 where
     A: Aggregate,
     A::Rejection: PartialEq,
 {
-    /// Verifies that the result is the expected error.
+    /// Checks that the command was rejected with `expected_error`; available when the rejection is `PartialEq`.
     ///
     /// # Panics
     ///
     /// When the command decided an event or was rejected with another error: the check failed.
-    ///
-    /// > Note that the configured Error *must* implement `std::cmp::PartialEq`.
-    ///
-    /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
-    /// # }
-    /// #
-    /// # impl Events for MyEvents {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
-    /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
-    /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
-    /// #         }
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
-    /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyCommands;
-    /// # use example::MyEvents;
-    /// # use example::MyService;
-    /// # use example::MyUserError;
-    /// use cqrsx::testing::framework::TestFramework;
-    ///
-    /// let validator = TestFramework::<MyAggregate>::new(MyService)
-    ///     .given_no_previous_events()
-    ///     .when(MyCommands::BadCommand);
-    ///
-    /// let expected = MyUserError("the expected error message".to_string());
-    /// validator.then_expect_error(&expected);
-    /// ```
     pub fn then_expect_error(self, expected_error: &A::Rejection) {
-        match self.result {
-            Ok(event) => {
-                panic!("expected error, received event: '{event:?}'");
-            }
-            Err(err) => {
-                assert_eq!(&err, expected_error, "the command was rejected with another error");
-            }
-        }
+        let rejection = match self.result {
+            Ok(event) => panic!("the command decided {event:?} instead of being rejected"),
+            Err(rejection) => rejection,
+        };
+        assert_eq!(&rejection, expected_error, "the command was rejected with another error");
     }
 }
 
@@ -472,7 +158,7 @@ mod contract_tests {
     use crate::domain::command::Decide;
 
     #[test]
-    #[should_panic(expected = "expected error, received event")]
+    #[should_panic(expected = "instead of being rejected")]
     fn typed_error_validator_rejects_success() {
         AggregateResultValidator::<Ledger>::new(Ok(Delta(0))).then_expect_error(&Rejected);
     }

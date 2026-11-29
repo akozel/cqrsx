@@ -7,8 +7,6 @@ pub mod store;
 pub mod upcaster;
 pub mod wakeup;
 
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::{
     domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     task::NewTask,
@@ -34,14 +32,13 @@ pub trait AggregateStore<A>: Send + Sync
 where
     A: Aggregate,
 {
-    /// Provides the current state of an aggregate along with surrounding context.
-    /// This is used by the command executor (`StoreCommandExecutor`) when loading
-    /// an aggregate in order to handle incoming commands.
+    /// What a load hands the command executor (`StoreCommandExecutor`): the committed state and what the store needs
+    /// back to commit on top of it.
     type Context: AggregateContext<A>;
 
-    /// Load all events for a particular `aggregate_id`
+    /// Every committed event of `aggregate_id`, in order, upcast and decoded.
     fn load_events(&self, aggregate_id: &str) -> impl Future<Output = Result<Vec<EventEnvelope<A>>, PersistenceError>> + Send;
-    /// Load aggregate at current state
+    /// The committed state of `aggregate_id`: the snapshot, if any, and the events after it.
     fn load_aggregate(&self, aggregate_id: &str) -> impl Future<Output = Result<Self::Context, PersistenceError>> + Send;
     /// The sequence of the event the command `command_id` committed on the aggregate, if it committed one.
     ///
@@ -52,8 +49,8 @@ where
         aggregate_id: &str,
         command_id: CommandId,
     ) -> impl Future<Output = Result<Option<usize>, PersistenceError>> + Send;
-    /// Commit new events and the tasks planned from them using the last committed aggregate context.
-    /// The tasks commit atomically with the events or the commit fails before writing anything; a task
+    /// Writes `events` and the tasks planned from them after the state `context` was loaded at, or fails if another
+    /// commit came first. The tasks commit atomically with the events or the commit fails before writing anything; a task
     /// never commits without an event. A store without an outbox refuses non-empty `tasks`. Every event of the commit gets
     /// `stamp`.
     fn commit(
@@ -65,15 +62,14 @@ where
     ) -> impl Future<Output = Result<Vec<EventEnvelope<A>>, PersistenceError>> + Send;
 }
 
-/// Returns the aggregate as well as the context around it.
-///
-/// This is used internally within an `AggregateStore` to persist an aggregate instance and events
-/// with its committed context. Command handling uses a separate working copy.
+/// The committed state of one aggregate as its store loaded it, with what the store needs to commit on top of it
+/// (its last sequence, for the optimistic check). A command decides on a borrow of the state, so a decision never
+/// changes the context.
 pub trait AggregateContext<A>
 where
     A: Aggregate,
 {
-    /// The aggregate instance with all state loaded.
+    /// The committed state.
     fn aggregate(&self) -> &A;
     /// The sequence of the event `command_id` committed, among the events this context was loaded from.
     ///
@@ -96,16 +92,16 @@ pub(crate) fn checked_counter_add(current: usize, count: usize) -> Result<usize,
 /// projection batch then carry them.
 #[derive(Debug, thiserror::Error)]
 pub enum PersistenceError {
-    /// Optimistic locking conflict occurred while committing and aggregate.
+    /// Another write came first: a commit after the loaded sequence, a view written after it was read.
     #[error("conflict with a concurrent write")]
     Conflict,
-    /// An error occurred connecting to the database.
+    /// The store could not be reached.
     #[error("{0}")]
     Connection(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
-    /// Error occurred while attempting to deserialize data.
+    /// Stored data does not decode into the current types (an event, a snapshot, a view).
     #[error("{0}")]
     Deserialization(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
-    /// An unexpected error occurred while accessing the database.
+    /// Any other failure of the store, or a violated invariant.
     #[error("{0}")]
     Unexpected(#[source] Box<dyn std::error::Error + Send + Sync + 'static>),
     /// A view document is behind the delivered events: it has applied `expected - 1` of its
@@ -120,11 +116,14 @@ pub enum PersistenceError {
     },
 }
 
+/// Wrong JSON (its syntax, or data that does not fit the type) does not decode; a read that failed or stopped short is
+/// a technical failure.
 impl From<serde_json::Error> for PersistenceError {
     fn from(err: serde_json::Error) -> Self {
-        match err.classify() {
-            serde_json::error::Category::Data | serde_json::error::Category::Syntax => Self::Deserialization(Box::new(err)),
-            serde_json::error::Category::Io | serde_json::error::Category::Eof => Self::Unexpected(Box::new(err)),
+        if err.is_syntax() || err.is_data() {
+            Self::Deserialization(Box::new(err))
+        } else {
+            Self::Unexpected(Box::new(err))
         }
     }
 }

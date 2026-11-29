@@ -137,26 +137,24 @@ impl<A: Aggregate> PartialEq for CommitReport<A> {
 /// The error of one attempt of a command.
 #[derive(Debug, thiserror::Error)]
 pub enum AttemptError<T: error::Error> {
-    /// A domain rule rejected the command; the payload is the aggregate domain error.
+    /// A rule of the aggregate refused the command: its rejection.
     #[error("{0}")]
     Rejected(T),
-    /// A command has been rejected due to a conflict with another command on the same aggregate
-    /// instance. This is handled by optimistic locking in systems backed by an RDBMS.
+    /// Another command of the aggregate committed after this attempt loaded it; the store's optimistic check
+    /// refused the write, and the executor may retry on the new state.
     #[error("aggregate conflict")]
     Conflict,
     /// The aggregate's journal already holds an event of this command id, number `sequence`; the attempt wrote and
     /// published nothing.
     #[error("command already applied as event {sequence}")]
     Duplicate { sequence: usize },
-    /// A error occurred while attempting to read or write from a database.
+    /// The store could not be reached ([`PersistenceError::Connection`]).
     #[error("{0}")]
     Connection(#[source] Box<dyn error::Error + Send + Sync + 'static>),
-    /// A deserialization error occurred due to invalid JSON.
+    /// Stored data or the decision did not convert to or from JSON ([`PersistenceError::Deserialization`]).
     #[error("{0}")]
     Deserialization(#[source] Box<dyn error::Error + Send + Sync + 'static>),
-    /// A technical error was encountered that prevented the command from being applied to the
-    /// aggregate. In general the accompanying message should be logged for investigation rather
-    /// than returned to the user.
+    /// Any other technical failure; its message goes to the log, the caller gets [`CommandError::Unavailable`].
     #[error("{0}")]
     Unexpected(#[source] Box<dyn error::Error + Send + Sync + 'static>),
     /// The aggregate decided, but the decision's tasks could not be planned; nothing was written.
@@ -176,12 +174,10 @@ impl<T: std::error::Error> From<PersistenceError> for AttemptError<T> {
     }
 }
 
+/// Classified as [`PersistenceError`] classifies it.
 impl<T: error::Error> From<serde_json::error::Error> for AttemptError<T> {
     fn from(err: serde_json::error::Error) -> Self {
-        match err.classify() {
-            serde_json::error::Category::Data | serde_json::error::Category::Syntax => Self::Deserialization(Box::new(err)),
-            serde_json::error::Category::Io | serde_json::error::Category::Eof => Self::Unexpected(Box::new(err)),
-        }
+        PersistenceError::from(err).into()
     }
 }
 

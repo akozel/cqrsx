@@ -1,10 +1,10 @@
 # cqrsx-macros
 
-Procedural macros for [cqrsx](../cqrsx/README.md). Each derive is re-exported by `cqrsx` next to the trait it
+Procedural macros for [cqrsx](https://github.com/akozel/cqrsx/blob/main/cqrsx/README.md). Each derive is re-exported by `cqrsx` next to the trait it
 implements (`cqrsx::domain::event::{Event, Events}`, `cqrsx::domain::command::{Command, Decide}`,
 `cqrsx::task::Task`, `cqrsx::domain::rejection::Rejection`, `cqrsx::worker::task_handler`), so one `use` brings
 the trait and its derive. The macro crate has no feature flags. Examples of the derives and handler together
-are in [`cqrsx-framework/tests/framework/modules.rs`](../cqrsx-framework/tests/framework/modules.rs).
+are in [`cqrsx-framework/tests/framework/modules.rs`](https://github.com/akozel/cqrsx/blob/main/cqrsx-framework/tests/framework/modules.rs).
 
 ## Events
 
@@ -33,11 +33,11 @@ override its code with `#[rejection(code = "...")]`.
 task, the optional `TaskCommand` (by value: the one command the handler runs, which `execute`
 consumes; a second one is refused at compile time), the optional context and dependencies supplied
 by type when the framework is built. The function returns a `TaskResult`. See the [handler
-guide](../doc/typical_scenario.md#task-handlers-policies-and-dependencies).
+guide](https://github.com/akozel/cqrsx/blob/main/doc/typical_scenario.md#task-handlers-policies-and-dependencies).
 
 ## Validation
 
 Invalid shapes and attributes produce compile errors. The precise requirements and expansion contracts
-are documented in [components](../doc/components.md) and the macro source; compile-fail doctests
+are documented in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md) and the macro source; compile-fail doctests
 and unit tests cover invalid inputs.
 Every entry point is one call of its expansion, a function over `proc_macro2` that the unit tests call directly.

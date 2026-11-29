@@ -3,6 +3,10 @@ members = ["cqrsx", "cqrsx-framework", "cqrsx-fixtures", "cqrsx-macros"]
 exclude = ["demo"]
 resolver = "3"
 
+[workspace.package]
+license = "Apache-2.0"
+repository = "https://github.com/akozel/cqrsx"
+
 # The versions the crates share; a crate adds its own `features` and `optional` on top.
 [workspace.dependencies]
 async-channel = "2.5.0"
@@ -10,7 +14,8 @@ async-trait = "0.1.92"
 axum = "0.8.9"
 chrono = { version = "0.4.45", features = ["serde"] }
 cqrsx = { path = "cqrsx", version = "0.1.0" }
-cqrsx-fixtures = { path = "cqrsx-fixtures", version = "0.1.0" }
+# No version: a dev-dependency by path alone, which `cargo publish` leaves out of the published crates.
+cqrsx-fixtures = { path = "cqrsx-fixtures" }
 cqrsx-macros = { path = "cqrsx-macros", version = "0.1.0" }
 futures = "0.3.34"
 log = "0.4.34"

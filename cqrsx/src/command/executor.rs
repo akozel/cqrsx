@@ -65,97 +65,66 @@ impl<A: Aggregate + 'static, S: AggregateStore<A>> StoreCommandExecutor<A, S> {
     /// over the journal in memory (`MemoryEventRepository` of `cqrsx::memory`, behind the feature `test-utils`); for
     /// production, the same store over a database repository.
     ///
-    /// ```rust
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
+    /// ```
+    /// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::Events};
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Clone, Default, Serialize, Deserialize)]
+    /// # struct Concert {
+    /// #     booked: Vec<String>,
     /// # }
-    /// #
-    /// # impl Events for MyEvents {
+    /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    /// # enum ConcertEvent {
+    /// #     SeatBooked { seat: String },
+    /// # }
+    /// # impl Events for ConcertEvent {
     /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
+    /// #         "SeatBooked"
     /// #     }
     /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
+    /// #         "1.0"
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
+    /// # #[derive(Clone)]
+    /// # struct BookSeat {
+    /// #     seat: String,
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
+    /// # #[derive(Debug, PartialEq, thiserror::Error)]
+    /// # #[error("seat {0} is already booked")]
+    /// # struct SeatTaken(String);
+    /// # impl Aggregate for Concert {
+    /// #     const TYPE: &'static str = "concert";
     /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
+    /// #     type Command = BookSeat;
+    /// #     type Event = ConcertEvent;
+    /// #     type Rejection = SeatTaken;
+    /// #     type Rules = ();
+    /// #     fn apply(&mut self, event: ConcertEvent) {
+    /// #         let ConcertEvent::SeatBooked { seat } = event;
+    /// #         self.booked.push(seat);
+    /// #     }
     /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
+    /// # impl Decide<Concert> for BookSeat {
+    /// #     fn decide(self, concert: &Concert, _: &()) -> Result<ConcertEvent, SeatTaken> {
+    /// #         if concert.booked.contains(&self.seat) {
+    /// #             return Err(SeatTaken(self.seat));
     /// #         }
+    /// #         Ok(ConcertEvent::SeatBooked { seat: self.seat })
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
+    /// # fn booked(seat: &str) -> ConcertEvent {
+    /// #     ConcertEvent::SeatBooked { seat: seat.into() }
     /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
+    /// # fn book(seat: &str) -> BookSeat {
+    /// #     BookSeat { seat: seat.into() }
     /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyService;
-    /// use cqrsx::command::executor::StoreCommandExecutor;
-    /// use cqrsx::command::locks::LockLimits;
-    /// use cqrsx::command::retry::AggregateConflictRetryPolicy;
-    /// use cqrsx::journal::store::EventSourcedStore;
-    /// use cqrsx::memory::event_repository::MemoryEventRepository;
+    /// use cqrsx::{
+    ///     command::{executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy},
+    ///     journal::store::EventSourcedStore,
+    ///     memory::event_repository::MemoryEventRepository,
+    /// };
     ///
-    /// let store = EventSourcedStore::<_, MyAggregate>::new(MemoryEventRepository::default());
-    /// let rules = MyService::default();
-    ///
-    /// let executor = StoreCommandExecutor::new(store, rules, AggregateConflictRetryPolicy::default(), LockLimits::default());
+    /// let store = EventSourcedStore::<_, Concert>::new(MemoryEventRepository::default());
+    /// let executor = StoreCommandExecutor::new(store, (), AggregateConflictRetryPolicy::default(), LockLimits::default());
     /// ```
     pub fn new(store: S, rules: A::Rules, retry_policy: AggregateConflictRetryPolicy, lock_limits: LockLimits) -> Self {
         Self {
@@ -210,99 +179,75 @@ where
     /// that starts a chain; see [`execute_with_metadata`](Self::execute_with_metadata).
     ///
     /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
+    /// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::Events};
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Clone, Default, Serialize, Deserialize)]
+    /// # struct Concert {
+    /// #     booked: Vec<String>,
     /// # }
-    /// #
-    /// # impl Events for MyEvents {
+    /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    /// # enum ConcertEvent {
+    /// #     SeatBooked { seat: String },
+    /// # }
+    /// # impl Events for ConcertEvent {
     /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
+    /// #         "SeatBooked"
     /// #     }
     /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
+    /// #         "1.0"
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
+    /// # #[derive(Clone)]
+    /// # struct BookSeat {
+    /// #     seat: String,
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
+    /// # #[derive(Debug, PartialEq, thiserror::Error)]
+    /// # #[error("seat {0} is already booked")]
+    /// # struct SeatTaken(String);
+    /// # impl Aggregate for Concert {
+    /// #     const TYPE: &'static str = "concert";
     /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
+    /// #     type Command = BookSeat;
+    /// #     type Event = ConcertEvent;
+    /// #     type Rejection = SeatTaken;
+    /// #     type Rules = ();
+    /// #     fn apply(&mut self, event: ConcertEvent) {
+    /// #         let ConcertEvent::SeatBooked { seat } = event;
+    /// #         self.booked.push(seat);
+    /// #     }
     /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
+    /// # impl Decide<Concert> for BookSeat {
+    /// #     fn decide(self, concert: &Concert, _: &()) -> Result<ConcertEvent, SeatTaken> {
+    /// #         if concert.booked.contains(&self.seat) {
+    /// #             return Err(SeatTaken(self.seat));
     /// #         }
+    /// #         Ok(ConcertEvent::SeatBooked { seat: self.seat })
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
+    /// # fn booked(seat: &str) -> ConcertEvent {
+    /// #     ConcertEvent::SeatBooked { seat: seat.into() }
     /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
+    /// # fn book(seat: &str) -> BookSeat {
+    /// #     BookSeat { seat: seat.into() }
     /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyCommands;
-    /// # use example::MyUserError;
-    /// # use cqrsx::command::{CommandError, executor::StoreCommandExecutor};
-    /// # use cqrsx::domain::command::CommandId;
-    /// # use cqrsx::{journal::store::EventSourcedStore, memory::event_repository::MemoryEventRepository};
-    /// type MyExecutor = StoreCommandExecutor<MyAggregate, EventSourcedStore<MemoryEventRepository, MyAggregate>>;
+    /// # use cqrsx::{
+    /// #     command::{executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy},
+    /// #     journal::store::EventSourcedStore,
+    /// #     memory::event_repository::MemoryEventRepository,
+    /// # };
+    /// use cqrsx::{command::CommandError, domain::command::CommandId};
     ///
-    /// async fn do_something(executor: MyExecutor) -> Result<(), CommandError<MyUserError>> {
-    ///     let committed = executor
-    ///         .execute(&"agg-id-F39A0C".into(), CommandId::generate(), MyCommands::DoSomething)
-    ///         .await?;
-    ///     assert_eq!(committed.events.len(), 1);
-    ///     Ok(())
-    /// }
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// # let store = EventSourcedStore::<_, Concert>::new(MemoryEventRepository::default());
+    /// # let executor = StoreCommandExecutor::new(store, (), AggregateConflictRetryPolicy::default(), LockLimits::default());
+    /// let concert = "concert-7".to_string();
+    /// let committed = executor.execute(&concert, CommandId::generate(), book("A1")).await.unwrap();
+    /// assert_eq!(committed.events.len(), 1);
+    ///
+    /// let refused = executor.execute(&concert, CommandId::generate(), book("A1")).await;
+    /// assert_eq!(refused.unwrap_err(), CommandError::Rejected(SeatTaken("A1".into())));
+    /// # }
     /// ```
     pub async fn execute(
         &self,
@@ -325,102 +270,75 @@ where
     /// observer, if any, hears the command and its outcome; then the caller gets the answer.
     ///
     /// ```
-    /// # mod example {
-    /// # use async_trait::async_trait;
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use serde_json::Value;
-    /// # use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::event::Events;
-    /// # use cqrsx::domain::event::EventEnvelope;
-    /// # use cqrsx::projection::EventHandler;
-    /// # use cqrsx::view::View;
-    /// # use cqrsx::domain::command::Decide;
-    /// # use cqrsx::journal::repository::EventRepository;
-    /// # use cqrsx::journal::PersistenceError;
-    /// # use cqrsx::journal::serialized_event::SerializedEvent;
-    /// # use cqrsx::journal::snapshot::SerializedSnapshot;
-    /// # use cqrsx::view::repository::ViewMeta;
-    /// # use cqrsx::view::repository::ViewRepository;
-    /// #
-    /// # #[derive(Debug, Serialize, Deserialize, PartialEq, Eq, Clone)]
-    /// # pub enum MyEvents {
-    /// #     SomethingWasDone,
-    /// #     SomethingElseWasDone,
+    /// # use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::Events};
+    /// # use serde::{Deserialize, Serialize};
+    /// # #[derive(Clone, Default, Serialize, Deserialize)]
+    /// # struct Concert {
+    /// #     booked: Vec<String>,
     /// # }
-    /// #
-    /// # impl Events for MyEvents {
+    /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    /// # enum ConcertEvent {
+    /// #     SeatBooked { seat: String },
+    /// # }
+    /// # impl Events for ConcertEvent {
     /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::SomethingWasDone => "SomethingWasDone",
-    /// #             Self::SomethingElseWasDone => "SomethingElseWasDone",
-    /// #         }
+    /// #         "SeatBooked"
     /// #     }
     /// #     fn event_version(&self) -> &'static str {
-    /// #         "0.1.0"
+    /// #         "1.0"
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Serialize, Deserialize)]
-    /// # pub enum MyCommands {
-    /// #     DoSomething,
-    /// #     BadCommand,
+    /// # #[derive(Clone)]
+    /// # struct BookSeat {
+    /// #     seat: String,
     /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-    /// # pub struct MyAggregate;
-    /// #
-    /// # impl Aggregate for MyAggregate {
-    /// #     const TYPE: &'static str = "MyAggregate";
+    /// # #[derive(Debug, PartialEq, thiserror::Error)]
+    /// # #[error("seat {0} is already booked")]
+    /// # struct SeatTaken(String);
+    /// # impl Aggregate for Concert {
+    /// #     const TYPE: &'static str = "concert";
     /// #     type Id = String;
-    /// #     type Command = MyCommands;
-    /// #     type Event = MyEvents;
-    /// #     type Rejection = MyUserError;
-    /// #     type Rules = MyService;
-    /// #
-    /// #     fn apply(&mut self, _event: Self::Event) {}
+    /// #     type Command = BookSeat;
+    /// #     type Event = ConcertEvent;
+    /// #     type Rejection = SeatTaken;
+    /// #     type Rules = ();
+    /// #     fn apply(&mut self, event: ConcertEvent) {
+    /// #         let ConcertEvent::SeatBooked { seat } = event;
+    /// #         self.booked.push(seat);
+    /// #     }
     /// # }
-    /// #
-    /// # impl Decide<MyAggregate> for MyCommands {
-    /// #     fn decide(self, _: &MyAggregate, _: &MyService) -> Result<MyEvents, MyUserError> {
-    /// #         match self {
-    /// #             MyCommands::DoSomething => Ok(MyEvents::SomethingWasDone),
-    /// #             MyCommands::BadCommand => Err("the expected error message".into()),
+    /// # impl Decide<Concert> for BookSeat {
+    /// #     fn decide(self, concert: &Concert, _: &()) -> Result<ConcertEvent, SeatTaken> {
+    /// #         if concert.booked.contains(&self.seat) {
+    /// #             return Err(SeatTaken(self.seat));
     /// #         }
+    /// #         Ok(ConcertEvent::SeatBooked { seat: self.seat })
     /// #     }
     /// # }
-    /// #
-    /// # #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct MyUserError(pub String);
-    /// #
-    /// # impl From<&str> for MyUserError {
-    /// #     fn from(msg: &str) -> Self {
-    /// #         Self(msg.to_string())
-    /// #     }
+    /// # fn booked(seat: &str) -> ConcertEvent {
+    /// #     ConcertEvent::SeatBooked { seat: seat.into() }
     /// # }
-    /// #
-    /// # #[derive(Debug, Clone, Default)]
-    /// # pub struct MyService;
+    /// # fn book(seat: &str) -> BookSeat {
+    /// #     BookSeat { seat: seat.into() }
     /// # }
-    /// # use example::MyAggregate;
-    /// # use example::MyCommands;
-    /// # use example::MyUserError;
-    /// # use cqrsx::command::{CommandError, executor::StoreCommandExecutor};
-    /// # use cqrsx::{journal::store::EventSourcedStore, memory::event_repository::MemoryEventRepository};
-    /// # use cqrsx::command::metadata::CommandMetadata;
-    /// # use cqrsx::domain::command::CommandId;
-    /// # use chrono;
-    /// type MyExecutor = StoreCommandExecutor<MyAggregate, EventSourcedStore<MemoryEventRepository, MyAggregate>>;
+    /// # use cqrsx::{
+    /// #     command::{executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy},
+    /// #     journal::store::EventSourcedStore,
+    /// #     memory::event_repository::MemoryEventRepository,
+    /// # };
+    /// use cqrsx::{command::metadata::CommandMetadata, domain::command::CommandId};
     ///
-    /// async fn do_something(executor: MyExecutor) -> Result<(), CommandError<MyUserError>> {
-    ///     let metadata = CommandMetadata::default().with_entries([("time", chrono::Utc::now().to_rfc3339())]);
-    ///     let committed = executor
-    ///         .execute_with_metadata(&"agg-id-F39A0C".into(), CommandId::generate(), MyCommands::DoSomething, metadata)
-    ///         .await?;
-    ///     assert_eq!(committed.events.len(), 1);
-    ///     Ok(())
-    /// }
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// # let store = EventSourcedStore::<_, Concert>::new(MemoryEventRepository::default());
+    /// # let executor = StoreCommandExecutor::new(store, (), AggregateConflictRetryPolicy::default(), LockLimits::default());
+    /// let metadata = CommandMetadata::default().with_entries([("channel", "box-office")]);
+    /// let committed = executor
+    ///     .execute_with_metadata(&"concert-7".to_string(), CommandId::generate(), book("A1"), metadata)
+    ///     .await
+    ///     .unwrap();
+    /// assert_eq!(committed.events[0].metadata["channel"], "box-office");
+    /// # }
     /// ```
     pub async fn execute_with_metadata(
         &self,

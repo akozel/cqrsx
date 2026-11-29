@@ -14,8 +14,8 @@ use crate::{
 use serde::{Serialize, de::DeserializeOwned};
 use std::fmt::Debug;
 
-/// A `View` represents a materialized view, generally serialized for persistence, that is updated by a projection.
-/// This is the data of a CQRS read model.
+/// A read model: the document a query returns, one per aggregate, kept up to date by its projection from the
+/// aggregate's events and stored as JSON.
 ///
 /// `apply` must be deterministic and free of side effects: a stored document is the fold of `apply` over the
 /// events `1..=last_sequence` of its aggregate, and two writers of one document (two processes, a rebuild next to
@@ -26,8 +26,7 @@ pub trait View<A: Aggregate>: Debug + Default + Serialize + DeserializeOwned + S
     /// changes.
     const NAME: &'static str;
 
-    /// Each implemented view is responsible for updating its state based on events passed via
-    /// this method.
+    /// Folds one event of the aggregate into the document.
     fn apply(&mut self, event: &EventEnvelope<A>);
 }
 
@@ -37,17 +36,22 @@ pub trait View<A: Aggregate>: Debug + Default + Serialize + DeserializeOwned + S
 ///
 /// The observer does not recover, suppress or replace the failure.
 ///
-/// ```rust
-/// use {cqrsx::journal::PersistenceError};
-/// use {cqrsx::view::PersistenceErrorObserver};
-/// fn create_error_observer() {
-///     // An error handler that panics when any persistence error is encountered.
-///     let error_observer: Box<PersistenceErrorObserver> = Box::new(error_observer);
-/// }
+/// ```
+/// use cqrsx::{journal::PersistenceError, view::PersistenceErrorObserver};
+/// use std::sync::{
+///     Arc,
+///     atomic::{AtomicUsize, Ordering},
+/// };
 ///
-/// fn error_observer(error: &PersistenceError) {
-///     panic!("{}",error);
-/// }
+/// // Counts the failures, e.g. for a metric.
+/// let failures = Arc::new(AtomicUsize::new(0));
+/// let counted = Arc::clone(&failures);
+/// let observer: Box<PersistenceErrorObserver> = Box::new(move |_error: &PersistenceError| {
+///     counted.fetch_add(1, Ordering::Relaxed);
+/// });
+///
+/// observer(&PersistenceError::Conflict);
+/// assert_eq!(failures.load(Ordering::Relaxed), 1);
 /// ```
 pub type PersistenceErrorObserver = dyn Fn(&PersistenceError) + Send + Sync + 'static;
 

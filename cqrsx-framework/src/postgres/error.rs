@@ -1,5 +1,3 @@
-// Derived from postgres-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx-framework/licenses/.
 //! The failures of the stores over PostgreSQL and how they become the core's `PersistenceError`: a write conflict, a
 //! connection, a payload that does not (de)serialize, the rest.
 
@@ -28,11 +26,14 @@ impl From<sqlx::Error> for PostgresRepositoryError {
     }
 }
 
+/// Wrong JSON (its syntax, or data that does not fit the type) does not decode; a read that failed or stopped short
+/// is unexpected, as the core's `PersistenceError` classifies it.
 impl From<serde_json::Error> for PostgresRepositoryError {
     fn from(err: serde_json::Error) -> Self {
-        match err.classify() {
-            serde_json::error::Category::Data | serde_json::error::Category::Syntax => Self::Deserialization(Box::new(err)),
-            serde_json::error::Category::Io | serde_json::error::Category::Eof => Self::Unexpected(Box::new(err)),
+        if err.is_syntax() || err.is_data() {
+            Self::Deserialization(Box::new(err))
+        } else {
+            Self::Unexpected(Box::new(err))
         }
     }
 }

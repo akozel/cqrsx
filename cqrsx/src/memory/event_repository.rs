@@ -430,7 +430,7 @@ mod tests {
             AggregateStore,
             store::{
                 EventSourcedStore,
-                tests::{TestAggregate, test_stamp},
+                tests::{Counter, test_stamp},
             },
         },
     };
@@ -552,18 +552,18 @@ mod tests {
                 .await
                 .unwrap();
         }
-        journal.persist::<TestAggregate>(&[delta("z", 1, 1)], None).await.unwrap();
+        journal.persist::<Counter>(&[delta("z", 1, 1)], None).await.unwrap();
         assert_eq!(journal.aggregate_ids_after::<Ledger>("", 2).await.unwrap(), ["a", "b"]);
         assert_eq!(journal.aggregate_ids_after::<Ledger>("b", 2).await.unwrap(), ["c"]);
         assert!(journal.aggregate_ids_after::<Ledger>("c", 2).await.unwrap().is_empty());
-        assert_eq!(journal.aggregate_ids_after::<TestAggregate>("", 10).await.unwrap(), ["z"]);
-        assert_eq!(journal.head::<TestAggregate>().await.unwrap(), Position::new(4));
+        assert_eq!(journal.aggregate_ids_after::<Counter>("", 10).await.unwrap(), ["z"]);
+        assert_eq!(journal.head::<Counter>().await.unwrap(), Position::new(4));
         assert_eq!(journal.head::<Ledger>().await.unwrap(), Position::new(3));
-        let stored = journal.feed_after::<TestAggregate>(Position::START, 10).await.unwrap();
+        let stored = journal.feed_after::<Counter>(Position::START, 10).await.unwrap();
         assert_eq!(keys(&stored), [(4, "z", 1)]);
         assert_eq!(
             stored[0].event.aggregate_type,
-            TestAggregate::TYPE,
+            Counter::TYPE,
             "the type of the persist call is stored"
         );
         assert!(journal.events::<Ledger>("z").await.unwrap().is_empty());
@@ -639,7 +639,7 @@ mod tests {
             Position::new(2),
             "a snapshot alone takes no position"
         );
-        assert!(journal.snapshot::<TestAggregate>("a").await.unwrap().is_none());
+        assert!(journal.snapshot::<Counter>("a").await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -723,15 +723,9 @@ mod tests {
         let command_id = CommandId::generate();
         journal.persist::<Ledger>(&[by(command_id, "a", 1)], None).await.unwrap();
         journal.persist::<Ledger>(&[by(command_id, "b", 1)], None).await.unwrap();
-        journal
-            .persist::<TestAggregate>(&[by(command_id, "a", 1)], None)
-            .await
-            .unwrap();
+        journal.persist::<Counter>(&[by(command_id, "a", 1)], None).await.unwrap();
         assert_eq!(journal.feed_after::<Ledger>(Position::START, 10).await.unwrap().len(), 2);
-        assert_eq!(
-            journal.feed_after::<TestAggregate>(Position::START, 10).await.unwrap().len(),
-            1
-        );
+        assert_eq!(journal.feed_after::<Counter>(Position::START, 10).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -793,7 +787,7 @@ mod tests {
             None
         );
         assert_eq!(journal.sequence_of_command::<Ledger>("b", first).await.unwrap(), None);
-        assert_eq!(journal.sequence_of_command::<TestAggregate>("a", first).await.unwrap(), None);
+        assert_eq!(journal.sequence_of_command::<Counter>("a", first).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -847,14 +841,14 @@ mod tests {
             .persist::<Ledger>(&[delta("a", 1, 1), delta("a", 2, 2)], None)
             .await
             .unwrap();
-        journal.persist::<TestAggregate>(&[delta("z", 1, 1)], None).await.unwrap();
+        journal.persist::<Counter>(&[delta("z", 1, 1)], None).await.unwrap();
         journal.persist::<Ledger>(&[delta("b", 1, 1)], None).await.unwrap();
         let mut counted = Vec::new();
         for (after, cap) in [(0, 10), (1, 10), (3, 10), (0, 2)] {
             counted.push(journal.count_after::<Ledger>(Position::new(after), cap).await.unwrap());
         }
         assert_eq!(counted, [3, 1, 0, 2], "above the position, of its type, up to the cap");
-        assert_eq!(journal.count_after::<TestAggregate>(Position::START, 10).await.unwrap(), 1);
+        assert_eq!(journal.count_after::<Counter>(Position::START, 10).await.unwrap(), 1);
         assert!(matches!(
             journal.count_after::<Ledger>(Position::START, 0).await,
             Err(PersistenceError::Unexpected(error)) if error.to_string() == "count cap must be positive"
@@ -944,10 +938,7 @@ mod tests {
             "the refused writes wrote no event"
         );
         assert_eq!(entries(&journal).len(), 2, "and no task");
-        assert!(
-            journal.outbox::<TestAggregate>().is_empty(),
-            "the outbox is per aggregate type"
-        );
+        assert!(journal.outbox::<Counter>().is_empty(), "the outbox is per aggregate type");
         journal.persist::<Ledger>(&[delta("a", 3, 8)], None).await.unwrap();
         assert_eq!(entries(&journal).len(), 2, "a write without tasks publishes none");
     }

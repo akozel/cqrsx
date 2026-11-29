@@ -27,9 +27,6 @@
 //! ([`REQUEUE_FAILED_OUTBOX_TASK`]) is an operator's statement, not a schema: it returns one failed task to the queue.
 //! The children hold what is not the module's contract: `settings` the settings of the pools and their plan, `open` the opening
 //! of the pools with the probe of the schema and the error of both, `stores` the framework's stores over PostgreSQL.
-//!
-//! Derived in part from `postgres-es` 0.5.0 (Apache-2.0), copyright 2023 Serverless Technology Consulting, LLC; the
-//! text of the license is in `cqrsx-framework/licenses/`, the notice in `doc/components.md#upstream-attribution`.
 #[cfg(feature = "projections-postgres")]
 pub mod checkpoint_store;
 mod error;

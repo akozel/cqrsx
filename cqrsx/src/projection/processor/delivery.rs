@@ -431,7 +431,7 @@ impl<A: Aggregate> Drop for KeyLane<A> {
 mod tests {
     use super::*;
     use crate::domain::command::CommandId;
-    use crate::journal::store::tests::{TestAggregate, TestEvents};
+    use crate::journal::store::tests::{Counter, CounterEvent};
     use async_trait::async_trait;
     use chrono::{SubsecRound, Utc};
     use std::{
@@ -442,7 +442,7 @@ mod tests {
         task::{Context, Poll, Waker},
     };
 
-    type Envelope = EventEnvelope<TestAggregate>;
+    type Envelope = EventEnvelope<Counter>;
 
     fn events(aggregate_id: &str, sequences: impl IntoIterator<Item = usize>) -> Vec<Envelope> {
         sequences
@@ -453,7 +453,7 @@ mod tests {
                 command_id: CommandId::generate(),
                 correlation_id: CommandId::generate(),
                 recorded_at: Utc::now().trunc_subsecs(6),
-                payload: TestEvents::SomethingWasDone,
+                payload: CounterEvent::Incremented,
                 metadata: HashMap::new(),
             })
             .collect()
@@ -529,7 +529,7 @@ mod tests {
     }
 
     #[async_trait]
-    impl EventHandler<TestAggregate> for Probe {
+    impl EventHandler<Counter> for Probe {
         fn name(&self) -> String {
             "probe".to_owned()
         }
@@ -558,7 +558,7 @@ mod tests {
     }
 
     /// A processor's delivery: the probe is the handler and the rebuilder.
-    fn delivery(probe: &Arc<Probe>, capacity: usize, max_batch: usize) -> OrderedDelivery<TestAggregate> {
+    fn delivery(probe: &Arc<Probe>, capacity: usize, max_batch: usize) -> OrderedDelivery<Counter> {
         OrderedDelivery::new(
             "probe",
             probe.clone(),
@@ -596,7 +596,7 @@ mod tests {
     }
 
     async fn deliver(
-        delivery: &OrderedDelivery<TestAggregate>,
+        delivery: &OrderedDelivery<Counter>,
         id: &str,
         sequences: impl IntoIterator<Item = usize>,
     ) -> DeliveryReceipt {
@@ -654,7 +654,7 @@ mod tests {
 
     /// Delivers one job per sequence, in order.
     async fn futures_join(
-        delivery: &OrderedDelivery<TestAggregate>,
+        delivery: &OrderedDelivery<Counter>,
         id: &str,
         sequences: impl IntoIterator<Item = usize>,
     ) -> Vec<DeliveryReceipt> {
@@ -828,7 +828,7 @@ mod tests {
             log.contains("jobs=3")
                 && log.contains("projection=\"probe\"")
                 && log.contains("operation=\"deliver\"")
-                && log.contains("aggregate_type=\"TestAggregate\""),
+                && log.contains("aggregate_type=\"counter\""),
             "{log}"
         );
         assert!(!log.contains("private_"), "{log}");
@@ -1123,7 +1123,7 @@ mod tests {
             }
         }
 
-        type Reserving<'a> = Polled<Pin<Box<dyn Future<Output = DeliverySlot<TestAggregate>> + 'a>>>;
+        type Reserving<'a> = Polled<Pin<Box<dyn Future<Output = DeliverySlot<Counter>> + 'a>>>;
         type Receipt = Polled<Pin<Box<dyn Future<Output = Result<Done, DeliveryError>>>>>;
 
         /// Runs `ops` against a real delivery and a plain model of one FIFO buffer and one call per key.

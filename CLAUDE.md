@@ -43,8 +43,7 @@ hold the read side), Tokio runs background tasks. No binary: `cargo run` is unav
   (feature `operation-utils`: the operations that read without a bound or change the read side, among them the
   maintenance of a view behind `Views`), `test_utils.rs` (feature `test-utils`: the helpers of a test that drives a
   framework in memory).
-- `cqrsx-framework/sql` — the canonical PostgreSQL schemas. `cqrsx-framework/licenses` — the license of postgres-es, from
-  which the PostgreSQL stores are derived in part.
+- `cqrsx-framework/sql` — the canonical PostgreSQL schemas.
 - `cqrsx-framework/tests` — integration tests of the framework; `framework.rs` runs it on PostgreSQL and MongoDB containers
   (from `cqrsx-fixtures`); `postgres.rs` starts PostgreSQL via `testcontainers` and runs the stores against it,
   `log_fallback.rs` checks the logs without a `tracing` subscriber; `mongodb.rs` starts MongoDB, `journal_in_postgres`
@@ -53,7 +52,11 @@ hold the read side), Tokio runs background tasks. No binary: `cargo run` is unav
 - `cqrsx-macros` — the derive macros (`Event`, `Events`, `Command`, `Decide`, `Task`, `Rejection`) and `#[task_handler]`.
 - `cqrsx-fixtures` — a dev-dependency of the crates' tests: PostgreSQL and MongoDB containers on leased ports, captured
   logs, isolated test processes.
-- `doc/crates.md` — the crates, what each may and must not know, the rules of their boundaries (no crate is published).
+- `LICENSE`, `NOTICE` — Apache-2.0 for the whole repository (`license.workspace` in every crate), the copyright line a
+  distribution keeps; the README's License section says what it asks. Each published crate links both into its
+  directory.
+- `doc/crates.md` — the crates, what each may and must not know, the rules of their boundaries, how three of them are
+  published on crates.io.
   `doc/components.md` — the components and the naming contract: read both before adding a component or a crate.
 - `demo/` — Encore, the demo application on the library: a workspace of its own (`exclude` in the root `Cargo.toml`);
   `demo/README.md` is its entry and the map of its documents, `demo/DESIGN.md` its design.
@@ -84,7 +87,10 @@ The documentation stays true only if it changes with the code:
 - **Links resolve:** `python3 .github/scripts/check-links.py` (also run by CI) checks every relative link and anchor in
   the tracked `.md` and `.html`; run it before every commit that touches a document or moves a file. A tracked file
   never links into `doc/backlog/`: a clone has no such directory; naming a task in plain text ("task 05 of epic 09")
-  is fine. The crate graph of `doc/crates.md` is checked against `cargo metadata` by
+  is fine. The README and the doc comments of a published crate are its page on docs.rs, which has no other file of the
+  repository: they link to another file by its URL on GitHub main (`…/blob/main/<path>`, `…/tree/main/<directory>`),
+  which the check resolves against the working tree as well. The crate graph of `doc/crates.md` is checked against
+  `cargo metadata` by
   `python3 .github/scripts/check-crate-graph.py` (also run by CI); run it when a dependency between crates changes.
 - **Finished work leaves the backlog:** the task file is deleted and the journal gets one line (epic and task, date,
   result, commit).

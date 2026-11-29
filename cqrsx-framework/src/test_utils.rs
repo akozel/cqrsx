@@ -1,5 +1,5 @@
 //! The helpers of the feature `test-utils`: what a test does with a framework in memory. Their criterion is the API rule
-//! of the framework in [`doc/components.md`](../../doc/components.md#naming-and-integration-rules).
+//! of the framework in [`doc/components.md`](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules).
 use crate::{Cqrsx, stores::JournalTaskQueue, views::ViewsError};
 use cqrsx::{
     domain::aggregate::Aggregate,

@@ -1,136 +1,101 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use crate::domain::{command::Decide, event::Events};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{fmt, hash::Hash, str::FromStr};
 
-/// In CQRS (and Domain Driven Design) an `Aggregate` is the fundamental component that
-/// encapsulates the state and application logic (aka business rules) for the application.
-///
-/// An `Aggregate` is always composed of a
-/// [DDD entity](https://docs.microsoft.com/en-us/dotnet/architecture/microservices/microservice-ddd-cqrs-patterns/microservice-domain-model#the-domain-entity-pattern)
-/// along with all entities and
-/// [value objects](https://docs.microsoft.com/en-us/dotnet/architecture/microservices/microservice-ddd-cqrs-patterns/microservice-domain-model#the-value-object-pattern)
-/// associated with it.
+/// The consistency boundary of the domain: the state that commands decide on one at a time, rebuilt from the
+/// aggregate's own events.
 ///
 /// The aggregate holds the state and how every event changes it ([`apply`](Self::apply)). The rules are the
 /// commands': every command decides itself on the committed state ([`Decide`]), one event or a rejection, and the
 /// aggregate's [`Command`](Self::Command), usually an enum with `#[derive(Command, Decide)]`, routes each to its
 /// own decision.
 ///
-/// # Example of a 'Customer' aggregate
-/// ```rust
-/// # mod example {
-/// # use serde::Deserialize;
-/// # use serde::Serialize;
-/// # use cqrsx::domain::event::Events;
-/// #
-/// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, thiserror::Error)]
-/// # #[error("{0}")]
-/// # pub struct CustomerError(String);
-/// #
-/// # impl From<&str> for CustomerError {
-/// #     fn from(message: &str) -> Self {
-/// #         Self(message.to_string())
-/// #     }
-/// # }
-/// #
-/// # #[derive(Clone, Default)]
-/// # pub struct CustomerService;
-/// #
-/// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-/// # pub enum CustomerEvent {
-/// #     NameAdded { name: String },
-/// #     EmailUpdated { new_email: String },
-/// #     CustomerDataPopulated,
-/// # }
-/// #
-/// # impl Events for CustomerEvent {
-/// #     fn event_type(&self) -> &'static str {
-/// #         match self {
-/// #             Self::NameAdded { .. } => "NameAdded",
-/// #             Self::EmailUpdated { .. } => "EmailUpdated",
-/// #             CustomerEvent::CustomerDataPopulated => "CustomerDataPoplated",
-/// #         }
-/// #     }
-/// #
-/// #     fn event_version(&self) -> &'static str {
-/// #         "1.0"
-/// #     }
-/// # }
-/// #
-/// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-/// # pub enum CustomerCommand {
-/// #     AddCustomerName { name: String },
-/// #     UpdateEmail { new_email: String },
-/// # }
-/// # }
-/// # use example::CustomerEvent;
-/// # use example::CustomerError;
-/// # use example::CustomerCommand;
-/// # use example::CustomerService;
-/// use cqrsx::domain::{aggregate::Aggregate, command::Decide};
-/// # use serde::Serialize;
-/// # use serde::Deserialize;
-/// #[derive(Default,Serialize,Deserialize)]
-/// struct Customer {
-///     name: Option<String>,
-///     email: Option<String>,
-///     data_populated: bool,
+/// # Examples
+/// ```
+/// use cqrsx::domain::{aggregate::Aggregate, command::Decide, event::Events};
+/// use serde::{Deserialize, Serialize};
+/// use std::collections::BTreeSet;
+///
+/// #[derive(Default, Serialize, Deserialize)]
+/// struct Concert {
+///     booked: BTreeSet<String>,
 /// }
 ///
-/// impl Aggregate for Customer {
-///     const TYPE: &'static str = "customer";
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// enum ConcertEvent {
+///     SeatBooked { seat: String },
+/// }
+///
+/// impl Events for ConcertEvent {
+///     fn event_type(&self) -> &'static str {
+///         "SeatBooked"
+///     }
+///
+///     fn event_version(&self) -> &'static str {
+///         "1.0"
+///     }
+/// }
+///
+/// struct BookSeat {
+///     seat: String,
+/// }
+///
+/// #[derive(Debug, thiserror::Error)]
+/// #[error("seat {0} is already booked")]
+/// struct SeatTaken(String);
+///
+/// impl Aggregate for Concert {
+///     const TYPE: &'static str = "concert";
 ///     type Id = String;
-///     type Command = CustomerCommand;
-///     type Event = CustomerEvent;
-///     type Rejection = CustomerError;
-///     type Rules = CustomerService;
+///     type Command = BookSeat;
+///     type Event = ConcertEvent;
+///     type Rejection = SeatTaken;
+///     type Rules = ();
 ///
-///     fn apply(&mut self, event: Self::Event) {
+///     fn apply(&mut self, event: ConcertEvent) {
 ///         match event {
-///             CustomerEvent::NameAdded{name: changed_name} => self.name = Some(changed_name),
-///             CustomerEvent::EmailUpdated{new_email} => self.email = Some(new_email),
-///             CustomerEvent::CustomerDataPopulated => self.data_populated = true,
+///             ConcertEvent::SeatBooked { seat } => {
+///                 self.booked.insert(seat);
+///             }
 ///         }
 ///     }
 /// }
 ///
-/// // The rules: every command decides one event or a rejection, on the committed state.
-/// impl Decide<Customer> for CustomerCommand {
-///     fn decide(self, customer: &Customer, _rules: &CustomerService) -> Result<CustomerEvent, CustomerError> {
-///         match self {
-///             CustomerCommand::AddCustomerName{name: changed_name} => {
-///                 if customer.name.is_some() {
-///                     return Err("a name has already been added".into());
-///                 }
-///                 Ok(CustomerEvent::NameAdded{name: changed_name})
-///             }
-///             CustomerCommand::UpdateEmail { new_email } => Ok(CustomerEvent::EmailUpdated { new_email }),
+/// // The rule: a seat is booked once.
+/// impl Decide<Concert> for BookSeat {
+///     fn decide(self, concert: &Concert, _rules: &()) -> Result<ConcertEvent, SeatTaken> {
+///         if concert.booked.contains(&self.seat) {
+///             return Err(SeatTaken(self.seat));
 ///         }
+///         Ok(ConcertEvent::SeatBooked { seat: self.seat })
 ///     }
 /// }
+///
+/// let mut concert = Concert::default();
+/// let booked = BookSeat { seat: "B4".into() }.decide(&concert, &()).unwrap();
+/// concert.apply(booked);
+/// assert!(BookSeat { seat: "B4".into() }.decide(&concert, &()).is_err());
 /// ```
 pub trait Aggregate: Default + Serialize + DeserializeOwned + Sync + Send {
-    /// The stable aggregate type discriminator, distinct from an aggregate instance ID.
-    /// This is used for persisting the events and snapshots to a database.
+    /// The name of the aggregate type, stored with its events and snapshots and part of every key of an instance:
+    /// a published name never changes. Distinct from the id of an instance.
     const TYPE: &'static str;
     /// The id of an instance, e.g. a validated newtype. Its [`Display`](fmt::Display) is the instance's text: the
     /// key of its lock, of its events, snapshots and tasks in the store, and of the ids of its
     /// tasks ([`Causation::task_id`](crate::command::causation::Causation::task_id)); the command executor
     /// formats it once per command. The text is stored, so it never changes for an id; [`FromStr`] parses it back.
     type Id: fmt::Display + FromStr + Clone + Eq + Hash + Send + Sync + 'static;
-    /// Specifies the inbound command used to make changes in the state of the Aggregate: it decides itself
+    /// What the aggregate is asked to do, the one way its state changes: it decides itself
     /// ([`Decide`]), and it is `Send`, so that the future that executes it is. Usually an enum of the aggregate's
     /// command types, one per variant (`#[derive(Command, Decide)]`); the trait
     /// [`Command`](crate::domain::command::Command) describes one command type.
     type Command: Decide<Self> + Send;
-    /// Specifies the published events representing some change in state of the Aggregate: the enum of the
+    /// The changes of the state that commands decide and the store records: the enum of the
     /// aggregate's events ([`Events`]), one event type per variant; the trait
     /// [`Event`](crate::domain::event::Event) is the stored name and version of one such type.
     type Event: Events;
-    /// The refusal returned when a command fails due to business logic.
-    /// This is used to provide feedback to the user as to the nature of why the command was refused.
+    /// Why a rule of the aggregate refused a command; the caller gets it back as the command's result, so it says
+    /// what the user can change.
     type Rejection: std::error::Error;
     /// What the rules of the commands depend on besides the state, e.g. a limit from the configuration; the
     /// history does not depend on it (a load from history calls only [`apply`](Self::apply)).
@@ -142,88 +107,6 @@ pub trait Aggregate: Default + Serialize + DeserializeOwned + Sync + Send {
     /// committed state when a task planner needs the state the event leaves.
     /// A snapshot represents an event prefix; remaining events rebuild current state.
     /// Validation belongs in the command's decision, so a load from history never rechecks business rules.
-    ///
-    /// ```rust
-    /// # mod example {
-    /// # use serde::Deserialize;
-    /// # use serde::Serialize;
-    /// # use cqrsx::domain::event::Events;
-    /// #
-    /// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, thiserror::Error)]
-    /// # #[error("{0}")]
-    /// # pub struct CustomerError(String);
-    /// #
-    /// # impl From<&str> for CustomerError {
-    /// #     fn from(message: &str) -> Self {
-    /// #         Self(message.to_string())
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Clone, Default)]
-    /// # pub struct CustomerService;
-    /// #
-    /// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-    /// # pub enum CustomerEvent {
-    /// #     NameAdded { name: String },
-    /// #     EmailUpdated { new_email: String },
-    /// #     CustomerDataPopulated,
-    /// # }
-    /// #
-    /// # impl Events for CustomerEvent {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         match self {
-    /// #             Self::NameAdded { .. } => "NameAdded",
-    /// #             Self::EmailUpdated { .. } => "EmailUpdated",
-    /// #             CustomerEvent::CustomerDataPopulated => "CustomerDataPoplated",
-    /// #         }
-    /// #     }
-    /// #
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
-    /// #     }
-    /// # }
-    /// #
-    /// # #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-    /// # pub enum CustomerCommand {
-    /// #     AddCustomerName { name: String },
-    /// #     UpdateEmail { new_email: String },
-    /// # }
-    /// # }
-    /// # use example::CustomerEvent;
-    /// # use example::CustomerError;
-    /// # use example::CustomerCommand;
-    /// # use example::CustomerService;
-    /// # use serde::Serialize;
-    /// # use serde::Deserialize;
-    /// use cqrsx::domain::aggregate::Aggregate;
-    /// # use cqrsx::domain::command::Decide;
-    /// #[derive(Default,Serialize,Deserialize)]
-    /// # struct Customer {
-    /// #     name: Option<String>,
-    /// #     email: Option<String>,
-    /// #     data_populated: bool,
-    /// # }
-    /// # impl Decide<Customer> for CustomerCommand {
-    /// #     fn decide(self, _: &Customer, _: &CustomerService) -> Result<CustomerEvent, CustomerError> {
-    /// #         Ok(CustomerEvent::NameAdded { name: String::new() })
-    /// #     }
-    /// # }
-    /// # impl Aggregate for Customer {
-    /// #     const TYPE: &'static str = "customer";
-    /// #     type Id = String;
-    /// #     type Command = CustomerCommand;
-    /// #     type Event = CustomerEvent;
-    /// #     type Rejection = CustomerError;
-    /// #     type Rules = CustomerService;
-    /// fn apply(&mut self, event: Self::Event) {
-    ///     match event {
-    ///         CustomerEvent::NameAdded{name: changed_name} => self.name = Some(changed_name),
-    ///         CustomerEvent::EmailUpdated{new_email} => self.email = Some(new_email),
-    ///         CustomerEvent::CustomerDataPopulated => self.data_populated = true,
-    ///     }
-    /// }
-    /// # }
-    /// ```
     fn apply(&mut self, event: Self::Event);
 }
 

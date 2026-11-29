@@ -3,7 +3,15 @@ name = "cqrsx"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-publish = false
+license.workspace = true
+repository.workspace = true
+description = "The core of cqrsx, CQRS and event sourcing for Rust: aggregates, command execution, reactions, projections and views, durable tasks, a backend in memory and the test tools of an application"
+keywords = ["cqrs", "event-sourcing", "ddd", "outbox", "projections"]
+categories = ["asynchronous", "database"]
+
+# docs.rs documents every feature, the test tools included.
+[package.metadata.docs.rs]
+all-features = true
 
 [dependencies]
 async-channel.workspace = true

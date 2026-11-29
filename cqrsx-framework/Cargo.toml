@@ -3,8 +3,15 @@ name = "cqrsx-framework"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-publish = false
+license.workspace = true
+repository.workspace = true
 description = "The framework of cqrsx: the application's modules assembled into one application over the stores in PostgreSQL and MongoDB, or in memory for tests"
+keywords = ["cqrs", "event-sourcing", "postgres", "mongodb", "outbox"]
+categories = ["asynchronous", "database", "web-programming"]
+
+# docs.rs documents every feature, the test tools included.
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["event-store-postgres"]

@@ -34,156 +34,74 @@ fn typed_errors_and_success_can_be_inspected() {
     );
 }
 
-mod given {
+/// Given/when/then on an aggregate whose refusals carry a message.
+mod guest_list {
+    use crate::support::guest_list::*;
     use cqrsx::testing::framework::TestFramework;
 
-    use crate::support::customer::*;
-
-    type CustomerTestFramework = TestFramework<Customer>;
+    fn framework() -> TestFramework<GuestList> {
+        TestFramework::new(())
+    }
 
     #[test]
-    fn test_add_name() {
-        CustomerTestFramework::new(CustomerService)
+    fn an_empty_list_admits_its_first_guest() {
+        framework()
             .given_no_previous_events()
-            .when(CustomerCommand::AddCustomerName {
-                name: "John Doe".to_string(),
-            })
-            .then_expect_event(&CustomerEvent::NameAdded {
-                name: "John Doe".to_string(),
-            });
+            .when(admit("ada"))
+            .then_expect_event(&admitted("ada"));
     }
 
     #[test]
-    fn test_add_name_again() {
-        CustomerTestFramework::new(CustomerService)
-            .given(vec![CustomerEvent::NameAdded {
-                name: "John Doe".to_string(),
-            }])
-            .when(CustomerCommand::AddCustomerName {
-                name: "John Doe".to_string(),
-            })
-            .then_expect_error_message("a name has already been added for this customer");
+    fn the_given_events_are_the_state_the_command_decides_on() {
+        framework()
+            .given(vec![admitted("ada")])
+            .when(admit("ada"))
+            .then_expect_error_message("ada is already on the list");
+        framework()
+            .given(vec![admitted("ada")])
+            .when(admit("grace"))
+            .then_expect_event(&admitted("grace"));
+        // A command decides one event: closing a list with guests is the closing alone.
+        framework()
+            .given(vec![admitted("ada"), admitted("grace")])
+            .when(GuestListCommand::Close)
+            .then_expect_event(&GuestListEvent::Closed);
     }
 
     #[test]
-    fn test_add_email() {
-        CustomerTestFramework::new(CustomerService)
+    fn events_added_with_and_follow_the_given_ones() {
+        framework()
+            .given(vec![admitted("ada")])
+            .and(vec![GuestListEvent::Closed])
+            .when(admit("grace"))
+            .then_expect_error_message("the list is closed");
+        framework()
+            .given(vec![admitted("ada")])
+            .and(vec![admitted("grace")])
+            .when(admit("grace"))
+            .then_expect_error_message("grace is already on the list");
+        framework()
             .given_no_previous_events()
-            .when(CustomerCommand::UpdateEmail {
-                new_email: "john.doe@example.com".to_string(),
-            })
-            .then_expect_event(&CustomerEvent::EmailUpdated {
-                new_email: "john.doe@example.com".to_string(),
-            });
-    }
-
-    /// A command decides one event: the email that completes the customer's data is the email, and nothing else.
-    #[test]
-    fn test_add_email_after_the_name_is_one_event() {
-        CustomerTestFramework::new(CustomerService)
-            .given(vec![CustomerEvent::NameAdded {
-                name: "John Doe".to_string(),
-            }])
-            .when(CustomerCommand::UpdateEmail {
-                new_email: "john.doe@example.com".to_string(),
-            })
-            .then_expect_event(&CustomerEvent::EmailUpdated {
-                new_email: "john.doe@example.com".to_string(),
-            });
-    }
-}
-mod framework {
-    use {crate::support::scenario::*, cqrsx::testing::framework::TestFramework};
-
-    #[test]
-    fn the_framework_applies_given_and_additional_events_before_the_command() {
-        TestFramework::<TestAggregate>::new(TestService)
-            .given_no_previous_events()
-            .when(TestCommand::CreateTest(CreateTest { id: "created".into() }))
-            .then_expect_event(&TestEvent::Created(Created { id: "created".into() }));
-
-        TestFramework::<TestAggregate>::new(TestService)
-            .given(vec![TestEvent::Created(Created { id: "created".into() })])
-            .and(vec![TestEvent::Tested(Tested {
-                test_name: "previous".into(),
-            })])
-            .when(TestCommand::DoSomethingElse(DoSomethingElse {
-                description: "changed".into(),
-            }))
-            .then_expect_event(&TestEvent::SomethingElse(SomethingElse {
-                description: "changed".into(),
-            }));
-
-        TestFramework::<TestAggregate>::new(TestService)
-            .given_no_previous_events()
-            .and(vec![TestEvent::Tested(Tested {
-                test_name: "previous".into(),
-            })])
-            .when(TestCommand::ConfirmTest(ConfirmTest {
-                test_name: "previous".into(),
-            }))
-            .then_expect_error_message("test already performed");
-    }
-}
-mod validators {
-    use crate::support::scenario::*;
-    use cqrsx::testing::framework::TestFramework;
-    type ThisTestFramework = TestFramework<TestAggregate>;
-
-    #[test]
-    fn test_framework_test() {
-        let test_name = "test A";
-
-        ThisTestFramework::new(TestService)
-            .given(vec![TestEvent::Created(Created {
-                id: "test_id_A".to_string(),
-            })])
-            .when(TestCommand::ConfirmTest(ConfirmTest {
-                test_name: test_name.to_string(),
-            }))
-            .then_expect_event(&TestEvent::Tested(Tested {
-                test_name: test_name.to_string(),
-            }));
-
-        ThisTestFramework::new(TestService)
-            .given(vec![TestEvent::Tested(Tested {
-                test_name: test_name.to_string(),
-            })])
-            .when(TestCommand::ConfirmTest(ConfirmTest {
-                test_name: test_name.to_string(),
-            }))
-            .then_expect_error_message("test already performed");
+            .and(vec![admitted("ada")])
+            .when(admit("ada"))
+            .then_expect_error_message("ada is already on the list");
     }
 
     #[test]
-    #[should_panic(expected = "expected success, received aggregate error")]
-    fn test_framework_failure_test() {
-        let test_name = "test A";
-
-        ThisTestFramework::new(TestService)
-            .given(vec![TestEvent::Tested(Tested {
-                test_name: test_name.to_string(),
-            })])
-            .when(TestCommand::ConfirmTest(ConfirmTest {
-                test_name: test_name.to_string(),
-            }))
-            .then_expect_event(&TestEvent::Tested(Tested {
-                test_name: test_name.to_string(),
-            }));
+    #[should_panic(expected = "the command was rejected instead of deciding an event: the list is closed")]
+    fn expecting_an_event_fails_on_a_refusal() {
+        framework()
+            .given(vec![GuestListEvent::Closed])
+            .when(admit("ada"))
+            .then_expect_event(&admitted("ada"));
     }
 
     #[test]
-    #[should_panic(expected = "expected error, received event")]
-    fn test_framework_failure_test_b() {
-        let test_name = "test A";
-
-        ThisTestFramework::new(TestService)
-            .given(vec![TestEvent::Created(Created {
-                id: "test_id_A".to_string(),
-            })])
-            .when(TestCommand::ConfirmTest(ConfirmTest {
-                test_name: test_name.to_string(),
-            }))
-            .then_expect_error_message("some error message");
+    #[should_panic(expected = "instead of being rejected")]
+    fn expecting_a_refusal_fails_on_an_event() {
+        framework()
+            .given(vec![admitted("ada")])
+            .when(admit("grace"))
+            .then_expect_error_message("grace is already on the list");
     }
 }

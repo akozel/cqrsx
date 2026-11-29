@@ -1,5 +1,3 @@
-// Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
-// Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
 use std::collections::HashMap;
 
 use cqrsx::command::CommandError;
@@ -13,77 +11,62 @@ use cqrsx::journal::EventStamp;
 use cqrsx::journal::store::EventSourcedStore;
 use cqrsx::memory::event_repository::MemoryEventRepository;
 
-use crate::support::scenario::*;
+use crate::support::ledger::*;
 
+/// The sequence and the delta of every event of the wallet in `store`.
+async fn journal(store: &EventSourcedStore<MemoryEventRepository, Ledger>) -> Vec<(usize, Delta)> {
+    let events = store.load_events("wallet").await.unwrap();
+    events.into_iter().map(|event| (event.sequence, event.payload)).collect()
+}
+
+/// Each accepted command adds one event after the last, with the ids and the metadata it was given; a refused one
+/// leaves the journal as it was.
 #[tokio::test]
-async fn framework_test() {
-    let aggregate_store = EventSourcedStore::<_, TestAggregate>::new(MemoryEventRepository::default());
-
-    let cqrsx = StoreCommandExecutor::new(
-        aggregate_store.clone(),
-        TestService,
+async fn accepted_commands_append_one_event_each_and_a_refused_one_appends_nothing() {
+    let store = EventSourcedStore::<_, Ledger>::new(MemoryEventRepository::default());
+    let executor = StoreCommandExecutor::new(
+        store.clone(),
+        Services::default(),
         AggregateConflictRetryPolicy::default(),
         LockLimits::default(),
     );
-    let uuid = uuid::Uuid::new_v4().to_string();
-    let id = uuid.clone();
-    let metadata = CommandMetadata::default().with_entries(entries());
+    let entries = HashMap::from([("channel".to_owned(), "kiosk".to_owned())]);
     let command_id = CommandId::generate();
-    let committed = cqrsx
+    let opened = executor
         .execute_with_metadata(
-            &id,
+            &"wallet".into(),
             command_id,
-            TestCommand::ConfirmTest(ConfirmTest { test_name: uuid.clone() }),
-            metadata,
+            Command::Adjust(10),
+            CommandMetadata::default().with_entries(entries.clone()),
         )
         .await
         .unwrap();
+    let [event] = opened.events.as_slice() else {
+        panic!("one command, one event: {:?}", opened.events);
+    };
     assert_eq!(
-        (committed.events[0].command_id, committed.events[0].correlation_id),
-        (command_id, command_id)
+        (event.sequence, event.command_id, event.correlation_id),
+        (1, command_id, command_id)
     );
-    assert_eq!(committed.events[0].metadata, entries());
+    assert_eq!(event.metadata, entries);
+    assert_eq!(journal(&store).await, [(1, Delta(10))]);
 
-    assert_eq!(1, aggregate_store.load_events(&id).await.unwrap().len());
-    assert_eq!(committed.events.iter().map(|e| e.sequence).collect::<Vec<_>>(), [1]);
-
-    let test = "TEST_A";
-    let id = uuid.clone();
-    let committed = cqrsx
-        .execute(
-            &id,
-            CommandId::generate(),
-            TestCommand::ConfirmTest(ConfirmTest {
-                test_name: test.to_string(),
-            }),
-        )
+    let spent = executor
+        .execute(&"wallet".into(), CommandId::generate(), Command::Adjust(-4))
         .await
         .unwrap();
+    assert_eq!(spent.events.iter().map(|event| event.sequence).collect::<Vec<_>>(), [2]);
+    assert_eq!(journal(&store).await, [(1, Delta(10)), (2, Delta(-4))]);
 
-    assert_eq!(committed.events.iter().map(|e| e.sequence).collect::<Vec<_>>(), [2]);
-    let stored_event_count = aggregate_store.load_events(uuid.clone().as_str()).await.unwrap().len();
-    assert_eq!(2, stored_event_count);
-
-    let id = uuid.clone();
-    let err = cqrsx
-        .execute(
-            &id,
-            CommandId::generate(),
-            TestCommand::ConfirmTest(ConfirmTest {
-                test_name: test.to_string(),
-            }),
-        )
-        .await
-        .unwrap_err();
-    match err {
-        CommandError::Rejected(payload) => {
-            assert_eq!("test already performed", payload.0.as_str());
-        }
-        _ => panic!("not the expected error"),
-    }
-
-    let stored_event_count = aggregate_store.load_events(uuid.clone().as_str()).await.unwrap().len();
-    assert_eq!(2, stored_event_count);
+    let overdrawn = executor
+        .execute(&"wallet".into(), CommandId::generate(), Command::Adjust(-7))
+        .await;
+    assert_eq!(overdrawn, Err(CommandError::Rejected(Rejected)));
+    assert_eq!(
+        journal(&store).await,
+        [(1, Delta(10)), (2, Delta(-4))],
+        "a refusal writes nothing"
+    );
 }
 
 mod contracts {
@@ -102,7 +85,6 @@ mod contracts {
         time::Duration,
     };
     use {
-        crate::support::ledger::*,
         cqrsx::journal::AggregateContext,
         cqrsx::journal::AggregateStore,
         cqrsx::journal::store::{CommittedAggregate, EventSourcedStore},
