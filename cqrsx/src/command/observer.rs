@@ -129,7 +129,8 @@ pub enum Outcome<'a, A: Aggregate> {
     Rejected(&'a A::Rejection),
     /// Every attempt met a concurrent change; nothing was written.
     Conflict,
-    /// The command was applied before: the journal holds its event, number `sequence`; nothing was decided or written.
+    /// The command was applied before: the journal holds its event, number `sequence`; nothing was written or
+    /// published, and a repeat whose event the load read was not even decided.
     Duplicate { sequence: usize },
     /// Not run, or its outcome is unknown: the lock refused it, the store failed or its tasks could not be planned.
     Unavailable,

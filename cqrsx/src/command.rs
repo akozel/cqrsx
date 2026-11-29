@@ -88,7 +88,8 @@ pub enum CommandError<D> {
     #[error("domain command conflicted with a concurrent change")]
     Conflict,
     /// The aggregate's journal already has an event of this command id: the command was applied before, so nothing
-    /// was decided, planned or written. `sequence` is the number of the event its first execution wrote.
+    /// was written or published; a repeat whose event the load read was not even decided. `sequence` is the number of
+    /// the event its first execution wrote.
     #[error("domain command was already applied as event {sequence}")]
     Duplicate { sequence: usize },
     /// Not run, or outcome unknown: the storage failed or timed out, the aggregate's lock was not acquired
@@ -143,8 +144,8 @@ pub enum AttemptError<T: error::Error> {
     /// instance. This is handled by optimistic locking in systems backed by an RDBMS.
     #[error("aggregate conflict")]
     Conflict,
-    /// The aggregate's journal already holds an event of this command id, number `sequence`; the attempt decided and
-    /// wrote nothing.
+    /// The aggregate's journal already holds an event of this command id, number `sequence`; the attempt wrote and
+    /// published nothing.
     #[error("command already applied as event {sequence}")]
     Duplicate { sequence: usize },
     /// A error occurred while attempting to read or write from a database.

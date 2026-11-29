@@ -90,6 +90,9 @@ impl AggregateContext<ProbeAggregate> for ProbeContext {
     fn aggregate(&self) -> &ProbeAggregate {
         &self.0
     }
+    fn sequence_of_command(&self, _: CommandId) -> Option<usize> {
+        None
+    }
 }
 struct UnavailableStore;
 impl AggregateStore<ProbeAggregate> for UnavailableStore {

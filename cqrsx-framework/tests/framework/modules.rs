@@ -300,6 +300,74 @@ pub(crate) async fn repeat_a_booking_and_find_the_halls_unchanged(cqrsx: &cqrsx_
     assert_eq!(cqrsx.views().verify("halls").await.unwrap().differences, []);
 }
 
+/// H2, H3 for a repeat older than the snapshot. Books S1 as command `booking_id`, then as many other seats as the
+/// framework's snapshot interval, each a command of its own, so that the snapshot of the show passes the booking's
+/// event and the load of a repeat does not read it; lets the halls catch up. Repeats the booking through
+/// `Cqrsx::execute` with the same seat, which the rules refuse (its own first run took it), and with a free seat, which is
+/// decided, its task planned by the reactions and its write refused. Both are the duplicate of the booking's event; the
+/// document of the hall, the checkpoint, the lag and the outbox (`outbox_tasks` counts its tasks) are as before; with
+/// `operation-utils` the verification of the halls finds no difference.
+pub(crate) async fn repeat_a_booking_older_than_the_snapshot_and_find_the_halls_and_the_outbox_unchanged(
+    cqrsx: &cqrsx_framework::Cqrsx,
+    outbox_tasks: impl AsyncFn() -> usize,
+) {
+    let every: usize = cqrsx.settings().description()["SHOP_SNAPSHOT_EVERY"].parse().unwrap();
+    let book = |seat: &str, booking_id: Uuid| BookSeat {
+        seat: seat.into(),
+        fan: "heron".into(),
+        booking_id,
+    };
+    let show = "s-old".to_owned();
+    let booking_id = Uuid::now_v7();
+    cqrsx
+        .execute::<Show>(&show, booking_id.into(), book("S1", booking_id))
+        .await
+        .unwrap();
+    for seat in 2..=every + 1 {
+        let other = Uuid::now_v7();
+        cqrsx
+            .execute::<Show>(&show, other.into(), book(&format!("S{seat}"), other))
+            .await
+            .unwrap();
+    }
+    cqrsx.catch_up().await.unwrap();
+    let hall = cqrsx.view::<Hall>().get(&show).await.unwrap().unwrap();
+    assert_eq!(
+        hall.last_sequence,
+        every + 1,
+        "the snapshot at {every} is past the booking's event"
+    );
+    let checkpoints = |rows: Vec<cqrsx::projection::checkpoint::CheckpointStatus>| {
+        rows.into_iter()
+            .map(|row| (row.projection, row.position, row.delivered))
+            .collect::<Vec<_>>()
+    };
+    let before = checkpoints(cqrsx.views().status().await.unwrap());
+    let tasks = outbox_tasks().await;
+
+    for (seat, why) in [("S1", "refused by the rules"), ("Z9", "decided and refused by the write")] {
+        assert_eq!(
+            cqrsx
+                .execute::<Show>(&show, booking_id.into(), book(seat, booking_id))
+                .await
+                .unwrap_err(),
+            CommandError::Duplicate { sequence: 1 },
+            "a repeat {why}"
+        );
+    }
+    cqrsx.catch_up().await.unwrap();
+    assert_eq!(
+        cqrsx.view::<Hall>().get(&show).await.unwrap().unwrap(),
+        hall,
+        "the document of the hall"
+    );
+    assert_eq!(checkpoints(cqrsx.views().status().await.unwrap()), before, "the checkpoint");
+    assert_eq!(cqrsx.views().lag("halls").await.unwrap(), 0);
+    assert_eq!(outbox_tasks().await, tasks, "no task of the repeat's decision");
+    #[cfg(feature = "operation-utils")]
+    assert_eq!(cqrsx.views().verify("halls").await.unwrap().differences, []);
+}
+
 /// A task a store holds, as plain values: what the walk of a chain reads on every store.
 pub(crate) struct TaskRow {
     pub(crate) task_type: String,

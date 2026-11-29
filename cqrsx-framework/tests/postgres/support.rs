@@ -257,8 +257,12 @@ pub(super) fn dispatcher<A: TaskAdapter>(adapter: A) -> TaskDispatcher<A> {
     TaskDispatcher::try_new(vec![adapter]).unwrap()
 }
 
+#[path = "support/held.rs"]
+pub(crate) mod held;
 #[path = "support/ledger.rs"]
 pub(crate) mod ledger;
+#[path = "support/lost_acknowledgements.rs"]
+pub(crate) mod lost_acknowledgements;
 #[path = "support/repository.rs"]
 pub(crate) mod repository;
 

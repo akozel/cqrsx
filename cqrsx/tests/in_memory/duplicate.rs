@@ -1,5 +1,7 @@
 //! A command id the journal of an aggregate already holds, end to end in memory: a repeated id is a duplicate that
-//! decides, plans and writes nothing, whatever mix of commands, rejections and snapshots came before it.
+//! writes nothing, whatever mix of commands, rejections and snapshots came before it. A repeat whose event the load read
+//! (one after the last snapshot) is not even decided; an older one is decided, and the journal tells the attempt that
+//! wrote nothing that the id is taken.
 use crate::support::ledger::{Command, Delta, Ledger, Rejected, Services};
 use cqrsx::{
     command::{
@@ -10,8 +12,10 @@ use cqrsx::{
         planner::{Decision, TaskPlanError, TaskPlanner},
         retry::AggregateConflictRetryPolicy,
     },
-    domain::{aggregate::Aggregate, command::CommandId},
-    journal::{AggregateContext, AggregateStore, repository::EventRepository, store::EventSourcedStore},
+    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
+    journal::{
+        AggregateContext, AggregateStore, EventStamp, PersistenceError, repository::EventRepository, store::EventSourcedStore,
+    },
     memory::event_repository::MemoryEventRepository,
     task::{NewTask, Task, format::TaskFormat},
 };
@@ -62,19 +66,22 @@ enum Expected {
 }
 
 impl Model {
-    /// Applies the operation to the model and says what the executor must answer.
-    fn expect(&mut self, command_id: usize, value: i32) -> Expected {
+    /// Applies the operation to the model and says what the executor must answer and whether it decides the command.
+    /// A repeat is decided when its event is at or below the last snapshot, which the load did not read: the store
+    /// takes a snapshot every `interval` events.
+    fn expect(&mut self, command_id: usize, value: i32, interval: usize) -> (Expected, bool) {
         if let Some(&sequence) = self.applied.get(&command_id) {
-            return Expected::Duplicate { sequence };
+            let last_snapshot = self.events / interval * interval;
+            return (Expected::Duplicate { sequence }, sequence <= last_snapshot);
         }
         if self.balance + i64::from(value) < 0 {
             // A rejected id is not remembered: it may be decided again.
-            return Expected::Rejected;
+            return (Expected::Rejected, true);
         }
         self.balance += i64::from(value);
         self.events += 1;
         self.applied.insert(command_id, self.events);
-        Expected::Accepted { sequence: self.events }
+        (Expected::Accepted { sequence: self.events }, true)
     }
 }
 
@@ -103,15 +110,15 @@ proptest! {
             let mut decisions = 0;
 
             for (ledger, command_id, value) in operations {
-                let expected = models[ledger].expect(command_id, value);
+                let (expected, decided) = models[ledger].expect(command_id, value, interval);
+                decisions += usize::from(decided);
                 let answer = executor.execute(&keys[ledger], ids[command_id], Command::Adjust(value)).await;
                 match (&expected, answer) {
                     (Expected::Duplicate { sequence }, Err(CommandError::Duplicate { sequence: found })) => {
                         prop_assert_eq!(*sequence, found);
                     }
-                    (Expected::Rejected, Err(CommandError::Rejected(Rejected))) => decisions += 1,
+                    (Expected::Rejected, Err(CommandError::Rejected(Rejected))) => {}
                     (Expected::Accepted { sequence }, Ok(report)) => {
-                        decisions += 1;
                         prop_assert_eq!(report.events.len(), 1);
                         prop_assert_eq!(report.events[0].sequence, *sequence);
                         prop_assert_eq!(report.events[0].command_id, ids[command_id]);
@@ -199,9 +206,111 @@ proptest! {
             prop_assert_eq!(
                 services.0.lock().unwrap().len(),
                 decisions,
-                "a duplicate is never decided"
+                "a repeat is decided exactly when its event is at or below the last snapshot"
             );
             Ok(())
         })?;
+    }
+}
+
+/// A store over a journal in memory that records the calls of every attempt and yields after every load, so that
+/// commands started at once really interleave on the one thread of a test's runtime.
+#[derive(Clone)]
+struct Yielding {
+    inner: EventSourcedStore<MemoryEventRepository, Ledger>,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
+}
+
+impl Yielding {
+    fn record(&self, call: &'static str) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl AggregateStore<Ledger> for Yielding {
+    type Context = cqrsx::journal::store::CommittedAggregate<Ledger>;
+
+    async fn load_events(&self, id: &str) -> Result<Vec<EventEnvelope<Ledger>>, PersistenceError> {
+        self.inner.load_events(id).await
+    }
+
+    async fn load_aggregate(&self, id: &str) -> Result<Self::Context, PersistenceError> {
+        self.record("load");
+        let context = self.inner.load_aggregate(id).await;
+        tokio::task::yield_now().await;
+        context
+    }
+
+    async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
+        self.record("lookup");
+        self.inner.sequence_of_command(id, command_id).await
+    }
+
+    async fn commit(
+        &self,
+        events: Vec<Delta>,
+        context: Self::Context,
+        stamp: EventStamp,
+        tasks: &[NewTask],
+    ) -> Result<Vec<EventEnvelope<Ledger>>, PersistenceError> {
+        self.record("commit");
+        self.inner.commit(events, context, stamp, tasks).await
+    }
+}
+
+/// Scenario B6 without a race left to chance: one command id twice at once on one executor. The second command waits for
+/// the aggregate's lock, and its load finds the event of the first: one write, no decision of its own and no lookup. The
+/// control, two executors over one journal (two nodes, each with locks of its own): both load the empty ledger, the
+/// second write is refused and its lookup finds the first.
+#[tokio::test]
+async fn one_command_id_twice_at_once_on_one_executor_waits_for_the_lock_and_is_recognised_at_its_load() {
+    for shared in [true, false] {
+        let store = Yielding {
+            inner: EventSourcedStore::new(MemoryEventRepository::default()),
+            calls: std::sync::Arc::default(),
+        };
+        let services = Services::default();
+        let executor = || {
+            std::sync::Arc::new(StoreCommandExecutor::new(
+                store.clone(),
+                services.clone(),
+                no_delay(),
+                LockLimits::default(),
+            ))
+        };
+        let first_executor = executor();
+        let second_executor = if shared { first_executor.clone() } else { executor() };
+        let command_id = CommandId::generate();
+        let first = tokio::spawn(async move { first_executor.execute(&"ledger".into(), command_id, Command::Adjust(5)).await });
+        let second = tokio::spawn(async move {
+            second_executor
+                .execute(&"ledger".into(), command_id, Command::Adjust(5))
+                .await
+        });
+        // Which of the two wins is the scheduler's choice: one is accepted as event 1, the other is its duplicate.
+        let mut answers = Vec::new();
+        for call in [first, second] {
+            answers.push(match call.await.unwrap() {
+                Ok(report) => Ok(report.events[0].sequence),
+                Err(error) => Err(error),
+            });
+        }
+        answers.sort_by_key(Result::is_err);
+        assert_eq!(
+            answers,
+            [Ok(1), Err(CommandError::Duplicate { sequence: 1 })],
+            "shared: {shared}"
+        );
+        let (calls, decisions) = (store.calls.lock().unwrap().clone(), services.0.lock().unwrap().len());
+        if shared {
+            assert_eq!((calls, decisions), (vec!["load", "commit", "load"], 1));
+        } else {
+            assert_eq!(
+                (calls, decisions),
+                (vec!["load", "load", "commit", "commit", "lookup"], 2),
+                "the control: with an executor of its own the second command loads while the first decides"
+            );
+        }
+        assert_eq!(store.inner.load_events("ledger").await.unwrap().len(), 1, "shared: {shared}");
     }
 }

@@ -193,7 +193,7 @@ mod contracts {
             .await
             .unwrap()
             .events;
-        assert_eq!(*calls.lock().unwrap(), ["load", "lookup", "decide", "commit"]);
+        assert_eq!(*calls.lock().unwrap(), ["load", "decide", "commit"]);
         assert_eq!(events.len(), 1);
         for (i, event) in events.iter().enumerate() {
             assert_eq!(event.aggregate_id, "account");
@@ -207,9 +207,11 @@ mod contracts {
     async fn every_failure_boundary_wakes_nobody() {
         for (failure, command, expected) in [
             (Some("load"), Command::Adjust(5), vec!["load"]),
-            (Some("lookup"), Command::Adjust(5), vec!["load", "lookup"]),
-            (Some("commit"), Command::Adjust(5), vec!["load", "lookup", "decide", "commit"]),
-            (None, Command::Adjust(-6), vec!["load", "lookup", "decide"]),
+            // A rejection, a lookup after it and a refused write with a lookup after it: the lookup is made only by an
+            // attempt that wrote nothing.
+            (None, Command::Adjust(-6), vec!["load", "decide", "lookup"]),
+            (Some("lookup"), Command::Adjust(-6), vec!["load", "decide", "lookup"]),
+            (Some("commit"), Command::Adjust(5), vec!["load", "decide", "commit", "lookup"]),
         ] {
             let calls = Calls::default();
             let wakeup = CommitWakeup::new();
@@ -236,7 +238,7 @@ mod contracts {
     }
 
     #[tokio::test]
-    async fn a_duplicate_wakes_nobody_and_stops_after_the_lookup() {
+    async fn a_duplicate_wakes_nobody_and_stops_after_the_load() {
         let calls = Calls::default();
         let wakeup = CommitWakeup::new();
         let inner = EventSourcedStore::new(MemoryEventRepository::default());
@@ -255,7 +257,7 @@ mod contracts {
         calls.lock().unwrap().clear();
         let again = executor.execute(&"account".into(), command_id, Command::Adjust(5)).await;
         assert_eq!(again, Err(CommandError::Duplicate { sequence: 1 }));
-        assert_eq!(*calls.lock().unwrap(), ["load", "lookup"]);
+        assert_eq!(*calls.lock().unwrap(), ["load"]);
         assert!(woken.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
         assert_eq!(inner.load_events("account").await.unwrap().len(), 1);
     }

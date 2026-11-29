@@ -792,7 +792,7 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
     feed.concert(seed, announce).await;
     let booking = CommandId::generate();
     feed.concert(booking, book("A1", "fox", booking)).await;
-    // The same command id again: nothing is decided, the entry names the event of the first execution.
+    // The same command id again: nothing is written, the entry names the event of the first execution.
     feed.concert(booking, book("A1", "fox", booking)).await;
     let taken = CommandId::generate();
     feed.concert(taken, book("A1", "panda", taken)).await;

@@ -192,3 +192,19 @@ async fn a_repeated_command_id_leaves_the_halls_and_their_checkpoint_as_they_wer
         .unwrap();
     repeat_a_booking_and_find_the_halls_unchanged(&cqrsx).await;
 }
+
+#[tokio::test]
+async fn a_repeat_older_than_the_snapshot_leaves_the_halls_their_checkpoint_and_the_outbox_as_they_were_in_memory() {
+    let cqrsx = Cqrsx::from_lookup("SHOP", |_| None)
+        .event_store(InMemory)
+        .projections(InMemory)
+        .module(box_office)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    repeat_a_booking_older_than_the_snapshot_and_find_the_halls_and_the_outbox_unchanged(&cqrsx, async || {
+        cqrsx.outbox().unwrap().tasks().len()
+    })
+    .await;
+}

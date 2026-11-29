@@ -91,7 +91,7 @@ impl IntoResponse for ConcertCommandResponse {
                 }),
             )
                 .into_response(),
-            // Applied before: nothing was decided or written, and for the caller the command is done.
+            // Applied before: nothing was written or published, and for the caller the command is done.
             Err(CommandError::Duplicate { .. }) => (
                 StatusCode::OK,
                 Json(Duplicate {

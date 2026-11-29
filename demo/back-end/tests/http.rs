@@ -10,6 +10,7 @@ use axum::{
 use chrono::NaiveDate;
 use cqrsx::{
     domain::command::CommandId,
+    journal::repository::EventRepository,
     projection::checkpoint::{CheckpointKey, CheckpointStore},
     view::repository::StoredView,
 };
@@ -35,7 +36,10 @@ use encore_backend::{
         domain::Fan,
     },
     operations,
-    shared::domain::{ConcertId, FanId},
+    shared::{
+        application::activity::ActivityHub,
+        domain::{ConcertId, FanId},
+    },
 };
 use http_body_util::BodyExt;
 use mongodb::{Client, options::ClientOptions};
@@ -423,6 +427,65 @@ async fn the_same_idempotency_key_again_is_a_duplicate_that_writes_nothing() {
         )
     );
     assert_eq!(events_of_c1(&cqrsx).await.len(), 2, "the announcement and the booking");
+}
+
+/// J1 for a repeat older than the snapshot: after the booking, as many other bookings as the snapshot interval (each a
+/// command of its own) move the concert's snapshot past the booking's event, so the load of the repeat does not read it.
+/// The same request with the same key is then decided on a state whose seat its own first run took: the rules refuse it,
+/// and the lookup of the key in the journal makes it the duplicate, `200`, not `422`. No event is written, and the feed
+/// logs `command.duplicate` with the sequence of the booking.
+#[tokio::test]
+async fn the_same_idempotency_key_after_the_snapshot_passed_its_event_is_still_a_duplicate() {
+    let (router, cqrsx) = announced_app().await;
+    let every: usize = cqrsx.settings().description()["ENCORE_SNAPSHOT_EVERY"].parse().unwrap();
+    let key = CommandId::generate().to_string();
+    let (status, _) = send(&router, command(book("A1", "fox"), Some(&key))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    // Every other booking takes a seat of its own, B1 onwards: the hall has rows A to E of eight seats.
+    let seats: Vec<String> = ["B", "C", "D", "E"]
+        .iter()
+        .flat_map(|row| (1..=8).map(move |number| format!("{row}{number}")))
+        .take(every)
+        .collect();
+    assert_eq!(seats.len(), every, "the hall has seats enough for the snapshot interval");
+    for (index, seat) in seats.iter().enumerate() {
+        let other = CommandId::generate().to_string();
+        let (status, body) = send(&router, command(book(seat, &format!("fan-{index}")), Some(&other))).await;
+        assert_eq!(status, StatusCode::CREATED, "{seat}: {body}");
+    }
+    let snapshot = cqrsx.journal().unwrap().snapshot::<Concert>("c-1").await.unwrap().unwrap();
+    assert!(
+        snapshot.last_sequence >= 2,
+        "the snapshot is past the booking: {}",
+        snapshot.last_sequence
+    );
+    let events = events_of_c1(&cqrsx).await.len();
+
+    let (status, duplicate) = send(&router, command(book("A1", "fox"), Some(&key))).await;
+    assert_eq!(
+        (status, &duplicate),
+        (
+            StatusCode::OK,
+            &json!({ "outcome": "duplicate", "command_id": key, "concert_id": "c-1" })
+        )
+    );
+    assert_eq!(events_of_c1(&cqrsx).await.len(), events, "no event of the repeat");
+    let duplicates: Vec<Value> = cqrsx
+        .dependency::<ActivityHub>()
+        .unwrap()
+        .subscribe()
+        .0
+        .iter()
+        .filter(|entry| entry.kind == "command.duplicate")
+        .map(|entry| Value::Object(entry.fields.clone()))
+        .collect();
+    assert_eq!(
+        duplicates,
+        [
+            json!({ "aggregate_type": "Concert", "aggregate_id": "c-1", "command_id": key, "correlation_id": key,
+                 "command_type": "BookSeat", "fan_id": "fox", "sequence": 2 })
+        ]
+    );
 }
 
 /// A4: the key decides, not the body.

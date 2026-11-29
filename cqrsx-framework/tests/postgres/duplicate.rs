@@ -1,6 +1,11 @@
 //! A command id the journal of an aggregate holds already, over the journal in memory and in PostgreSQL: the same
-//! scenario gives the same answers and the same journal on every store, a repeat decides, plans and writes nothing, and
-//! the races of one command id on one aggregate end with one event and a duplicate for everyone else.
+//! scenario gives the same answers and the same journal on every store, a repeat writes nothing (one whose event the
+//! load read is not even decided), an accepted command reads nothing for the check, and the races of one command id on
+//! one aggregate end with one event and a duplicate for everyone else.
+#[path = "duplicate_in_flight.rs"]
+mod in_flight;
+
+use super::support::held::{Counted, Held, Pause, finished};
 use super::*;
 use cqrsx::{
     command::{
@@ -73,11 +78,15 @@ fn node<R: EventRepository + Clone + 'static, A: Aggregate<Rules = ()> + 'static
     StoreCommandExecutor::new(store, (), retry(3), LockLimits::default())
 }
 
-/// One task per decision: the value the command added.
-struct DeltaPlanner;
+/// One task per decision: the value the command added. Counts its plans.
+#[derive(Clone, Default)]
+struct DeltaPlanner {
+    plans: Arc<AtomicUsize>,
+}
 
 impl TaskPlanner<Ledger> for DeltaPlanner {
     fn plan(&self, decision: &Decision<'_, Ledger>) -> Result<Vec<NewTask>, TaskPlanError> {
+        self.plans.fetch_add(1, Ordering::SeqCst);
         Ok(vec![NewTask::try_new(DummyTaskV1 {
             value: decision.event.0.to_string(),
         })?])
@@ -225,6 +234,9 @@ async fn the_scenario_of_repeated_commands<R: EventRepository + Clone + 'static>
     session.run("x after y and z", "a", x, 5).await;
     session.run("y after z", "a", y, 1).await;
     session.run("z in the tail", "a", z, 1).await;
+    // The repeat of X whose rules refuse it, where a write would carry the snapshot (three events, the next is the
+    // fourth) and where it would not (four events): the journal tells the attempt that wrote nothing that X is taken.
+    session.run("x refused before the second snapshot", "a", x, -100).await;
     assert_eq!(
         snapshot_of(repository, "a").await,
         Some((2, 1)),
@@ -233,6 +245,8 @@ async fn the_scenario_of_repeated_commands<R: EventRepository + Clone + 'static>
     session.run("w on a", "a", w, 1).await;
     assert_eq!(snapshot_of(repository, "a").await, Some((4, 2)));
     session.run("x after the second snapshot", "a", x, 5).await;
+    assert_eq!(snapshot_of(repository, "a").await, Some((4, 2)), "D2");
+    session.run("x refused after the second snapshot", "a", x, -100).await;
     assert_eq!(snapshot_of(repository, "a").await, Some((4, 2)), "D2");
     // A7: a refusal is no event, so the same refusal comes again.
     session.run("r refused", "r", r, -100).await;
@@ -276,8 +290,10 @@ async fn a_repeated_command_id_answers_the_same_and_leaves_the_same_journal_in_m
             ("x after y and z", duplicate(1)),
             ("y after z", duplicate(2)),
             ("z in the tail", duplicate(3)),
+            ("x refused before the second snapshot", duplicate(1)),
             ("w on a", accepted(4)),
             ("x after the second snapshot", duplicate(1)),
+            ("x refused after the second snapshot", duplicate(1)),
             ("r refused", Answer::Rejected),
             ("r refused again", Answer::Rejected),
             ("s refused", Answer::Rejected),
@@ -336,17 +352,26 @@ async fn the_scenario_of_repeats_with_tasks<R: EventRepository + Clone + 'static
     tasks: impl AsyncFn() -> Vec<(String, usize, Uuid)>,
 ) -> Journal {
     let (x, y) = (command(1), command(2));
-    let mut session = Session::new(node(repository, 1).with_task_planner(DeltaPlanner));
+    let planner = DeltaPlanner::default();
+    let mut session = Session::new(node(repository, 1).with_task_planner(planner.clone()));
     session.run("x on p", "p", x, 1).await;
     let before = state().await;
+    // With a snapshot after every event the load reads no event, and X lies on the snapshot: the repeat is decided and
+    // planned, and the write it makes is refused.
     session.run("x again on p", "p", x, 7).await;
+    assert_eq!(planner.plans.load(Ordering::SeqCst), 2, "the repeat was decided and planned");
     assert_eq!(state().await, before, "A9: a repeat writes no event, snapshot or task");
     assert_eq!(snapshot_of(repository, "p").await, Some((1, 1)), "D1: no second snapshot");
     session.run("y on p", "p", y, 1).await;
     let before = state().await;
     session.run("x after y", "p", x, 1).await;
     session.run("y again", "p", y, 1).await;
-    assert_eq!(state().await, before, "A9: the repeats of both commands write nothing");
+    assert_eq!(planner.plans.load(Ordering::SeqCst), 5, "both repeats were planned");
+    assert_eq!(
+        state().await,
+        before,
+        "A9: the repeats of both commands write nothing, not a task"
+    );
     // The same command id on another aggregate is a command of its own with a task of its own.
     session.run("x on q", "q", x, 1).await;
     assert_invariants(repository, &strings(&["p", "q"])).await;
@@ -463,7 +488,7 @@ async fn a_write_that_times_out_leaves_no_event_and_the_repeat_applies_the_comma
 #[tokio::test]
 async fn a_write_that_fails_on_the_outbox_leaves_no_event_and_the_repeat_applies_the_command_once() {
     let db = Database::new().await;
-    let node = || executor_with::<Ledger>(&db.pool, 1, retry(1), ()).with_task_planner(DeltaPlanner);
+    let node = || executor_with::<Ledger>(&db.pool, 1, retry(1), ()).with_task_planner(DeltaPlanner::default());
     let x = command(1);
     sqlx::query("ALTER TABLE transactional_outbox ADD CONSTRAINT outbox_refuses_tasks CHECK (false)")
         .execute(&db.pool)
@@ -498,11 +523,12 @@ struct Gate {
     open: Notify,
 }
 
-/// The store of a node that counts its loads and commits and holds its first commit at the gate: the window between the
-/// check of a command and its write, made to last.
+/// The store of a node that counts its loads, lookups and commits and holds its first commit at the gate: the window
+/// between the load of a command and its write, made to last.
 struct Gated {
     inner: EventSourcedStore<PostgresEventRepositoryWithOutbox, Ledger>,
     loads: Arc<AtomicUsize>,
+    lookups: Arc<AtomicUsize>,
     commits: Arc<AtomicUsize>,
     gate: Arc<Gate>,
 }
@@ -520,6 +546,7 @@ impl AggregateStore<Ledger> for Gated {
     }
 
     async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
+        self.lookups.fetch_add(1, Ordering::SeqCst);
         self.inner.sequence_of_command(id, command_id).await
     }
 
@@ -544,6 +571,7 @@ struct Window {
     first: Answer,
     second: Answer,
     loads: usize,
+    lookups: usize,
     commits: usize,
 }
 
@@ -553,10 +581,19 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
         .expect("the step ends in time")
 }
 
-/// The window between the check and the write (B4, B5): node 1 loads the ledger `id`, finds no `first` in it, decides and
-/// stands at the gate before its write; node 2 runs `second` to the end; the gate opens and node 1 writes. Two attempts.
-async fn run_window(pool: &PgPool, snapshot_every: usize, id: &str, first: (CommandId, i32), second: (CommandId, i32)) -> Window {
-    let (loads, commits, gate) = (
+/// The window between the load and the write (B4, B5): node 1, with `attempts` attempts, loads the ledger `id`, finds no
+/// `first` in it, decides and stands at the gate before its write; node 2 runs `second` to the end; the gate opens and
+/// node 1 writes.
+async fn run_window(
+    pool: &PgPool,
+    snapshot_every: usize,
+    attempts: usize,
+    id: &str,
+    first: (CommandId, i32),
+    second: (CommandId, i32),
+) -> Window {
+    let (loads, lookups, commits, gate) = (
+        Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
         Arc::new(AtomicUsize::new(0)),
         Arc::new(Gate::default()),
@@ -567,11 +604,12 @@ async fn run_window(pool: &PgPool, snapshot_every: usize, id: &str, first: (Comm
         Gated {
             inner: store,
             loads: loads.clone(),
+            lookups: lookups.clone(),
             commits: commits.clone(),
             gate: gate.clone(),
         },
         (),
-        retry(2),
+        retry(attempts),
         LockLimits::default(),
     );
     let node_2 = executor_with::<Ledger>(pool, snapshot_every, retry(2), ());
@@ -585,41 +623,47 @@ async fn run_window(pool: &PgPool, snapshot_every: usize, id: &str, first: (Comm
         first,
         second,
         loads: loads.load(Ordering::SeqCst),
+        lookups: lookups.load(Ordering::SeqCst),
         commits: commits.load(Ordering::SeqCst),
     }
 }
 
-/// B4 (with B1 and B8): the node that stood in the window and lost a race for the same command id retries once, finds the
-/// command, and answers a duplicate; B5: when the winner wrote another command, the retry decides again on the new state
-/// and writes its own event after it.
+/// B4 (with B1 and B8): the node that stood in the window and lost a race for the same command id looks the id up after
+/// the refused write, finds the command and answers a duplicate in the same attempt, with one attempt as with two;
+/// B5: when the winner wrote another command, the lookup finds nothing, the node retries, decides again on the new state
+/// and writes its own event after it, or is refused by it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_node_that_lost_the_race_in_the_window_answers_a_duplicate_or_decides_again_after_one_retry() {
+async fn a_node_that_lost_the_race_in_the_window_answers_a_duplicate_without_a_retry_or_decides_again_for_another_command() {
     let db = Database::new().await;
     let repository = PostgresEventRepository::new(db.pool.clone());
     let (x, y) = (command(1), command(2));
 
-    // B4: the other node wrote X in the window.
-    let window = run_window(&db.pool, 2, "b4", (x, 1), (x, 1)).await;
-    assert_eq!(
-        window,
-        Window {
-            first: duplicate(1),
-            second: accepted(1),
-            loads: 2,
-            commits: 1
-        },
-        "one retry, no second write"
-    );
-    assert_eq!(assert_invariants(&repository, &strings(&["b4"])).await[0].len(), 1);
+    // B4: the other node wrote X in the window; the duplicate needs no second attempt.
+    for (attempts, id) in [(2, "b4"), (1, "b4-one-attempt")] {
+        let window = run_window(&db.pool, 2, attempts, id, (x, 1), (x, 1)).await;
+        assert_eq!(
+            window,
+            Window {
+                first: duplicate(1),
+                second: accepted(1),
+                loads: 1,
+                lookups: 1,
+                commits: 1
+            },
+            "{attempts} attempts: one load, one refused write, one lookup, no retry"
+        );
+        assert_eq!(assert_invariants(&repository, &strings(&[id])).await[0].len(), 1);
+    }
 
-    // B5: the other node wrote Y; the retry decides X again on the state after Y and writes event 2.
-    let window = run_window(&db.pool, 2, "b5", (x, 1), (y, 1)).await;
+    // B5: the other node wrote Y; the lookup finds no X, the retry decides X again on the state after Y and writes event 2.
+    let window = run_window(&db.pool, 2, 2, "b5", (x, 1), (y, 1)).await;
     assert_eq!(
         window,
         Window {
             first: accepted(2),
             second: accepted(1),
             loads: 2,
+            lookups: 1,
             commits: 2
         }
     );
@@ -628,18 +672,19 @@ async fn a_node_that_lost_the_race_in_the_window_answers_a_duplicate_or_decides_
     assert_eq!(commands, [y, x]);
 
     // The retry decides on the state after the winner: a debit that the first state allowed and the second does not is
-    // refused, and nothing of it is written.
+    // refused, its rejection looks the id up once more, and nothing of it is written.
     repository
         .persist::<Ledger>(&[event_for("b5-debit", 1, 1)], None)
         .await
         .unwrap();
-    let window = run_window(&db.pool, 2, "b5-debit", (x, -1), (y, -1)).await;
+    let window = run_window(&db.pool, 2, 2, "b5-debit", (x, -1), (y, -1)).await;
     assert_eq!(
         window,
         Window {
             first: Answer::Rejected,
             second: accepted(2),
             loads: 2,
+            lookups: 2,
             commits: 1
         }
     );
@@ -648,7 +693,8 @@ async fn a_node_that_lost_the_race_in_the_window_answers_a_duplicate_or_decides_
 }
 
 /// B7: the same window with a snapshot in every write and the keys of the tables under other names: the conflict is
-/// recognised by what it is, the loser answers a duplicate, and the database holds one event and one snapshot.
+/// recognised by what it is, the loser looks the id up and answers a duplicate without a retry, and the database holds
+/// one event and one snapshot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_race_with_a_first_snapshot_and_renamed_keys_leaves_one_event_and_one_snapshot() {
     let db = Database::new().await;
@@ -661,13 +707,14 @@ async fn a_lost_race_with_a_first_snapshot_and_renamed_keys_leaves_one_event_and
     .await
     .unwrap();
     let x = command(1);
-    let window = run_window(&db.pool, 1, "b7", (x, 1), (x, 1)).await;
+    let window = run_window(&db.pool, 1, 2, "b7", (x, 1), (x, 1)).await;
     assert_eq!(
         window,
         Window {
             first: duplicate(1),
             second: accepted(1),
-            loads: 2,
+            loads: 1,
+            lookups: 1,
             commits: 1
         }
     );
@@ -681,6 +728,211 @@ async fn a_lost_race_with_a_first_snapshot_and_renamed_keys_leaves_one_event_and
     );
     assert_invariants(&PostgresEventRepository::new(db.pool.clone()), &strings(&["b7"])).await;
     db.close().await;
+}
+
+/// The calls of an attempt to the journal's port, as [`Counting`] saw them.
+#[derive(Clone, Default)]
+struct Calls {
+    snapshots: Arc<AtomicUsize>,
+    events: Arc<AtomicUsize>,
+    lookups: Arc<AtomicUsize>,
+    persists: Arc<AtomicUsize>,
+}
+
+/// What [`Calls`] counted: reads of the snapshot, reads of the events (all of them, or those after the snapshot), lookups
+/// of a command id and writes.
+#[derive(Debug, PartialEq)]
+struct Counts {
+    snapshots: usize,
+    events: usize,
+    lookups: usize,
+    persists: usize,
+}
+
+impl Calls {
+    /// What was counted since the last call; the counters start again.
+    fn take(&self) -> Counts {
+        let take = |counter: &AtomicUsize| counter.swap(0, Ordering::SeqCst);
+        Counts {
+            snapshots: take(&self.snapshots),
+            events: take(&self.events),
+            lookups: take(&self.lookups),
+            persists: take(&self.persists),
+        }
+    }
+}
+
+/// A journal that counts the calls of the port the aggregate store makes and delegates everything. Over PostgreSQL every
+/// call of the port is one statement. A write counts once: the store writes through `persist_with_tasks`, which
+/// goes on to the inner repository's own, so `persist` is not counted again.
+#[derive(Clone)]
+struct Counting<R> {
+    inner: R,
+    calls: Calls,
+}
+
+impl<R: EventRepository> EventRepository for Counting<R> {
+    async fn events<A: Aggregate>(&self, aggregate_id: &str) -> Result<Vec<SerializedEvent>, PersistenceError> {
+        self.calls.events.fetch_add(1, Ordering::SeqCst);
+        self.inner.events::<A>(aggregate_id).await
+    }
+
+    async fn events_after<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        after_sequence: usize,
+    ) -> Result<Vec<SerializedEvent>, PersistenceError> {
+        self.calls.events.fetch_add(1, Ordering::SeqCst);
+        self.inner.events_after::<A>(aggregate_id, after_sequence).await
+    }
+
+    async fn snapshot<A: Aggregate>(&self, aggregate_id: &str) -> Result<Option<SerializedSnapshot>, PersistenceError> {
+        self.calls.snapshots.fetch_add(1, Ordering::SeqCst);
+        self.inner.snapshot::<A>(aggregate_id).await
+    }
+
+    async fn sequence_of_command<A: Aggregate>(
+        &self,
+        aggregate_id: &str,
+        command_id: CommandId,
+    ) -> Result<Option<usize>, PersistenceError> {
+        self.calls.lookups.fetch_add(1, Ordering::SeqCst);
+        self.inner.sequence_of_command::<A>(aggregate_id, command_id).await
+    }
+
+    async fn persist<A: Aggregate>(
+        &self,
+        events: &[SerializedEvent],
+        snapshot_update: Option<SerializedSnapshot>,
+    ) -> Result<(), PersistenceError> {
+        self.calls.persists.fetch_add(1, Ordering::SeqCst);
+        self.inner.persist::<A>(events, snapshot_update).await
+    }
+
+    async fn persist_with_tasks<A: Aggregate>(
+        &self,
+        events: &[SerializedEvent],
+        snapshot_update: Option<SerializedSnapshot>,
+        tasks: &[NewTask],
+    ) -> Result<(), PersistenceError> {
+        self.calls.persists.fetch_add(1, Ordering::SeqCst);
+        self.inner.persist_with_tasks::<A>(events, snapshot_update, tasks).await
+    }
+
+    async fn feed_after<A: Aggregate>(
+        &self,
+        after: cqrsx::journal::feed::Position,
+        limit: usize,
+    ) -> Result<Vec<cqrsx::journal::feed::FeedEntry>, PersistenceError> {
+        self.inner.feed_after::<A>(after, limit).await
+    }
+
+    async fn head<A: Aggregate>(&self) -> Result<cqrsx::journal::feed::Position, PersistenceError> {
+        self.inner.head::<A>().await
+    }
+
+    async fn aggregate_ids_after<A: Aggregate>(&self, after: &str, limit: usize) -> Result<Vec<String>, PersistenceError> {
+        self.inner.aggregate_ids_after::<A>(after, limit).await
+    }
+}
+
+/// The guard of the price of the check, over one journal: the calls of an attempt to the port in each situation, with
+/// snapshots every second event. An accepted command reads the snapshot and the events after it and writes: no lookup;
+/// the lookup is made only by an attempt that wrote nothing. `state` reads everything the journal holds: the rows
+/// where a refused write would have carried a snapshot or not leave it as it was.
+async fn the_calls_of_an_attempt_in_each_situation<R: EventRepository + Clone + 'static>(
+    repository: &R,
+    state: impl AsyncFn() -> String,
+) {
+    let calls = Calls::default();
+    let counting = Counting {
+        inner: repository.clone(),
+        calls: calls.clone(),
+    };
+    let ledgers = node::<_, Ledger>(&counting, 2);
+    let counts = |snapshots, events, lookups, persists| Counts {
+        snapshots,
+        events,
+        lookups,
+        persists,
+    };
+    // The first two commands of an aggregate, X and Y; the snapshot is at event 2.
+    let (x, y, z) = (command(1), command(2), command(3));
+    let run =
+        async |id: &str, command_id: CommandId, value: i32| answer(ledgers.execute(&id.to_owned(), command_id, value).await);
+
+    assert_eq!(run("three", x, 1).await, accepted(1));
+    assert_eq!(calls.take(), counts(1, 1, 0, 1), "a new command, accepted");
+    assert_eq!(run("three", y, 1).await, accepted(2));
+    assert_eq!(
+        calls.take(),
+        counts(1, 1, 0, 1),
+        "the next command, accepted, a snapshot in its write"
+    );
+    assert_eq!(run("three", z, 1).await, accepted(3));
+    assert_eq!(calls.take(), counts(1, 1, 0, 1), "the command after the snapshot, accepted");
+
+    assert_eq!(run("refused", x, -5).await, Answer::Rejected);
+    assert_eq!(calls.take(), counts(1, 1, 1, 0), "a new command, refused by the rules");
+
+    assert_eq!(run("three", z, 1).await, duplicate(3));
+    assert_eq!(calls.take(), counts(1, 1, 0, 0), "a repeat whose event the load read");
+
+    assert_eq!(run("three", x, -100).await, duplicate(1));
+    assert_eq!(
+        calls.take(),
+        counts(1, 1, 1, 0),
+        "a repeat older than the snapshot, refused by the rules"
+    );
+
+    // Three events: the write of a fourth would carry the snapshot of the fourth event.
+    let before = state().await;
+    assert_eq!(run("three", x, 1).await, duplicate(1));
+    assert_eq!(
+        calls.take(),
+        counts(1, 1, 1, 1),
+        "a repeat older than the snapshot, decided, its write refused with a snapshot"
+    );
+    assert_eq!(state().await, before, "the refused write took its snapshot with it");
+
+    // Two events: the write of a third carries no snapshot.
+    assert_eq!(run("two", x, 1).await, accepted(1));
+    assert_eq!(run("two", y, 1).await, accepted(2));
+    calls.take();
+    let before = state().await;
+    assert_eq!(run("two", x, 1).await, duplicate(1));
+    assert_eq!(
+        calls.take(),
+        counts(1, 1, 1, 1),
+        "a repeat older than the snapshot, decided, its write refused without a snapshot"
+    );
+    assert_eq!(state().await, before);
+}
+
+#[tokio::test]
+async fn an_accepted_command_makes_no_lookup_and_a_repeat_looks_up_only_after_writing_nothing_in_every_journal() {
+    let memory = MemoryEventRepository::default();
+    the_calls_of_an_attempt_in_each_situation(&memory, async || {
+        let mut state = String::new();
+        for id in ["three", "two"] {
+            let events = memory.events::<Ledger>(id).await.unwrap();
+            state += &format!("{events:?}{:?}", memory.snapshot::<Ledger>(id).await.unwrap());
+        }
+        state
+    })
+    .await;
+    let (plain, with_outbox) = (Database::new().await, Database::new().await);
+    the_calls_of_an_attempt_in_each_situation(&PostgresEventRepository::new(plain.pool.clone()), async || {
+        database_state(&plain.pool).await.to_string()
+    })
+    .await;
+    the_calls_of_an_attempt_in_each_situation(
+        &PostgresEventRepositoryWithOutbox::new(with_outbox.pool.clone()),
+        async || database_state(&with_outbox.pool).await.to_string(),
+    )
+    .await;
+    plain.close().await;
+    with_outbox.close().await;
 }
 
 /// Runs `commands` on `nodes` at once, the command `i` on the node `nodes[i % nodes.len()]`, and answers them in order.
@@ -707,14 +959,15 @@ async fn together(nodes: &[Arc<PostgresExecutor<Ledger>>], id: &str, commands: &
 async fn commands_issued_at_once_to_one_aggregate_apply_each_command_id_once() {
     let db = Database::new().await;
     let repository = PostgresEventRepository::new(db.pool.clone());
-    let three = || -> Vec<Arc<PostgresExecutor<Ledger>>> {
+    let three = |attempts: usize| -> Vec<Arc<PostgresExecutor<Ledger>>> {
         (0..3)
-            .map(|_| Arc::new(executor_with::<Ledger>(&db.pool, 2, retry(2), ())))
+            .map(|_| Arc::new(executor_with::<Ledger>(&db.pool, 2, retry(attempts), ())))
             .collect()
     };
 
-    // B2: one command id twenty times on three nodes: one `Ok`, a duplicate of its event for the other nineteen.
-    let nodes = three();
+    // B2: one command id twenty times on three nodes, one attempt each: one `Ok`, a duplicate of its event for the other
+    // nineteen; a duplicate needs no second attempt.
+    let nodes = three(1);
     for round in 0..4 {
         let id = format!("b2-{round}");
         let answers = together(&nodes, &id, &[(CommandId::generate(), 1); 20]).await;
@@ -729,7 +982,7 @@ async fn commands_issued_at_once_to_one_aggregate_apply_each_command_id_once() {
     }
 
     // B3: two command ids at once on two nodes: both applied once, as events 1 and 2 in some order.
-    let nodes = &three()[..2];
+    let nodes = &three(2)[..2];
     for round in 0..6 {
         let id = format!("b3-{round}");
         let (x, y) = (CommandId::generate(), CommandId::generate());
@@ -761,6 +1014,7 @@ async fn commands_issued_at_once_to_one_aggregate_apply_each_command_id_once() {
             Gated {
                 inner: store,
                 loads: loads.clone(),
+                lookups: Arc::default(),
                 commits: commits.clone(),
                 gate,
             },
@@ -878,4 +1132,384 @@ fn random_waves_of_commands_with_repeated_ids_keep_every_invariant_over_postgres
         })
         .unwrap();
     runtime.block_on(db.close());
+}
+
+/// One race of a held node with the other nodes: what the ledger held before, the command of the held node, where it
+/// stood still and what the other nodes wrote there, one command after another, and what came of it.
+struct Race {
+    name: &'static str,
+    snapshot_every: usize,
+    attempts: usize,
+    /// The commands accepted before the race, by name and value.
+    given: &'static [(u128, i32)],
+    /// The command of the held node.
+    held: (u128, i32),
+    /// Where the held node stood still, and what the other nodes wrote meanwhile: every command accepted.
+    windows: &'static [(Pause, &'static [(u128, i32)])],
+    answer: Answer,
+    calls: Counted,
+    /// The names of the commands of the events, in order, and the `(last sequence, revision)` of the snapshot.
+    journal: &'static [u128],
+    snapshot: Option<(usize, usize)>,
+}
+
+const fn calls(loads: usize, lookups: usize, commits: usize) -> Counted {
+    Counted { loads, lookups, commits }
+}
+
+/// Runs every race on a ledger of its own over `repository`, `journal` naming the journal in the messages, and checks
+/// what the held node answered and did, the journal and the snapshot of the ledger, and the invariants of the journal.
+async fn run_races<R: EventRepository + Clone + 'static>(repository: &R, journal: &str, races: &[Race]) {
+    for (index, race) in races.iter().enumerate() {
+        let (id, name) = (format!("race-{index}"), race.name);
+        let others = node::<R, Ledger>(repository, race.snapshot_every);
+        for &(n, value) in race.given {
+            others.execute(&id, command(n), value).await.unwrap();
+        }
+        let pauses: Vec<Pause> = race.windows.iter().map(|(pause, _)| *pause).collect();
+        let held = Held::<R, Ledger>::new(repository, race.snapshot_every, race.attempts, (), &pauses);
+        let call = held.start(&id, command(race.held.0), race.held.1);
+        for (pause, written) in race.windows {
+            held.reached(*pause).await;
+            for &(n, value) in *written {
+                let result = others.execute(&id, command(n), value).await;
+                assert!(result.is_ok(), "{journal}, {name}: the other node writes {n}: {result:?}");
+            }
+            held.release(*pause);
+        }
+        assert_eq!(answer(finished(call).await), race.answer, "{journal}, {name}");
+        assert_eq!(held.calls(), race.calls, "{journal}, {name}: loads, lookups, commits");
+        let events = assert_invariants(repository, std::slice::from_ref(&id)).await.remove(0);
+        let commands: Vec<CommandId> = events.iter().map(|event| event.command_id).collect();
+        let expected: Vec<CommandId> = race.journal.iter().map(|n| command(*n)).collect();
+        assert_eq!(commands, expected, "{journal}, {name}: the journal");
+        assert_eq!(
+            snapshot_of(repository, &id).await,
+            race.snapshot,
+            "{journal}, {name}: the snapshot"
+        );
+    }
+}
+
+/// Runs `races` over the journal in memory and over both PostgreSQL repositories, each on a database of its own.
+async fn run_races_in_every_journal(races: &[Race]) {
+    run_races(&MemoryEventRepository::default(), "memory", races).await;
+    let (plain, with_outbox) = (Database::new().await, Database::new().await);
+    run_races(&PostgresEventRepository::new(plain.pool.clone()), "postgres", races).await;
+    run_races(
+        &PostgresEventRepositoryWithOutbox::new(with_outbox.pool.clone()),
+        "postgres with an outbox",
+        races,
+    )
+    .await;
+    plain.close().await;
+    with_outbox.close().await;
+}
+
+/// The window between the load and the write, and between a rejection and its lookup, on every journal: what another
+/// node wrote there (the same command id, another one, both in either order) decides whether the held node answers the
+/// duplicate in the same attempt or tries again, with and without a snapshot in its refused write (the first snapshot, an
+/// insert, or the next one, the update of a revision another node moved). X is 1, Y is 2, W is 3.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_another_node_wrote_in_the_window_decides_between_the_duplicate_and_a_retry_alike_in_every_journal() {
+    run_races_in_every_journal(&[
+        Race {
+            name: "X written by the other node",
+            snapshot_every: 2,
+            attempts: 3,
+            given: &[],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(1, 1)])],
+            answer: duplicate(1),
+            calls: calls(1, 1, 1),
+            journal: &[1],
+            snapshot: None,
+        },
+        Race {
+            name: "Y written by the other node",
+            snapshot_every: 2,
+            attempts: 3,
+            given: &[],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(2, 1)])],
+            answer: accepted(2),
+            calls: calls(2, 1, 2),
+            journal: &[2, 1],
+            snapshot: Some((2, 1)),
+        },
+        Race {
+            name: "Y written by the other node, the last attempt",
+            snapshot_every: 2,
+            attempts: 1,
+            given: &[],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(2, 1)])],
+            answer: Answer::Conflict,
+            calls: calls(1, 1, 1),
+            journal: &[2],
+            snapshot: None,
+        },
+        Race {
+            name: "Y and then X written by the other node",
+            snapshot_every: 2,
+            attempts: 3,
+            given: &[],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(2, 1), (1, 1)])],
+            answer: duplicate(2),
+            calls: calls(1, 1, 1),
+            journal: &[2, 1],
+            snapshot: Some((2, 1)),
+        },
+        Race {
+            name: "X and then Y written by the other node",
+            snapshot_every: 2,
+            attempts: 3,
+            given: &[],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(1, 1), (2, 1)])],
+            answer: duplicate(1),
+            calls: calls(1, 1, 1),
+            journal: &[1, 2],
+            snapshot: Some((2, 1)),
+        },
+        Race {
+            name: "a repeat of X older than the snapshot against Y",
+            snapshot_every: 1,
+            attempts: 3,
+            given: &[(1, 1)],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(2, 1)])],
+            answer: duplicate(1),
+            calls: calls(1, 1, 1),
+            journal: &[1, 2],
+            snapshot: Some((2, 2)),
+        },
+        Race {
+            name: "X with the first snapshot against X",
+            snapshot_every: 1,
+            attempts: 3,
+            given: &[],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(1, 1)])],
+            answer: duplicate(1),
+            calls: calls(1, 1, 1),
+            journal: &[1],
+            snapshot: Some((1, 1)),
+        },
+        Race {
+            name: "X with the first snapshot against Y",
+            snapshot_every: 1,
+            attempts: 3,
+            given: &[],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(2, 1)])],
+            answer: accepted(2),
+            calls: calls(2, 1, 2),
+            journal: &[2, 1],
+            snapshot: Some((2, 2)),
+        },
+        Race {
+            name: "X with the next snapshot against X",
+            snapshot_every: 1,
+            attempts: 3,
+            given: &[(3, 1)],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(1, 1)])],
+            answer: duplicate(2),
+            calls: calls(1, 1, 1),
+            journal: &[3, 1],
+            snapshot: Some((2, 2)),
+        },
+        Race {
+            name: "X with the next snapshot against Y",
+            snapshot_every: 1,
+            attempts: 3,
+            given: &[(3, 1)],
+            held: (1, 1),
+            windows: &[(Pause::Commit(1), &[(2, 1)])],
+            answer: accepted(3),
+            calls: calls(2, 1, 2),
+            journal: &[3, 2, 1],
+            snapshot: Some((3, 3)),
+        },
+        // A rejection is decided on the state the load read; its lookup reads the journal as it is then.
+        Race {
+            name: "X refused, its lookup after X written by the other node",
+            snapshot_every: 2,
+            attempts: 3,
+            given: &[],
+            held: (1, -1),
+            windows: &[(Pause::Lookup(1), &[(1, 1)])],
+            answer: duplicate(1),
+            calls: calls(1, 1, 0),
+            journal: &[1],
+            snapshot: None,
+        },
+        Race {
+            name: "X refused, its lookup after Y written by the other node",
+            snapshot_every: 2,
+            attempts: 3,
+            given: &[],
+            held: (1, -1),
+            windows: &[(Pause::Lookup(1), &[(2, 1)])],
+            answer: Answer::Rejected,
+            calls: calls(1, 1, 0),
+            journal: &[2],
+            snapshot: None,
+        },
+    ])
+    .await;
+}
+
+/// A node lost the race to Y and tries again; before its next load another node writes X. The retry recognises X where
+/// it lies: among the events its load read, with no decision and no lookup, or on the snapshot, by the lookup after its
+/// refused write. Either way it is the duplicate of the event the other node wrote, and nothing more is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_retry_after_a_lost_race_recognises_the_command_another_node_wrote_meanwhile_in_every_journal() {
+    let windows: &[(Pause, &[(u128, i32)])] = &[(Pause::Commit(1), &[(2, 1)]), (Pause::Load(2), &[(1, 1)])];
+    run_races_in_every_journal(&[
+        Race {
+            name: "X among the events the retry loads",
+            snapshot_every: 3,
+            attempts: 3,
+            given: &[],
+            held: (1, 1),
+            windows,
+            answer: duplicate(2),
+            calls: calls(2, 1, 1),
+            journal: &[2, 1],
+            snapshot: None,
+        },
+        Race {
+            name: "X on the snapshot the retry loads",
+            snapshot_every: 1,
+            attempts: 3,
+            given: &[],
+            held: (1, 1),
+            windows,
+            answer: duplicate(2),
+            calls: calls(2, 2, 2),
+            journal: &[2, 1],
+            snapshot: Some((2, 2)),
+        },
+    ])
+    .await;
+}
+
+/// Three nodes, each with locks of its own, load the same empty ledger and stand before their writes: two with X, one
+/// with Y. They write one after another: the first write wins, X on the node that comes second is the duplicate of the
+/// event X has, without a retry, and Y retries once on the state with X, or the other way round. Over every journal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_nodes_that_loaded_one_state_apply_one_command_id_once_and_retry_only_the_other_command_in_every_journal() {
+    async fn three_nodes<R: EventRepository + Clone + 'static>(repository: &R, journal: &str) {
+        let (x, y) = (command(1), command(2));
+        // The order in which the nodes write: their commands, the answer and the calls each ends with, and the journal.
+        type Order = (&'static str, [(CommandId, Answer, Counted); 3], [CommandId; 2]);
+        let orders: [Order; 2] = [
+            (
+                "X, X, Y",
+                [
+                    (x, accepted(1), calls(1, 0, 1)),
+                    (x, duplicate(1), calls(1, 1, 1)),
+                    (y, accepted(2), calls(2, 1, 2)),
+                ],
+                [x, y],
+            ),
+            (
+                "Y, X, X",
+                [
+                    (y, accepted(1), calls(1, 0, 1)),
+                    (x, accepted(2), calls(2, 1, 2)),
+                    (x, duplicate(2), calls(1, 1, 1)),
+                ],
+                [y, x],
+            ),
+        ];
+        for (index, (order, nodes, written)) in orders.into_iter().enumerate() {
+            let id = format!("three-{index}");
+            let pause = Pause::Commit(1);
+            let held: Vec<Held<R, Ledger>> = (0..3).map(|_| Held::new(repository, 2, 3, (), &[pause])).collect();
+            let mut calls = Vec::new();
+            for (node, (command_id, _, _)) in held.iter().zip(&nodes) {
+                calls.push(node.start(&id, *command_id, 1));
+                node.reached(pause).await;
+            }
+            for ((node, call), (_, expected, counted)) in held.iter().zip(calls).zip(nodes) {
+                node.release(pause);
+                assert_eq!(answer(finished(call).await), expected, "{journal}, {order}");
+                assert_eq!(node.calls(), counted, "{journal}, {order}: loads, lookups, commits");
+            }
+            let events = assert_invariants(repository, std::slice::from_ref(&id)).await.remove(0);
+            let commands: Vec<CommandId> = events.iter().map(|event| event.command_id).collect();
+            assert_eq!(commands, written, "{journal}, {order}");
+        }
+    }
+    three_nodes(&MemoryEventRepository::default(), "memory").await;
+    let (plain, with_outbox) = (Database::new().await, Database::new().await);
+    three_nodes(&PostgresEventRepository::new(plain.pool.clone()), "postgres").await;
+    three_nodes(
+        &PostgresEventRepositoryWithOutbox::new(with_outbox.pool.clone()),
+        "postgres with an outbox",
+    )
+    .await;
+    plain.close().await;
+    with_outbox.close().await;
+}
+
+/// The lookup of an attempt that wrote nothing fails on PostgreSQL (the node's pool is gone): after a rejection and after a
+/// write refused by another node's Y, the command is unavailable, its lookup is made once and nothing is tried again;
+/// the journal holds only what the other node wrote. Over both PostgreSQL repositories.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lookup_that_fails_on_postgres_is_unavailable_and_tries_nothing_again_in_both_postgres_repositories() {
+    async fn failing_lookups<R: EventRepository + Clone + 'static>(
+        db: &Database,
+        journal: &str,
+        repository: impl Fn(PgPool) -> R,
+    ) {
+        let free = repository(db.pool.clone());
+        let others = node::<R, Ledger>(&free, 2);
+        let (x, y) = (command(1), command(2));
+        // The value of X (-1 is refused on an empty ledger), the pauses, whether Y is written before X's write, and the
+        // calls of the node.
+        let cases = [
+            ("a rejection", -1, vec![Pause::Lookup(1)], false, calls(1, 1, 0)),
+            (
+                "a refused write",
+                1,
+                vec![Pause::Commit(1), Pause::Lookup(1)],
+                true,
+                calls(1, 1, 1),
+            ),
+        ];
+        for (index, (case, value, pauses, rival, counted)) in cases.into_iter().enumerate() {
+            let id = format!("{journal}-{index}");
+            let pool = pool_with(
+                db,
+                PgPoolOptions::new().max_connections(2),
+                StatementTimeout::Custom(Duration::from_secs(30)),
+            )
+            .await;
+            let held = Held::<R, Ledger>::new(&repository(pool.clone()), 2, 3, (), &pauses);
+            let call = held.start(&id, x, value);
+            if rival {
+                held.reached(Pause::Commit(1)).await;
+                others.execute(&id, y, 1).await.unwrap();
+                held.release(Pause::Commit(1));
+            }
+            held.reached(Pause::Lookup(1)).await;
+            pool.close().await;
+            held.release(Pause::Lookup(1));
+            assert_eq!(answer(finished(call).await), Answer::Unavailable, "{journal}, {case}");
+            assert_eq!(held.calls(), counted, "{journal}, {case}: loads, lookups, commits");
+            let events = free.events::<Ledger>(&id).await.unwrap();
+            let commands: Vec<CommandId> = events.iter().map(|event| event.command_id).collect();
+            let expected: Vec<CommandId> = if rival { vec![y] } else { Vec::new() };
+            assert_eq!(commands, expected, "{journal}, {case}: only what the other node wrote");
+        }
+    }
+    let db = Database::new().await;
+    failing_lookups(&db, "postgres", PostgresEventRepository::new).await;
+    failing_lookups(&db, "postgres-with-an-outbox", PostgresEventRepositoryWithOutbox::new).await;
+    db.close().await;
 }

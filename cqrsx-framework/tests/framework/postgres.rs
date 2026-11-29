@@ -282,6 +282,10 @@ async fn the_modules_run_on_postgres_with_their_views_in_mongodb() {
         .unwrap();
     assert_eq!(stored, 2, "the halls are documents of the read database");
     repeat_a_booking_and_find_the_halls_unchanged(&cqrsx).await;
+    repeat_a_booking_older_than_the_snapshot_and_find_the_halls_and_the_outbox_unchanged(&cqrsx, async || {
+        outbox_tasks(&database).await
+    })
+    .await;
     drop(cqrsx);
     mongo.close().await;
     database.close().await;
@@ -307,6 +311,10 @@ async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
         "the checkpoint is a row of the database"
     );
     repeat_a_booking_and_find_the_halls_unchanged(&cqrsx).await;
+    repeat_a_booking_older_than_the_snapshot_and_find_the_halls_and_the_outbox_unchanged(&cqrsx, async || {
+        outbox_tasks(&database).await
+    })
+    .await;
     drop(cqrsx);
     database.close().await;
 }
@@ -314,6 +322,15 @@ async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
 /// The box office before its halls: the shows alone.
 fn box_office_without_halls(_: &Setup) -> Result<Module, SetupError> {
     Ok(Module::new("box_office").aggregate::<Show>(()))
+}
+
+/// The number of tasks the outbox holds.
+async fn outbox_tasks(database: &Database) -> usize {
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM transactional_outbox")
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+    usize::try_from(count).unwrap()
 }
 
 /// The number of checkpoint rows of the halls.

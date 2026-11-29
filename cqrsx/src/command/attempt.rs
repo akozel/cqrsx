@@ -1,17 +1,19 @@
-//! One attempt of a command on one aggregate: load, look the command id up, decide, plan the tasks, commit.
+//! One attempt of a command on one aggregate: load, compare the command id with the loaded events, decide, plan the
+//! tasks, commit; an attempt that wrote nothing looks the id up in the journal.
 
 // Derived from cqrs-es 0.5.0 (Apache-2.0), copyright upstream contributors.
 // Modified for cqrsx; see doc/components.md#upstream-attribution and cqrsx/licenses/.
-#[cfg(test)]
-use crate::domain::command::CommandId;
 use crate::{
     command::{
         AttemptError, CommitReport,
         causation::Causation,
         planner::{Planning, TaskPlanner},
     },
-    domain::{aggregate::Aggregate, command::Decide},
-    journal::{AggregateContext, AggregateStore, EventStamp},
+    domain::{
+        aggregate::Aggregate,
+        command::{CommandId, Decide},
+    },
+    journal::{AggregateContext, AggregateStore, EventStamp, PersistenceError},
 };
 use chrono::{SubsecRound, Utc};
 use std::{collections::HashMap, fmt};
@@ -20,13 +22,15 @@ use std::{collections::HashMap, fmt};
 ///
 /// Changes are made only after loading the entire aggregate, so that the full context is understood:
 /// 1. Load the aggregate: its snapshot and the events after it, applied in order to a new `Aggregate`.
-/// 1. Look the command's id up in the aggregate's journal: an event of this id means the command was applied before and
-///    the attempt ends as a duplicate, with nothing decided, planned or written.
+/// 1. Compare the command's id with the events the load read: an event of this id means the command was applied
+///    before and the attempt ends as a duplicate, with nothing decided, planned or written, and no query.
 /// 1. Decide an inbound command on the loaded state: one event or an error (see [`Decide`]).
 /// 1. Plan the follow-up tasks of the decision, when a [`TaskPlanner`] is set.
 /// 1. Stamp the event: the command's ids from its [`Causation`], the time of this attempt and the application's
 ///    metadata.
 /// 1. Persist the event with its tasks or, on an error, nothing.
+/// 1. An attempt that wrote nothing (a rejection, a refused plan, a refused write) looks the command's id up in the
+///    aggregate's journal: an id found there is the duplicate, whatever the attempt came to; otherwise the outcome stays.
 ///
 /// An attempt returns what it committed and hands it to nobody: the executor
 /// ([`StoreCommandExecutor`](crate::command::executor::StoreCommandExecutor)) owns one attempt for its life,
@@ -121,8 +125,9 @@ where
     /// One attempt of a command on `id`, whose text (its `Display`) is `key`: the executor formats it once per
     /// command, for the lock and every attempt.
     ///
-    /// Right after the load the command's id is looked up in the aggregate's journal; an event of that id ends the
-    /// attempt with [`AttemptError::Duplicate`] and the number of that event, before anything is decided.
+    /// Right after the load the command's id is compared with the events the load read; an event of that id ends the
+    /// attempt with [`AttemptError::Duplicate`] and the number of that event, before anything is decided, with no
+    /// query. An accepted command reads nothing else for it.
     ///
     /// The command decides on the committed state ([`Decide::decide`]), synchronously: one event or a rejection
     /// ([`AttemptError::Rejected`]), with nothing written. With a planner, the decision is planned before the
@@ -131,6 +136,11 @@ where
     /// every task and derives its id. A planner error refuses the command ([`AttemptError::TaskPlan`]) with nothing
     /// written. The event is stamped with the ids of `causation`, the time just before the commit (every attempt
     /// takes its own) and `metadata`. `Clone` of the aggregate must provide independent state.
+    ///
+    /// An attempt that wrote nothing (a rejection, a planner error or [`PersistenceError::Conflict`] of the commit)
+    /// looks the command's id up in the aggregate's journal: an id found there, a repeat older than the events the
+    /// load read or the same command written by another node, is [`AttemptError::Duplicate`] whatever the attempt came
+    /// to. A failure of the lookup is the answer.
     pub(crate) async fn run(
         &self,
         id: &A::Id,
@@ -143,7 +153,7 @@ where
         A: Clone,
     {
         let aggregate_context = self.store.load_aggregate(key).await?;
-        if let Some(sequence) = self.store.sequence_of_command(key, causation.command_id).await? {
+        if let Some(sequence) = aggregate_context.sequence_of_command(causation.command_id) {
             return Err(AttemptError::Duplicate { sequence });
         }
         // The planner's decision needs the command after `decide` consumed it: one owned clone, kept for the
@@ -153,18 +163,28 @@ where
             Some(planning) => (planning.clone_command(&command), Some(command)),
             None => (command, None),
         };
-        let event = command
-            .decide(aggregate_context.aggregate(), &self.rules)
-            .map_err(AttemptError::Rejected)?;
+        let event = match command.decide(aggregate_context.aggregate(), &self.rules) {
+            Ok(event) => event,
+            Err(rejection) => {
+                return Err(self
+                    .duplicate_or(key, causation.command_id, AttemptError::Rejected(rejection))
+                    .await);
+            }
+        };
         let tasks = match (&self.planning, &kept) {
             (Some(planning), Some(command)) => {
                 // The state the commit leaves, for the planner only: one copy of the state and of the event.
                 let before = aggregate_context.aggregate();
                 let mut after = before.clone();
                 after.apply(event.clone());
-                planning
-                    .plan(id, key, before, &after, command, &event, &metadata, causation)
-                    .map_err(AttemptError::TaskPlan)?
+                match planning.plan(id, key, before, &after, command, &event, &metadata, causation) {
+                    Ok(tasks) => tasks,
+                    Err(error) => {
+                        return Err(self
+                            .duplicate_or(key, causation.command_id, AttemptError::TaskPlan(error))
+                            .await);
+                    }
+                }
             }
             _ => Vec::new(),
         };
@@ -174,8 +194,27 @@ where
             recorded_at: Utc::now().trunc_subsecs(6),
             metadata,
         };
-        let events = self.store.commit(vec![event], aggregate_context, stamp, &tasks).await?;
-        Ok(CommitReport { events, tasks })
+        match self.store.commit(vec![event], aggregate_context, stamp, &tasks).await {
+            Ok(events) => Ok(CommitReport { events, tasks }),
+            Err(PersistenceError::Conflict) => Err(self.duplicate_or(key, causation.command_id, AttemptError::Conflict).await),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// What an attempt that wrote nothing answers: the duplicate when the aggregate's journal holds an event of the
+    /// command's id (a repeat older than the events the load read, or the same command written by another node),
+    /// `outcome` otherwise. A failure of the lookup is the answer.
+    async fn duplicate_or(
+        &self,
+        key: &str,
+        command_id: CommandId,
+        outcome: AttemptError<A::Rejection>,
+    ) -> AttemptError<A::Rejection> {
+        match self.store.sequence_of_command(key, command_id).await {
+            Ok(Some(sequence)) => AttemptError::Duplicate { sequence },
+            Ok(None) => outcome,
+            Err(error) => error.into(),
+        }
     }
 }
 
@@ -187,7 +226,7 @@ mod tests {
         domain::event::Events,
         journal::PersistenceError,
         journal::store::EventSourcedStore,
-        journal::store::tests::{TestAggregate, TestCommands, TestService},
+        journal::store::tests::{TestAggregate, TestCommands, TestService, every},
         memory::event_repository::MemoryEventRepository,
         task::{NewTask, Task, format::TaskFormat},
     };
@@ -436,6 +475,15 @@ mod tests {
         }
     }
 
+    /// Refuses every plan.
+    struct Refusing;
+
+    impl TaskPlanner<Tape> for Refusing {
+        fn plan(&self, _: &Decision<'_, Tape>) -> Result<Vec<NewTask>, TaskPlanError> {
+            Err(TaskPlanError::application("refused"))
+        }
+    }
+
     #[tokio::test]
     async fn decide_reads_the_committed_state_and_the_planner_sees_its_event_applied_once() {
         let (store, decided, planner) = (mem_store::<Tape>(), Decided::default(), Before::default());
@@ -546,7 +594,10 @@ mod tests {
     #[derive(Clone, Copy, Debug)]
     enum FailAt {
         Load,
+        /// The lookup fails; the commit goes through.
         Lookup,
+        /// The commit answers `Conflict` and writes nothing; the lookup fails.
+        LookupAfterConflict,
         Commit,
     }
 
@@ -568,13 +619,13 @@ mod tests {
         async fn load_aggregate(&self, id: &str) -> Result<Self::Context, PersistenceError> {
             match self.at {
                 FailAt::Load => Err((self.fail)()),
-                FailAt::Lookup | FailAt::Commit => self.inner.load_aggregate(id).await,
+                FailAt::Lookup | FailAt::LookupAfterConflict | FailAt::Commit => self.inner.load_aggregate(id).await,
             }
         }
 
         async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
             match self.at {
-                FailAt::Lookup => Err((self.fail)()),
+                FailAt::Lookup | FailAt::LookupAfterConflict => Err((self.fail)()),
                 FailAt::Load | FailAt::Commit => self.inner.sequence_of_command(id, command_id).await,
             }
         }
@@ -588,14 +639,16 @@ mod tests {
         ) -> Result<Vec<crate::domain::event::EventEnvelope<Echo>>, PersistenceError> {
             match self.at {
                 FailAt::Commit => Err((self.fail)()),
+                FailAt::LookupAfterConflict => Err(PersistenceError::Conflict),
                 FailAt::Load | FailAt::Lookup => self.inner.commit(events, context, stamp, tasks).await,
             }
         }
     }
 
     /// The attempt is where the journal's error becomes the command's: each category of the port, from the load, from
-    /// the lookup of the command id and from the commit, arrives as the `AttemptError` its `From` names, with the cause
-    /// kept.
+    /// the commit and from the lookup of the command id (reached only by an attempt that wrote nothing: after a
+    /// rejection, a planner error or a refused write), arrives as the `AttemptError` its `From` names, with the cause
+    /// kept. Nothing is written in any case.
     #[tokio::test]
     async fn a_journal_failure_of_a_load_a_lookup_or_a_commit_becomes_the_matching_command_error() {
         type Case = (fn() -> PersistenceError, &'static str);
@@ -606,7 +659,15 @@ mod tests {
             (|| PersistenceError::Unexpected("odd".into()), "unexpected"),
             (|| PersistenceError::SequenceGap { expected: 2, found: 5 }, "unexpected"),
         ];
-        for at in [FailAt::Load, FailAt::Lookup, FailAt::Commit] {
+        // Where the store fails, the value of the command (13 is rejected) and whether the planner refuses it.
+        let scenarios = [
+            ("load", FailAt::Load, 5, false),
+            ("commit", FailAt::Commit, 5, false),
+            ("lookup after a rejection", FailAt::Lookup, 13, false),
+            ("lookup after a planner error", FailAt::Lookup, 5, true),
+            ("lookup after a refused write", FailAt::LookupAfterConflict, 5, false),
+        ];
+        for (scenario, at, value, refuse) in scenarios {
             for (fail, expected) in cases {
                 let inner = mem_store();
                 let store = FailingStore {
@@ -614,8 +675,14 @@ mod tests {
                     fail,
                     at,
                 };
-                let attempt = CommandAttempt::new(store, ());
-                let error = attempt.execute(&"e-1".into(), probe(5)).await.unwrap_err();
+                let mut attempt = CommandAttempt::new(store, ());
+                if refuse {
+                    attempt = attempt.with_task_planner(Recorder {
+                        refuse: true,
+                        ..Recorder::default()
+                    });
+                }
+                let error = attempt.execute(&"e-1".into(), probe(value)).await.unwrap_err();
                 let category = match &error {
                     AttemptError::Conflict => "conflict",
                     AttemptError::Connection(_) => "connection",
@@ -623,17 +690,155 @@ mod tests {
                     AttemptError::Unexpected(_) => "unexpected",
                     AttemptError::Rejected(_) | AttemptError::Duplicate { .. } | AttemptError::TaskPlan(_) => "other",
                 };
-                assert_eq!(category, expected, "at: {at:?}");
+                assert_eq!(category, expected, "{scenario}");
                 if expected != "conflict" {
-                    assert_eq!(error.to_string(), fail().to_string(), "the cause is kept");
+                    assert_eq!(error.to_string(), fail().to_string(), "{scenario}: the cause is kept");
                 }
-                if matches!(at, FailAt::Lookup) {
-                    assert!(
-                        inner.load_events("e-1").await.unwrap().is_empty(),
-                        "a failed lookup wrote nothing"
-                    );
-                }
+                assert!(
+                    inner.load_events("e-1").await.unwrap().is_empty(),
+                    "{scenario}: nothing was written"
+                );
             }
+        }
+    }
+
+    /// The command id and the event of the writer that commits first, once.
+    type Rival<A> = Arc<Mutex<Option<(CommandId, <A as Aggregate>::Event)>>>;
+
+    /// A store that counts the calls of an attempt. Its lookups fail when `lookup_fails`, so that a lookup the attempt
+    /// should not make shows as an error; a commit with a `rival` first writes the rival's event under the rival's
+    /// command id, as another writer between the load and the write, and then loses its own write to it.
+    #[derive(Clone)]
+    struct CountingStore<A: Aggregate> {
+        inner: Mem<A>,
+        loads: Arc<AtomicUsize>,
+        lookups: Arc<AtomicUsize>,
+        commits: Arc<AtomicUsize>,
+        lookup_fails: bool,
+        rival: Rival<A>,
+    }
+
+    impl<A: Aggregate> CountingStore<A> {
+        fn new(inner: Mem<A>) -> Self {
+            Self {
+                inner,
+                loads: Arc::default(),
+                lookups: Arc::default(),
+                commits: Arc::default(),
+                lookup_fails: false,
+                rival: Arc::default(),
+            }
+        }
+
+        fn calls(&self) -> (usize, usize, usize) {
+            let count = |counter: &AtomicUsize| counter.load(Ordering::SeqCst);
+            (count(&self.loads), count(&self.lookups), count(&self.commits))
+        }
+    }
+
+    impl<A: Aggregate> AggregateStore<A> for CountingStore<A> {
+        type Context = <Mem<A> as AggregateStore<A>>::Context;
+
+        async fn load_events(&self, id: &str) -> Result<Vec<crate::domain::event::EventEnvelope<A>>, PersistenceError> {
+            self.inner.load_events(id).await
+        }
+
+        async fn load_aggregate(&self, id: &str) -> Result<Self::Context, PersistenceError> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            self.inner.load_aggregate(id).await
+        }
+
+        async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
+            self.lookups.fetch_add(1, Ordering::SeqCst);
+            if self.lookup_fails {
+                return Err(PersistenceError::Connection("a lookup nobody expected".into()));
+            }
+            self.inner.sequence_of_command(id, command_id).await
+        }
+
+        async fn commit(
+            &self,
+            events: Vec<A::Event>,
+            context: Self::Context,
+            stamp: EventStamp,
+            tasks: &[NewTask],
+        ) -> Result<Vec<crate::domain::event::EventEnvelope<A>>, PersistenceError> {
+            self.commits.fetch_add(1, Ordering::SeqCst);
+            let rival = self.rival.lock().unwrap().take();
+            if let Some((command_id, event)) = rival {
+                let rival_context = self.inner.load_aggregate(&context.aggregate_id).await?;
+                let rival_stamp = EventStamp {
+                    command_id,
+                    correlation_id: command_id,
+                    ..stamp.clone()
+                };
+                self.inner.commit(vec![event], rival_context, rival_stamp, &[]).await?;
+            }
+            self.inner.commit(events, context, stamp, tasks).await
+        }
+    }
+
+    /// A tape of snapshots every two events, the attempt on it and the ids of the commands that wrote the values.
+    struct Snapshotted {
+        store: CountingStore<Tape>,
+        decided: Decided,
+        planned: Before,
+        attempt: CommandAttempt<Tape, CountingStore<Tape>>,
+        ids: Vec<CommandId>,
+    }
+
+    impl Snapshotted {
+        /// Runs one command per value on the aggregate `t-1` and counts nothing of them afterwards: the calls of the
+        /// store, the decisions and the plans start from zero.
+        async fn with_commands(values: &[u32]) -> Self {
+            let store = CountingStore::new(mem_store::<Tape>().with_snapshots(every(2)));
+            let (decided, planned) = (Decided::default(), Before::default());
+            let attempt = CommandAttempt::new(store.clone(), decided.clone()).with_task_planner(planned.clone());
+            let mut ids = Vec::new();
+            for &value in values {
+                let command_id = CommandId::generate();
+                ids.push(command_id);
+                attempt
+                    .execute_with_metadata(&"t-1".into(), value, &chain_of(command_id), HashMap::new())
+                    .await
+                    .unwrap();
+            }
+            let counts = [&store.loads, &store.lookups, &store.commits];
+            counts.iter().for_each(|counter| counter.store(0, Ordering::SeqCst));
+            decided.lock().unwrap().clear();
+            planned.0.lock().unwrap().clear();
+            Self {
+                store,
+                decided,
+                planned,
+                attempt,
+                ids,
+            }
+        }
+
+        /// Runs `value` on `t-1` as the command `command_id`.
+        async fn run(&self, value: u32, command_id: CommandId) -> Result<CommitReport<Tape>, AttemptError<Unlucky>> {
+            self.attempt
+                .execute_with_metadata(&"t-1".into(), value, &chain_of(command_id), HashMap::new())
+                .await
+        }
+
+        /// What the journal and the snapshot hold: the events and the snapshot's position.
+        async fn journal(&self) -> (usize, usize, Option<usize>) {
+            let context = self.store.inner.load_aggregate("t-1").await.unwrap();
+            (
+                self.store.inner.load_events("t-1").await.unwrap().len(),
+                context.last_sequence,
+                context.snapshot_revision,
+            )
+        }
+
+        fn decisions(&self) -> usize {
+            self.decided.lock().unwrap().len()
+        }
+
+        fn plans(&self) -> usize {
+            self.planned.0.lock().unwrap().len()
         }
     }
 
@@ -644,31 +849,214 @@ mod tests {
         }
     }
 
+    /// A repeat whose event the load read is answered right after the load: nothing is decided, planned, written or
+    /// looked up (a lookup would fail here), whichever of the events it is.
     #[tokio::test]
-    async fn a_command_whose_id_is_in_the_journal_is_a_duplicate_and_decides_plans_and_commits_nothing() {
-        let (store, decided, planner) = (mem_store::<Tape>(), Decided::default(), Before::default());
+    async fn a_repeat_whose_event_the_load_read_is_a_duplicate_and_decides_plans_commits_and_looks_up_nothing() {
+        let mut store = CountingStore::new(mem_store::<Tape>());
+        store.lookup_fails = true;
+        let (decided, planner) = (Decided::default(), Before::default());
         let attempt = CommandAttempt::new(store.clone(), decided.clone()).with_task_planner(planner.clone());
         let (first, second) = (CommandId::generate(), CommandId::generate());
-        attempt
-            .execute_with_metadata(&"t-1".into(), 1, &chain_of(first), HashMap::new())
-            .await
-            .unwrap();
-        attempt
-            .execute_with_metadata(&"t-1".into(), 2, &chain_of(second), HashMap::new())
-            .await
-            .unwrap();
+        for (value, id) in [(1, first), (2, second)] {
+            attempt
+                .execute_with_metadata(&"t-1".into(), value, &chain_of(id), HashMap::new())
+                .await
+                .unwrap();
+        }
         // The same id with another value: the id decides, not the content; the number is its own event's, not the last.
         let again = attempt
             .execute_with_metadata(&"t-1".into(), 5, &chain_of(first), HashMap::new())
             .await;
         assert!(matches!(again, Err(AttemptError::Duplicate { sequence: 1 })), "{again:?}");
         let again = attempt
-            .execute_with_metadata(&"t-1".into(), 5, &chain_of(second), HashMap::new())
+            .execute_with_metadata(&"t-1".into(), 13, &chain_of(second), HashMap::new())
             .await;
         assert!(matches!(again, Err(AttemptError::Duplicate { sequence: 2 })), "{again:?}");
         assert_eq!(decided.lock().unwrap().len(), 2, "a duplicate is not decided");
         assert_eq!(planner.0.lock().unwrap().len(), 2, "a duplicate is not planned");
         assert_eq!(store.load_events("t-1").await.unwrap().len(), 2, "a duplicate is not written");
+        assert_eq!(store.calls(), (4, 0, 2), "two loads for the repeats, no lookup, no write");
+    }
+
+    /// Events after the snapshot are in the load; a repeat of one of them is a duplicate before any decision, and one
+    /// from before the snapshot is not.
+    #[tokio::test]
+    async fn only_the_events_after_the_snapshot_are_compared_with_the_command_id() {
+        let rig = Snapshotted::with_commands(&[1, 2, 3]).await;
+        assert_eq!(
+            rig.run(9, rig.ids[2]).await.unwrap_err().to_string(),
+            "command already applied as event 3"
+        );
+        assert_eq!((rig.decisions(), rig.plans(), rig.store.calls()), (0, 0, (1, 0, 0)));
+    }
+
+    /// A repeat older than the snapshot is decided like a new command; the attempt that writes nothing finds the id in
+    /// the journal and answers the duplicate, not the rejection. The write the repeat would have made, with or without
+    /// a snapshot, leaves the journal and the snapshot as they were.
+    #[tokio::test]
+    async fn a_repeat_older_than_the_snapshot_is_decided_and_recognised_by_the_attempt_that_wrote_nothing() {
+        // Two events: the write of a third carries no snapshot; three events: it carries one.
+        for values in [&[1, 2][..], &[1, 2, 3][..]] {
+            let rig = Snapshotted::with_commands(values).await;
+            let before = rig.journal().await;
+            for (older, expected) in [(0, 1), (1, 2)] {
+                let again = rig.run(5, rig.ids[older]).await;
+                assert!(
+                    matches!(&again, Err(AttemptError::Duplicate { sequence }) if *sequence == expected),
+                    "{values:?}: {again:?}"
+                );
+            }
+            assert_eq!(
+                (rig.decisions(), rig.plans(), rig.store.calls()),
+                (2, 2, (2, 2, 2)),
+                "{values:?}: decided, planned, refused by the write and looked up"
+            );
+            assert_eq!(
+                rig.journal().await,
+                before,
+                "{values:?}: the refused write left nothing, not a snapshot"
+            );
+
+            let rejected = rig.run(13, rig.ids[0]).await;
+            assert!(
+                matches!(rejected, Err(AttemptError::Duplicate { sequence: 1 })),
+                "{values:?}: the id decides, not the rejection: {rejected:?}"
+            );
+            assert_eq!(
+                (rig.decisions(), rig.plans(), rig.store.calls()),
+                (3, 2, (3, 3, 2)),
+                "{values:?}: a rejection is decided, not planned, not written; its lookup found the id"
+            );
+            assert_eq!(rig.journal().await, before);
+        }
+    }
+
+    /// The same repeats when the planner refuses: the duplicate wins; a new command is refused as before.
+    #[tokio::test]
+    async fn a_planner_error_of_a_repeat_older_than_the_snapshot_is_the_duplicate_and_of_a_new_command_the_planner_error() {
+        let rig = Snapshotted::with_commands(&[1, 2, 3]).await;
+        let attempt = CommandAttempt::new(rig.store.clone(), Decided::default()).with_task_planner(Refusing);
+        let again = attempt
+            .execute_with_metadata(&"t-1".into(), 5, &chain_of(rig.ids[0]), HashMap::new())
+            .await;
+        assert!(matches!(again, Err(AttemptError::Duplicate { sequence: 1 })), "{again:?}");
+        assert_eq!(rig.store.calls(), (1, 1, 0), "one load, one lookup, nothing written");
+        let new = attempt
+            .execute_with_metadata(&"t-1".into(), 5, &new_chain(), HashMap::new())
+            .await;
+        assert!(matches!(&new, Err(AttemptError::TaskPlan(_))), "{new:?}");
+        assert_eq!(rig.store.calls(), (2, 2, 0));
+        assert_eq!(rig.journal().await.0, 3, "nothing was written");
+    }
+
+    /// Another writer commits between the load and the write of the attempt. When it wrote this very command, the one
+    /// run answers the duplicate with the number of its event; when it wrote another command, the conflict stays.
+    #[tokio::test]
+    async fn a_refused_write_whose_command_another_writer_wrote_is_the_duplicate_in_the_same_attempt() {
+        let store = CountingStore::new(mem_store::<Tape>());
+        let attempt = CommandAttempt::new(store.clone(), Decided::default());
+        let command_id = CommandId::generate();
+        *store.rival.lock().unwrap() = Some((command_id, Echoed(100)));
+        let first = attempt
+            .execute_with_metadata(&"t-1".into(), 1, &chain_of(command_id), HashMap::new())
+            .await;
+        assert!(matches!(first, Err(AttemptError::Duplicate { sequence: 1 })), "{first:?}");
+        assert_eq!(store.calls(), (1, 1, 1), "one load, one write, one lookup");
+        assert_eq!(store.load_events("t-1").await.unwrap().len(), 1, "only the rival's event");
+
+        *store.rival.lock().unwrap() = Some((CommandId::generate(), Echoed(200)));
+        let other = attempt
+            .execute_with_metadata(&"t-1".into(), 2, &new_chain(), HashMap::new())
+            .await;
+        assert!(matches!(other, Err(AttemptError::Conflict)), "{other:?}");
+        assert_eq!(store.calls(), (2, 2, 2));
+        assert_eq!(store.load_events("t-1").await.unwrap().len(), 2, "only the rival's events");
+    }
+
+    /// A store whose commits fail with `fail()` after counting themselves on the counting store under it; everything else
+    /// is that store's.
+    #[derive(Clone)]
+    struct FailingCommits {
+        inner: CountingStore<Echo>,
+        fail: fn() -> PersistenceError,
+    }
+
+    impl AggregateStore<Echo> for FailingCommits {
+        type Context = <Mem<Echo> as AggregateStore<Echo>>::Context;
+
+        async fn load_events(&self, id: &str) -> Result<Vec<crate::domain::event::EventEnvelope<Echo>>, PersistenceError> {
+            self.inner.load_events(id).await
+        }
+
+        async fn load_aggregate(&self, id: &str) -> Result<Self::Context, PersistenceError> {
+            self.inner.load_aggregate(id).await
+        }
+
+        async fn sequence_of_command(&self, id: &str, command_id: CommandId) -> Result<Option<usize>, PersistenceError> {
+            self.inner.sequence_of_command(id, command_id).await
+        }
+
+        async fn commit(
+            &self,
+            _: Vec<Echoed>,
+            _: Self::Context,
+            _: EventStamp,
+            _: &[NewTask],
+        ) -> Result<Vec<crate::domain::event::EventEnvelope<Echo>>, PersistenceError> {
+            self.inner.commits.fetch_add(1, Ordering::SeqCst);
+            Err((self.fail)())
+        }
+    }
+
+    /// Only a refused write is looked up: a commit that fails in any other way has an unknown outcome (the event may be
+    /// written), so the attempt hands its error on as it is, with no lookup, whatever the category.
+    #[tokio::test]
+    async fn a_commit_that_fails_otherwise_than_by_a_conflict_is_handed_on_without_a_lookup() {
+        type Case = (fn() -> PersistenceError, &'static str);
+        let cases: [Case; 4] = [
+            (|| PersistenceError::Connection("down".into()), "connection"),
+            (|| PersistenceError::Deserialization("json".into()), "deserialization"),
+            (|| PersistenceError::Unexpected("timeout".into()), "unexpected"),
+            (|| PersistenceError::SequenceGap { expected: 2, found: 5 }, "unexpected"),
+        ];
+        for (fail, expected) in cases {
+            let counting = CountingStore::new(mem_store());
+            let attempt = CommandAttempt::new(
+                FailingCommits {
+                    inner: counting.clone(),
+                    fail,
+                },
+                (),
+            )
+            .with_task_planner(Recorder::default());
+            let error = attempt.execute(&"e-1".into(), probe(5)).await.unwrap_err();
+            let category = match &error {
+                AttemptError::Connection(_) => "connection",
+                AttemptError::Deserialization(_) => "deserialization",
+                AttemptError::Unexpected(_) => "unexpected",
+                AttemptError::Rejected(_)
+                | AttemptError::Duplicate { .. }
+                | AttemptError::TaskPlan(_)
+                | AttemptError::Conflict => "other",
+            };
+            assert_eq!(category, expected, "{error}");
+            assert_eq!(error.to_string(), fail().to_string(), "the cause is kept");
+            assert_eq!(counting.calls(), (1, 0, 1), "{expected}: one load, one commit, no lookup");
+        }
+    }
+
+    /// The price of the check: an accepted command loads once, writes once and looks nothing up, first on its
+    /// aggregate or later, with a planner and with snapshots.
+    #[tokio::test]
+    async fn an_accepted_command_makes_no_lookup() {
+        let rig = Snapshotted::with_commands(&[]).await;
+        for (number, value) in (1..=5).zip(1..) {
+            rig.run(value, CommandId::generate()).await.unwrap();
+            assert_eq!(rig.store.calls(), (number, 0, number), "command {number}");
+        }
+        assert_eq!(rig.plans(), 5);
+        assert_eq!(rig.journal().await.0, 5);
     }
 
     #[tokio::test]

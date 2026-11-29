@@ -48,7 +48,8 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
 9. The id of a command is the argument of `cqrsx.execute::<A>(&id, command_id, command)`, chosen by the entry point
    that answers with it: the id its caller gave (over HTTP the header `Idempotency-Key`, read by `parse_command_id`)
    or, when the caller gave none, `CommandId::generate()`. An aggregate applies a command once: the same id again on
-   the same aggregate decides nothing, writes nothing and is answered `CommandError::Duplicate`. An entry point
+   the same aggregate writes nothing and is answered `CommandError::Duplicate`, whatever its rules would say to the repeat.
+   A repeat may be decided before it is recognised, so a decision has no effect but its result. An entry point
    answers a duplicate as a command that was applied (`200` with `outcome: "duplicate"`), never as an error. A
    rejected command wrote nothing, so the same id is decided again. The id of a fact a command records (`booking_id`,
    `cancellation_id`) is data of the command: the entry point makes it apart from the command id and gives it where

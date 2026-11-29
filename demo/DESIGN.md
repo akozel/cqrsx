@@ -354,8 +354,8 @@ the command does not run); a request without it gets `CommandId::generate()` (`s
 `Uuid::now_v7()`: the `booking_id` or `cancellation_id` of the command (`execute/request.rs` turns the body into the
 command with `into_command(self, fact_id)`), and runs it with `cqrsx.execute::<Concert>(&concert_id, command_id,
 command)`; the framework stamps the events (§1.4) and plans the tasks (§1.6). `execute/response.rs` gives the outcome
-its status and body. An aggregate applies a command once: the same `Idempotency-Key` again on the same concert decides
-nothing, writes nothing and is answered `200` with `duplicate`, whatever its body says.
+its status and body. An aggregate applies a command once: the same `Idempotency-Key` again on the same concert writes
+nothing and is answered `200` with `duplicate`, whatever its body says.
 
 ```json
 // 201
@@ -389,7 +389,7 @@ here — when each one appears:
 | `type` | When |
 |---|---|
 | `command.accepted` | a command is committed (`tasks` — the formats of its tasks) |
-| `command.duplicate` | a command id the aggregate's journal already holds (`sequence` — the event of its first execution); nothing was decided or written |
+| `command.duplicate` | a command id the aggregate's journal already holds (`sequence` — the event of its first execution); nothing was written or published |
 | `command.rejected` | a domain rejection (`code`, `params`); for a command from a task (`command_id` differs from `correlation_id`) the UI shows no toast |
 | `command.failed` | a conflict or unavailability (`outcome`, `message`) |
 | `projection.applied` | a processor applied events to a document |

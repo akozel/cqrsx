@@ -44,6 +44,9 @@ where
     /// Load aggregate at current state
     fn load_aggregate(&self, aggregate_id: &str) -> impl Future<Output = Result<Self::Context, PersistenceError>> + Send;
     /// The sequence of the event the command `command_id` committed on the aggregate, if it committed one.
+    ///
+    /// An attempt asks it only when it wrote nothing: after a rejection of the rules, a refusal of the task planner
+    /// or a refused write.
     fn sequence_of_command(
         &self,
         aggregate_id: &str,
@@ -72,6 +75,11 @@ where
 {
     /// The aggregate instance with all state loaded.
     fn aggregate(&self) -> &A;
+    /// The sequence of the event `command_id` committed, among the events this context was loaded from.
+    ///
+    /// A context that knows no events answers `None`; a repeat is then recognised only after an attempt that wrote
+    /// nothing.
+    fn sequence_of_command(&self, command_id: CommandId) -> Option<usize>;
 }
 
 /// Validate a complete batch before applying or serializing any of its events.

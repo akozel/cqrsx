@@ -31,8 +31,8 @@ framework needs and the routing of the decision; `Rejection` supplies a code and
 none makes one with `CommandId::generate()`; `cqrsx.with_metadata(..)` adds the application's metadata); inside a
 task, `command.execute::<A>` of its `TaskCommand` continues the task's chain under the task's id. The executor
 serializes commands per key in a process; an optimistic conflict across processes reloads and retries the decision. A
-command id the aggregate's journal already holds is answered `CommandError::Duplicate { sequence }` before anything is
-decided; a task handler turns it into done (`TaskResult::from`). See
+command id the aggregate's journal already holds is answered `CommandError::Duplicate { sequence }` and writes nothing;
+a task handler turns it into done (`TaskResult::from`). See
 [BookSeat](../demo/back-end/src/concert/domain/commands/book_seat.rs).
 
 ## Reactions and commit

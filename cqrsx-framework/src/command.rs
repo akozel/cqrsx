@@ -9,8 +9,8 @@ use cqrsx::{
 use std::fmt;
 
 /// What became of a command: accepted with the tasks committed with its event, rejected by its aggregate, a conflict
-/// after every retry, a duplicate (the aggregate's journal already holds an event of its id: nothing was decided or
-/// written, and the answer names that event), or unavailable (not run, or its outcome unknown). The same answer as the
+/// after every retry, a duplicate (the aggregate's journal already holds an event of its id: nothing was written or
+/// published, and the answer names that event), or unavailable (not run, or its outcome unknown). The same answer as the
 /// command executors'.
 pub type CommandResult<A> = Result<CommitReport<A>, CommandError<<A as Aggregate>::Rejection>>;
 
@@ -21,8 +21,8 @@ impl Cqrsx {
     /// a request, its own generator) is its business. A command made this way starts a chain: its correlation id is its
     /// own id. Every event it commits stores the command id, the correlation id and when it was written. A command whose
     /// id the aggregate's journal holds already answers [`CommandError::Duplicate`] with the number of that event, whatever
-    /// the command says: nothing is decided, planned or written. Without an executor of `A` the command does not run:
-    /// unavailable, the wiring fault is logged.
+    /// the command says: nothing is written or published, and a repeat whose event the load read is not even
+    /// decided. Without an executor of `A` the command does not run: unavailable, the wiring fault is logged.
     pub async fn execute<A>(&self, id: &A::Id, command_id: CommandId, command: A::Command) -> CommandResult<A>
     where
         A: Aggregate + Clone + 'static,

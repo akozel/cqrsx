@@ -63,12 +63,7 @@ mod tests {
             AggregateStore::<TestAggregate>::sequence_of_command(&store, "id", CommandId::generate()).await,
             Err(PersistenceError::Connection(_))
         ));
-        let context = CommittedAggregate {
-            aggregate_id: "id".into(),
-            aggregate: TestAggregate::default(),
-            last_sequence: 0,
-            snapshot_revision: None,
-        };
+        let context = CommittedAggregate::<TestAggregate>::empty("id");
         let command_id = CommandId::generate();
         let stamp = EventStamp {
             command_id,
