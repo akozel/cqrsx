@@ -1,0 +1,69 @@
+model {
+  command = command 'Command' {
+    summary 'An intention to change one aggregate'
+    link /reference/command
+  }
+  executor = executor 'Command executor' {
+    summary 'Runs a command against its aggregate under a lock'
+    link /reference/command-executor
+  }
+  aggregate = aggregate 'Aggregate' {
+    summary 'Checks the invariants and decides one event'
+    link /reference/aggregate
+  }
+  event = event 'Event' {
+    summary 'An accepted fact, never changed'
+    link /reference/event
+  }
+  store = store 'Event store' {
+    summary 'The journal of events: the source of truth'
+    link /reference/event-store
+  }
+  otherNode = executor 'Executor on node B' {
+    summary 'Another process taking commands for the same aggregate'
+    link /reference/command-executor
+  }
+
+  projection = projection 'Projection' {
+    summary 'Follows the journal and keeps a view up to date'
+    link /reference/projection
+  }
+  readModel = readModel 'View' {
+    summary 'A document in the shape one screen wants'
+    link /reference/view
+  }
+  query = query 'Query' {
+    summary 'Reads a view and changes nothing'
+    link /reference/query
+  }
+  reaction = reaction 'Reaction' {
+    summary 'Names the tasks that follow an event'
+    link /reference/reaction
+  }
+  task = task 'Task' {
+    summary 'Work that must happen after an event, stored with it'
+    link /reference/task
+  }
+  handler = handler 'Task handler' {
+    summary 'Does the work: one command or one effect'
+    link /reference/task-handler
+  }
+
+  command -> executor 'is executed by'
+  command -> aggregate 'asks'
+  executor -> store 'loads the history, commits the event'
+  executor -> aggregate 'asks to decide'
+  aggregate -> event 'decides one'
+  event -> store 'is appended to'
+
+  // The read side: events become views.
+  store -> projection 'is followed by'
+  projection -> readModel 'builds'
+  query -> readModel 'reads'
+
+  // The tasks: what follows an event.
+  event -> reaction 'is followed by'
+  reaction -> task 'plans'
+  task -> handler 'is run by'
+  handler -[command]-> command 'may send the next'
+}

@@ -1,0 +1,71 @@
+specification {
+  // The colour of the tasks' path; the write side keeps the theme's colours, the read side is sky.
+  color plum #a3366f
+
+  element command {
+    notation "Command"
+    style { color amber }
+  }
+  element event {
+    notation "Event"
+    style { color green }
+  }
+  element aggregate {
+    notation "Aggregate"
+    style { color indigo }
+  }
+  element executor {
+    notation "Command executor"
+    style { color primary }
+  }
+  element store {
+    notation "Event store"
+    style {
+      shape storage
+      color slate
+    }
+  }
+
+  element projection {
+    notation "Projection"
+    style { color sky }
+  }
+  // `view` is a word of the language itself: the kind of a view is `readModel`.
+  element readModel {
+    notation "View"
+    style {
+      shape storage
+      color sky
+    }
+  }
+  element query {
+    notation "Query"
+    style { color muted }
+  }
+  element reaction {
+    notation "Reaction"
+    style { color plum }
+  }
+  element task {
+    notation "Task"
+    style {
+      shape queue
+      color plum
+    }
+  }
+  element handler {
+    notation "Task handler"
+    style { color plum }
+  }
+
+  relationship command { color amber }
+  relationship event { color green }
+  relationship conflict {
+    color red
+    line dashed
+  }
+  relationship timer {
+    color sky
+    line dotted
+  }
+}

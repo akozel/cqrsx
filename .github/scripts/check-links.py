@@ -7,6 +7,9 @@ is broken: a clone of the repository has no such path. A link into the repositor
 `repository` of the library's `cqrsx/Cargo.toml`, then `/blob/main/` for a file, `/tree/main/` for a directory) is checked
 the same way against the working tree. Other external links (`https:`, `mailto:` and the like) are not checked.
 
+A page of the documentation site (`doc/site`) links to another by its route: there a link that starts with `/` leads to
+the page `<route>.md` or `<route>/index.md` of the site, not to a path of the repository.
+
 The documentation of a published crate (its `README.md` and the doc comments of its `src`) is also its page on docs.rs,
 which has no other file of the repository: there a link to another file is a link on GitHub main, never a relative one.
 
@@ -27,6 +30,8 @@ from pathlib import Path
 LIBRARY = "cqrsx"
 # Application sources that happen to be HTML, not documentation: their links are web paths of the application.
 NOT_DOCUMENTATION = "demo/*/front-end/index.html"
+# The documentation site: in its pages a link that starts with `/` is a route of the site.
+SITE = "doc/site"
 
 MARKDOWN_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^()\s>]+(?:\([^()\s]*\))?[^()\s>]*)>?(?:\s+\"[^\"]*\")?\s*\)")
 MARKDOWN_REFERENCE = re.compile(r"^\s{0,3}\[[^\]]+\]:\s*<?(\S+?)>?(?:\s+.*)?$", re.MULTILINE)
@@ -59,6 +64,12 @@ def published_crates(root: Path) -> list[str]:
 def doc_comments(text: str) -> str:
     """The Markdown of a Rust file's doc comments, one line per comment line; other lines are empty."""
     return "\n".join(match.group(1) if (match := DOC_COMMENT.match(line)) else "" for line in text.splitlines())
+
+
+def site_page(route: str, files: set[str]) -> str | None:
+    """The page of the documentation site that `route` leads to: `<route>.md` or `<route>/index.md`."""
+    base = posixpath.normpath(posixpath.join(SITE, route.strip("/")))
+    return next((page for page in (f"{base}.md", f"{base}/index.md") if page in files), None)
 
 
 def repository_root() -> Path:
@@ -189,7 +200,13 @@ def main() -> int:
                 continue
             target, _, anchor = link.partition("#")
             target = target.split("?", 1)[0]
-            if target.startswith("/"):
+            if target.startswith("/") and document.startswith(f"{SITE}/"):
+                page = site_page(target, files)
+                if page is None:
+                    broken.append(f"{document}: {link} (no such page of the site)")
+                    continue
+                resolved = page
+            elif target.startswith("/"):
                 resolved = posixpath.normpath(target.lstrip("/")) if target.strip("/") else ""
             elif target:
                 resolved = posixpath.normpath(posixpath.join(posixpath.dirname(document), target))
