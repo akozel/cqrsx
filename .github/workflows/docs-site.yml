@@ -1,0 +1,79 @@
+name: Docs site
+
+# The interactive documentation of doc/site, built and published on GitHub Pages. It runs on main when the site or the
+# example its code scenes quote changes, and by hand: Actions → Docs site → Run workflow. A run by hand on another branch
+# only builds the site, which checks it: a code scene whose source line has changed fails the build.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'doc/site/**'
+      - 'demo/ticketing-example/**'
+      - '.github/workflows/docs-site.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One publication at a time; a newer push waits for the one in progress instead of cutting it off.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+    working-directory: doc/site
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: doc/site/package-lock.json
+
+      # The development dependency, the browser driver of the page check, is not needed to build.
+      - name: Install dependencies
+        run: npm ci --omit=dev
+
+      # The site lives under the path of the repository (https://<owner>.github.io/<repository>/): its base comes from
+      # the settings of Pages.
+      - name: Read the settings of Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Build the site
+        run: npx vitepress build
+        env:
+          SITE_BASE: ${{ steps.pages.outputs.base_path }}/
+
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: doc/site/.vitepress/dist
+
+  deploy:
+    name: Deploy
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish on GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

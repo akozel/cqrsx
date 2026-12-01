@@ -1,0 +1,35 @@
+# A workspace of its own, apart from the library's (`cqrsx/`): CI checks every demo project in a job of its own.
+[workspace]
+
+[package]
+name = "ticketing-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+description = "A box office on the cqrsx library, as small as it gets: the application the documentation walks through"
+
+[dependencies]
+cqrsx-core = { path = "../../cqrsx/cqrsx-core" }
+cqrsx-framework = { path = "../../cqrsx/cqrsx-framework", features = ["projections-mongodb", "axum"] }
+async-trait = "0.1"
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tracing = "0.1"
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[dev-dependencies]
+cqrsx-core = { path = "../../cqrsx/cqrsx-core", features = ["test-utils"] }
+cqrsx-framework = { path = "../../cqrsx/cqrsx-framework", features = ["test-utils"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["test-util"] }
+tower = { version = "0.5", features = ["util"] }
+
+# No panics outside tests.
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
