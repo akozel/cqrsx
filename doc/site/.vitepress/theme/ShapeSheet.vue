@@ -4,8 +4,6 @@ export type Sheet = {
   id: string
   title: string
   note: string
-  // The command a document belongs to; shown when the figure names its parts.
-  command?: string
   // The operation of the figure the sheet belongs to: a click on the sheet opens it.
   operation: number
   // The fields of the sheet, grouped by the entity they belong to.
@@ -19,7 +17,7 @@ export type Sheet = {
 // A sheet of the `DataShapes` figure: a document that comes in or a view that goes out. Its fields stand in blocks,
 // one per entity, each in the colour of its entity (the `--<entity>-soft` properties of the figure). The sheets of
 // the current operation are `on`; the others step back.
-defineProps<{ sheet: Sheet; on: boolean; named?: boolean }>()
+defineProps<{ sheet: Sheet; on: boolean }>()
 defineEmits<{ pick: [] }>()
 </script>
 
@@ -27,7 +25,6 @@ defineEmits<{ pick: [] }>()
   <button type="button" class="sheet" :class="on ? 'sheet--on' : 'sheet--off'" @click="$emit('pick')">
     <span class="sheet__title">
       {{ sheet.title }}
-      <code v-if="named && sheet.command">{{ sheet.command }}</code>
       <span class="sheet__note">{{ sheet.note }}</span>
     </span>
     <span
@@ -88,13 +85,6 @@ defineEmits<{ pick: [] }>()
 .sheet__title {
   font-size: 14px;
   font-weight: 600;
-}
-.sheet__title code {
-  padding: 1px 5px;
-  font-size: 11.5px;
-  font-weight: 500;
-  border-radius: 4px;
-  background: var(--vp-c-default-soft);
 }
 .sheet__note {
   display: block;

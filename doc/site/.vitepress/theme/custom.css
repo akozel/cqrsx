@@ -9,3 +9,12 @@
 .VPDoc:not(.has-aside) .vp-doc p {
   max-width: 46rem;
 }
+
+/* The key page of a part of the menu: in bold, with a star before it. */
+.VPSidebarItem .sidebar-key {
+  font-weight: 700;
+}
+.VPSidebarItem .sidebar-key::before {
+  content: '★ ';
+  color: var(--vp-c-yellow-2);
+}

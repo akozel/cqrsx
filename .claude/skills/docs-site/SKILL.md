@@ -1,6 +1,6 @@
 ---
 name: docs-site
-description: Work on the interactive documentation site of cqrsx in doc/site (VitePress, LikeC4, Vue figures) - write or reword a page, a title or a caption, draw or change a figure, a slide or a diagram, add, merge, move or archive pages, check the site in a browser. Use it whenever a task touches doc/site or the plan of the documentation, and whenever the user speaks of the documentation site, a page, a heading, a figure, a diagram, a slide or a caption of it ("сайт документации", "страница", "заголовок", "схема", "диаграмма", "слайд", "подпись"), even when the site is not named.
+description: Work on the interactive documentation site of cqrsx in doc/site (VitePress, Vue figures) - write or reword a page, a title or a caption, draw or change a figure, a slide or a diagram, add, merge, move or remove pages, check the site in a browser. Use it whenever a task touches doc/site or the plan of the documentation, and whenever the user speaks of the documentation site, a page, a heading, a figure, a diagram, a slide or a caption of it ("сайт документации", "страница", "заголовок", "схема", "диаграмма", "слайд", "подпись"), even when the site is not named.
 ---
 
 # The documentation site
@@ -20,9 +20,8 @@ resolve) are in `CLAUDE.md`, section Documentation. They hold here too; below is
 | Pages | `doc/site/**/*.md`; the menu and the order of reading in `doc/site/.vitepress/config.mts`; the contents in the plan |
 | The example the code comes from | `demo/ticketing-example` |
 | Figures and their shared parts | `doc/site/.vitepress/theme/*.vue`, registered in `theme/index.ts` |
-| The model of the LikeC4 diagrams | `doc/site/model/*.c4` |
 | Code scenes (a fragment of a real file with its important blocks marked) | `doc/site/.vitepress/code-scene.ts`; its header is the manual |
-| Pages set aside | `doc/site/archive/`, the collapsed menu group "Archive of ideas" |
+| Pages set aside | git history; the plan names each with its commit ("Убрано с сайта") |
 | The plan: contents with a status per page, tasks, open decisions, the log of decisions | `doc/backlog/14_documentation_site/README.md` (ignored by git, in Russian) |
 | The check of the site in a browser | `scripts/check-pages.mjs` of this skill |
 
@@ -32,16 +31,20 @@ decided and why, and a new session has nothing else to continue from.
 ## Two levels of depth
 
 The site is read as a book; the reader downloads the example only after it, to see how the whole is put together.
-A chapter about parts of the engine has two directories of pages, `basics` and `advanced`, two levels of depth:
+Its two levels of depth are two parts of the menu:
 
-- **`basics`** is the road of a newcomer: what the parts are and how to declare them, with a tiny fragment of the
-  real code. Reading only the `basics` pages, in order, must give a whole picture. Every `basics` ends with a page
-  **Testing**: how the parts of the chapter are tested, on the tests of the example. The menu calls the directory
-  "Basics", a noun, beside "Advanced".
-- **`advanced`** is how it works inside: delivery, deduplication, locks, order, retries. Every page answers one
-  question, "what if…" (the same command twice, a worker dies), best with a figure of that failure, and names the
-  guarantees it rests on (`G-39`) as they stand in `doc/guarantees.md`, without copying their table. What the
-  engine does not promise is the last line of the chapter's `advanced`.
+- **Getting started** is the road of a newcomer. It builds one example app: what it is, its model ("Model before
+  code": every name on the model becomes a type; model, declare, run), then a chapter for every kind of part, folded
+  in the menu (a chapter of one page is a plain item). A chapter holds only the pages that declare the part, with a
+  tiny fragment of the real code, its **Configuration** when it has one and its **Testing** when it has one, last.
+  A test that needs the parts of several chapters stands in the last of them (the decision test, in Events).
+  Reading Getting started alone, in order, must give a whole picture.
+- **Under the hood** is how the engine works inside: delivery, deduplication, locks, order, retries. It is grouped
+  by the paths of the map of the engine (write path, read path, task path, the process), as `doc/guarantees.md` and
+  `doc/*-path.html` are. Every page answers one question, "what if…" (the same command twice, a worker dies), best
+  with a figure of that failure, and names the guarantees it rests on (`G-39`) as they stand in
+  `doc/guarantees.md`, without copying their table. What the engine does not promise is the last section of the
+  last page of a path.
 - **A page explains, a card defines.** A term is defined once, in its card; a page builds on it and links to it.
 
 ## A change, step by step
@@ -70,15 +73,16 @@ Nothing is committed unless he asks for that commit.
 - **One idea per page.** He split a page in two "so that it is easier to read", and later merged two that said one
   thing.
 - **Code only as a scene over a real file.** None in Why and none in the cards: names of commands and events only.
-  A `basics` page shows the smallest fragment of `demo/ticketing-example` that declares the part, as a code scene
+  A declaring page shows the smallest fragment of `demo/ticketing-example` that declares the part, as a code scene
   (a `scene` fence), never a copied block: when the example changes, a stale scene fails the build. Quote only the
   lines that carry the idea, not whole functions: `@lines` picks single lines, a gap shows as `// …`, doc comments
   are left out (the page explains), and a derive list keeps only the derives of cqrsx, first, with the rest folded:
-  `#[derive(Events, …)]`; a list without one is left out. A scene of more than about 15 lines asks to be cut. An `advanced`
+  `#[derive(Events, …)]`; a list without one is left out. A scene of more than about 15 lines asks to be cut. A "what if…"
   page shows code only when one line of it is the answer.
-- **A title says which way we move.** The documentation describes the value of the framework: a page about CRUD is
-  where we come from, a page about CQRS is where we go ("Where we start: CRUD", "Where we go: business actions",
-  "How we get there: three patterns"). Titles are his: propose two or three, with one recommended, and let him pick.
+- **A title is short and true to its page.** It fits one line of the menu and says what the page holds, without
+  judging more than the page shows: "Why CRUD is not enough", not "why CRUD is bad"; "Real-world actions", not
+  "queries" for a page mostly about actions (a word of the vocabulary keeps its meaning in a title too). Sentence
+  case. Titles are his: propose two or three, with one recommended, and let him pick.
 - **A caption of a slide** is the pattern or the action in one sentence, then one line for every element lit on the
   slide: what that element answers for there. Say what it is, not how it works: "is the true state of its
   entities" rather than "gets its state from its events".
@@ -95,6 +99,8 @@ Nothing is committed unless he asks for that commit.
   figure.
 - **Links inside the site are routes from its root** (`/concepts/view`), never relative: a card also opens in the
   side panel of a diagram on another page, where a relative link leads astray.
+- **The key page of a part is starred in the menu**: its text in `config.mts` is
+  `<span class="sidebar-key">…</span>` (bold, a star before it, `theme/custom.css`). One per part at most.
 - **No "next" and no "soon"**: VitePress puts the links to the previous and the next page by the order of the menu.
 
 ## Figures
@@ -107,8 +113,7 @@ describes, exactly, and then say what was added to it.
   rest wait in grey; open a detail on one slide and hide it on another.
 - **Slides are buttons, not a slider.** `OperationBar.vue` is the one bar of all the figures with slides: the
   operations of CRUD, the actions of a business and the three patterns are chosen the same way. The first slide is
-  pressed from the start; there is no "whole picture" state. `StepBar.vue`, with its slider, stays only for the
-  walks through a diagram of LikeC4.
+  pressed from the start; there is no "whole picture" state.
 - **Code has no slider.** A code scene shows the whole fragment with its important blocks marked, light blue and
   light orange in turn so that neighbours stay apart. Where the blocks are entities, a block takes the colour of its
   entity instead (`@block:indigo`, `@line:green`), the colours of the entities of an order, and the text says which
@@ -131,13 +136,13 @@ describes, exactly, and then say what was added to it.
 - **The picture must be true before it is tidy.** A neat symmetry that puts a boundary in the wrong place will be
   questioned ("is it really so?"). Check the model behind the picture against the engine.
 - **Names only, no values**, in the figures of the introduction: `orderId`, not `1042`.
-- **A whole thing he set aside goes to the archive, not to the bin**: a page into `doc/site/archive/` with its
-  entry in the menu and a row in the plan. The site is not in git yet, so a deleted file is gone.
+- **A whole thing he set aside is removed, and the plan says where it is**: the page and the figures only it used
+  leave the site, and the plan names them with the commit that still has them, so that an idea can be taken back.
 
 ### Building a figure
 
 - A figure is a Vue component with its data inside; a page only places it (`<CrudSlides />`).
-- The figure of an `advanced` page is `WhatIf`: the participants in lanes, the steps going down, a case per button.
+- The figure of a "what if…" page is `WhatIf`: the participants in lanes, the steps going down, a case per button.
   Its scenes are data in `theme/what-if.ts`; a step takes the colour of what it carries, as on the map.
 - A part of the engine is named, exampled, explained and coloured once, in `theme/parts.ts`; every figure that shows
   parts of the engine (`TermPath`, `EngineMap`) takes them from there, so a part reads the same on every page.
@@ -152,14 +157,12 @@ describes, exactly, and then say what was added to it.
   on the width of the figure: the menu changes that width at viewport sizes of its own.
 - Every figure must work on a phone, in the dark theme, and without sideways scroll. Drop the detail that does not
   fit a phone (the verbs of arrows) rather than shrink everything.
-- `view` is a reserved word of LikeC4: the element of the model is `readModel`, titled "View".
 
 ## Checking
 
 From `doc/site`:
 
 ```bash
-npm run check                                     # the model of LikeC4
 node_modules/.bin/vitepress build --outDir <dist> # dead links and stale code scenes fail the build
 node ../../.claude/skills/docs-site/scripts/check-pages.mjs <dist> <screenshots> [route ...]
 python3 ../../.github/scripts/check-links.py      # routes of the site and their anchors, in the markdown
@@ -170,14 +173,14 @@ running `npm run dev`.
 
 `check-pages.mjs` opens every page (or the routes given) as a desktop, a phone and a desktop in the dark theme. It
 reports errors of the page, sideways scroll, and, for every slide of every figure, texts that overlap or leave the
-figure; it walks every step bar. It also saves a screenshot of every page and every slide. **Read the screenshots**:
+figure. It also saves a screenshot of every page and every slide. **Read the screenshots**:
 a clean report does not say that a figure looks right. Screenshots have caught a map too small to read, a label
 lying on a word, and code blocks that were empty only because the machine had no font.
 
 What the checks do not see: a link written inside a Vue component (only the markdown is checked), and a wrong
 picture that is laid out well.
 
-The script needs `playwright-core` (it comes with LikeC4 into `doc/site/node_modules`) and its browser,
+The script needs `playwright-core`, a development dependency of the site (`npm ci` installs it), and its browser,
 `npx playwright install chromium-headless-shell`. On a machine without the system libraries of Chromium or without
 any font, the browser does not start or draws empty code blocks: unpack the libraries and a font somewhere and
 point `LD_LIBRARY_PATH` and `FONTCONFIG_FILE` at them.

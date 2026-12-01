@@ -5,7 +5,7 @@ aside: false
 # Vocabulary
 
 Every term of the engine in one sentence. A card defines a term; the chapters of
-[Concepts](/concepts/) show it at work.
+[Getting started](/getting-started/example-app) show it at work.
 
 ## Write side: a command becomes an event
 

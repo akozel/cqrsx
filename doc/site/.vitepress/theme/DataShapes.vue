@@ -3,13 +3,10 @@
 // a business, as the four of CRUD are the operations of a table. The order is an aggregate of four entities, each with
 // a colour of its own. A document that comes in and a view that goes out are white sheets whose fields carry the
 // colour of the entity they belong to: no sheet has the shape of what is kept, and an operation is a piece of a
-// business process. With `named` the order carries the names of its parts: commands, events, the write side and the
-// read side.
+// business process.
 import { computed, ref } from 'vue'
 import OperationBar from './OperationBar.vue'
 import ShapeSheet, { type EntityId, type Sheet } from './ShapeSheet.vue'
-
-const props = withDefaults(defineProps<{ named?: boolean }>(), { named: false })
 
 const ENTITIES: { id: EntityId; title: string; attributes: string[] }[] = [
   { id: 'order', title: 'Order', attributes: ['id', 'status', 'total'] },
@@ -23,7 +20,6 @@ const DOCUMENTS: Sheet[] = [
     id: 'cart',
     title: 'Cart',
     note: 'from the customer',
-    command: 'PlaceOrder',
     operation: 0,
     blocks: [{ of: 'lines', fields: ['product', 'quantity'] }],
   },
@@ -31,7 +27,6 @@ const DOCUMENTS: Sheet[] = [
     id: 'address',
     title: 'Delivery address',
     note: 'from the customer',
-    command: 'PlaceOrder',
     operation: 0,
     blocks: [{ of: 'delivery', fields: ['address'] }],
   },
@@ -39,7 +34,6 @@ const DOCUMENTS: Sheet[] = [
     id: 'receipt',
     title: 'Payment receipt',
     note: 'from the bank',
-    command: 'PayOrder',
     operation: 1,
     blocks: [
       { of: 'order', fields: ['orderId'] },
@@ -50,7 +44,6 @@ const DOCUMENTS: Sheet[] = [
     id: 'waybill',
     title: 'Waybill',
     note: 'from the courier',
-    command: 'ShipOrder',
     operation: 2,
     blocks: [
       { of: 'order', fields: ['orderId'] },
@@ -98,9 +91,8 @@ type Operation = {
   touches: string[]
   // How far the order has gone in its business process once the operation is done; a view moves nothing.
   status?: string
-  // What happens under the hood, and the same in the names of the parts (trusted markup of this file).
+  // What happens under the hood (trusted markup of this file).
   hood: string
-  named: string
 }
 
 const STATUSES = ['placed', 'paid', 'shipped']
@@ -121,7 +113,6 @@ const operations: Operation[] = [
     ],
     status: 'placed',
     hood: 'Every product must be in stock. The id, the prices and the total are set here: nobody sends them in.',
-    named: '<code>PlaceOrder</code> asks; every product must be in stock. Accepted: <code>OrderPlaced</code>.',
   },
   {
     action: 'PAY',
@@ -130,7 +121,6 @@ const operations: Operation[] = [
     touches: ['order.id', 'order.status', 'payment.method', 'payment.amount', 'payment.paidAt'],
     status: 'paid',
     hood: 'The amount must equal the total, and an order is paid once.',
-    named: '<code>PayOrder</code> asks; the amount must equal the total. Accepted: <code>OrderPaid</code>.',
   },
   {
     action: 'SHIP',
@@ -139,7 +129,6 @@ const operations: Operation[] = [
     touches: ['order.id', 'order.status', 'delivery.carrier', 'delivery.tracking'],
     status: 'shipped',
     hood: 'Only a paid order is shipped.',
-    named: '<code>ShipOrder</code> asks; only a paid order is shipped. Accepted: <code>OrderShipped</code>.',
   },
   {
     action: 'TRACK ORDER',
@@ -147,7 +136,6 @@ const operations: Operation[] = [
     sheets: ['my-order'],
     touches: ['order.id', 'order.status', 'order.total', 'lines.product', 'lines.quantity', 'delivery.tracking'],
     hood: ONLY_READS,
-    named: 'A projection builds this view from the events of the order. A query only reads it.',
   },
   {
     action: 'REPORT SALES',
@@ -155,7 +143,6 @@ const operations: Operation[] = [
     sheets: ['sales'],
     touches: ['lines.product', 'lines.quantity', 'lines.price'],
     hood: ONLY_READS,
-    named: 'A projection adds up the <code>OrderPlaced</code> of every order. A query only reads it.',
   },
 ]
 
@@ -165,9 +152,7 @@ const operation = computed(() => operations[current.value])
 const reads = computed(() => operation.value.status === undefined)
 const reached = computed(() => (reads.value ? STATUSES.length - 1 : STATUSES.indexOf(operation.value.status ?? '')))
 
-const words = props.named
-  ? { in: ['Commands', 'what is asked'], kept: ['Aggregate', 'decides by its rules'], out: ['Views', 'what is shown'] }
-  : { in: ['Comes in', 'documents'], kept: ['Is kept', 'an aggregate'], out: ['Goes out', 'views'] }
+const words = { in: ['Comes in', 'documents'], kept: ['Is kept', 'an aggregate'], out: ['Goes out', 'views'] }
 
 const isOn = (sheet: Sheet) => operation.value.sheets.includes(sheet.id)
 /** Whether the current operation touches the attribute, or any attribute of the entity. */
@@ -176,12 +161,11 @@ const isTouched = (entity: EntityId, attribute?: string) =>
 </script>
 
 <template>
-  <figure class="shapes" :class="{ 'shapes--named': named }">
+  <figure class="shapes">
     <OperationBar v-model="current" :operations="operations.map((each) => each.action)" />
 
     <div class="shapes__sides">
       <div class="shapes__side">
-        <span v-if="named" class="shapes__side-name">write side</span>
         <div class="shapes__write">
           <section class="shapes__column">
             <p class="shapes__heading">
@@ -192,7 +176,6 @@ const isTouched = (entity: EntityId, attribute?: string) =>
                 v-for="sheet in DOCUMENTS"
                 :key="sheet.id"
                 :sheet="sheet"
-                :named="named"
                 :on="isOn(sheet)"
                 @pick="current = sheet.operation"
               />
@@ -242,7 +225,7 @@ const isTouched = (entity: EntityId, attribute?: string) =>
                 </template>
               </p>
               <!-- The texts of the operations are constants of this file. -->
-              <p class="shapes__rule" v-html="named ? operation.named : operation.hood" />
+              <p class="shapes__rule" v-html="operation.hood" />
             </div>
           </section>
         </div>
@@ -253,7 +236,6 @@ const isTouched = (entity: EntityId, attribute?: string) =>
       </div>
 
       <div class="shapes__side">
-        <span v-if="named" class="shapes__side-name">read side</span>
         <section class="shapes__column">
           <p class="shapes__heading">
             {{ words.out[0] }} <span>{{ words.out[1] }}</span>
@@ -305,21 +287,6 @@ const isTouched = (entity: EntityId, attribute?: string) =>
 .shapes__side {
   position: relative;
   display: grid;
-}
-.shapes--named .shapes__side {
-  padding: 26px 10px 10px;
-  border: 1px dashed var(--vp-c-text-3);
-  border-radius: 10px;
-}
-.shapes__side-name {
-  position: absolute;
-  top: 6px;
-  left: 12px;
-  font-size: 11.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--vp-c-text-2);
 }
 .shapes__column {
   display: flex;

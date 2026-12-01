@@ -9,8 +9,7 @@
 //   - errors of the page and of its console;
 //   - a page that scrolls sideways;
 //   - inside a figure, for every slide (a button of the bar over it): texts that overlap each other or leave the
-//     figure. Only absolutely placed texts are compared: that is how the figures put their words;
-//   - a walk through every step bar, so that a step that throws is caught.
+//     figure. Only absolutely placed texts are compared: that is how the figures put their words.
 // It saves a screenshot of every page and of every slide of every figure: read them, a clean report does not say
 // that a figure looks right. The exit code is 1 when anything was reported.
 import { createServer } from 'node:http'
@@ -23,7 +22,7 @@ if (!dist || !out) {
   console.error('usage: check-pages.mjs <dist> <screenshots> [route ...]   (run from doc/site)')
   process.exit(2)
 }
-// The browser driver comes with the site's own dependencies (LikeC4 brings playwright-core).
+// The browser driver is a development dependency of the site (`playwright-core` in its package.json).
 const { chromium } = createRequire(path.join(process.cwd(), 'package.json'))('playwright-core')
 
 async function pagesOf(dir, prefix = '') {
@@ -119,8 +118,6 @@ for (const route of routes) {
     page.on('pageerror', (error) => report(where, `error: ${error}`))
     const response = await page.goto(`${base}${route}`, { waitUntil: 'networkidle' })
     if (!response?.ok()) report(where, `status ${response?.status()}`)
-    // A diagram of LikeC4 draws itself after the page is idle.
-    if (await page.locator('.c4-scene').count()) await page.waitForTimeout(1500)
     if (await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)) report(where, 'the page scrolls sideways')
     await page.screenshot({ path: path.join(out, `${slug(route)}-${profile.name}.png`) })
 
@@ -139,14 +136,6 @@ for (const route of routes) {
       }
     }
 
-    const bars = page.locator('.step-bar')
-    for (let s = 0; s < (await bars.count()); s++) {
-      const next = bars.nth(s).getByLabel('Next step')
-      for (let step = 0; step < 60 && (await next.isEnabled()); step++) {
-        await next.click()
-        await page.waitForTimeout(120)
-      }
-    }
     await page.close()
   }
 }

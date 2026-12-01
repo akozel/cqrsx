@@ -7,9 +7,9 @@ aside: false
 cqrsx is a Rust library for applications built on CQRS and Event Sourcing. You write the rules of your
 business; it keeps the events, builds the views and runs what follows each event.
 
-- **New to these ideas?** Start from [CRUD](/why/crud) and follow the road to business actions and the
+- **New to these ideas?** Start from [CRUD](/idea/crud) and follow the road to business actions and the
   ideas that carry them.
-- **Know them already?** [The map](/concepts/) shows every part of the engine, and
+- **Know them already?** [The engine](/idea/ddd-es-cqrs#the-engine) shows every part of the engine, and
   [the vocabulary](/reference/) defines each.
 
 ## The engine on one page
