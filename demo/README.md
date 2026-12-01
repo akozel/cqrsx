@@ -7,6 +7,7 @@ run and tested from its directory. Its `README.md` is its entry.
 | Project | What it shows |
 |---|---|
 | [`encore/`](encore/README.md) | Encore, an online box office for a concert hall with a UI: two aggregates and their rules, a chain of outbox tasks with retries, read models in MongoDB and their rebuild while the box office stays open, an X-ray of both databases, k6 load tests and chaos scenes |
+| [`ticketing-example/`](ticketing-example/README.md) | the box office as small as it gets, the application the documentation walks through: Encore's business logic without what only shows the architecture at work; an aggregate, a view and tasks added step by step, each step with a test in memory, then PostgreSQL, MongoDB and HTTP |
 
 ## What the projects share
 

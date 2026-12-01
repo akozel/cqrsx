@@ -1,0 +1,20 @@
+/* A scenario page gives the diagram the whole width of the content area. */
+.wide .VPDoc .container,
+.wide .VPDoc .content,
+.wide .VPDoc .content-container {
+  max-width: 100% !important;
+}
+
+/* A page without the outline is wide for its figure or its code; its prose keeps a readable measure. */
+.VPDoc:not(.has-aside) .vp-doc p {
+  max-width: 46rem;
+}
+
+/* The key page of a part of the menu: in bold, with a star before it. */
+.VPSidebarItem .sidebar-key {
+  font-weight: 700;
+}
+.VPSidebarItem .sidebar-key::before {
+  content: '★ ';
+  color: var(--vp-c-yellow-2);
+}
