@@ -53,8 +53,8 @@ impl PostgresEventRepository {
             .bind(Uuid::from(event.command_id))
             .bind(Uuid::from(event.correlation_id))
             .bind(event.recorded_at)
-            .bind(&event.payload)
-            .bind(&event.metadata);
+            .bind(event.payload.as_str())
+            .bind(event.metadata.as_str());
         // `ON CONFLICT DO NOTHING`: a taken sequence or command id inserts no row.
         write_one_row(connection, insert).await
     }
@@ -75,7 +75,7 @@ impl PostgresEventRepository {
             .bind(&snapshot.aggregate_id)
             .bind(encode_bigint(snapshot.last_sequence)?)
             .bind(encode_bigint(snapshot.revision)?)
-            .bind(&snapshot.payload);
+            .bind(snapshot.payload.as_str());
         let write = if snapshot.revision == 1 {
             write
         } else {

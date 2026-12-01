@@ -9,7 +9,9 @@ use cqrsx_core::{
 };
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use uuid::Uuid;
-fn append_snapshot<A: Aggregate>(snapshot: &SnapshotWrite, query: &mut QueryBuilder<'_, Postgres>) {
+/// The JSON text is cast, `::json`, as in the event repository's own statements (`SqlTexts`): checked once, stored as
+/// it is.
+fn append_snapshot<'args, A: Aggregate>(snapshot: &'args SnapshotWrite, query: &mut QueryBuilder<'args, Postgres>) {
     match snapshot {
         SnapshotWrite::None => {}
         SnapshotWrite::Insert {
@@ -22,14 +24,14 @@ fn append_snapshot<A: Aggregate>(snapshot: &SnapshotWrite, query: &mut QueryBuil
             query
                 .push_bind(A::TYPE)
                 .push(", ")
-                .push_bind(aggregate_id.clone())
+                .push_bind(aggregate_id.as_str())
                 .push(", ")
                 .push_bind(*last_sequence)
                 .push(", ")
                 .push_bind(*revision)
                 .push(", ")
-                .push_bind(payload.clone())
-                .push(") RETURNING 1), ");
+                .push_bind(payload.as_str())
+                .push("::json) RETURNING 1), ");
         }
         SnapshotWrite::Update {
             aggregate_id,
@@ -43,11 +45,11 @@ fn append_snapshot<A: Aggregate>(snapshot: &SnapshotWrite, query: &mut QueryBuil
                 .push(", revision = ")
                 .push_bind(*revision)
                 .push(", payload = ")
-                .push_bind(payload.clone())
-                .push(" WHERE aggregate_type = ")
+                .push_bind(payload.as_str())
+                .push("::json WHERE aggregate_type = ")
                 .push_bind(A::TYPE)
                 .push(" AND aggregate_id = ")
-                .push_bind(aggregate_id.clone())
+                .push_bind(aggregate_id.as_str())
                 .push(" AND revision = ")
                 .push_bind(*revision - 1)
                 .push(" RETURNING 1), ");
@@ -87,8 +89,10 @@ pub(super) async fn persist_one<A: Aggregate>(
             .push_bind(Uuid::from(event.command_id))
             .push_bind(Uuid::from(event.correlation_id))
             .push_bind(event.recorded_at)
-            .push_bind(&event.payload)
-            .push_bind(&event.metadata);
+            .push_bind(event.payload.as_str())
+            .push_unseparated("::json")
+            .push_bind(event.metadata.as_str())
+            .push_unseparated("::json");
     });
     if has_snapshot {
         query.push(") AS input(aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata) WHERE EXISTS (SELECT 1 FROM written_snapshot)");

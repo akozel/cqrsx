@@ -137,7 +137,7 @@ async fn a_snapshot_revision_replaces_only_its_predecessor() {
     assert_eq!(repository.snapshot::<Ledger>(&ledger).await.unwrap(), None);
     let snapshot = |revision: usize, state: Ledger| SerializedSnapshot {
         aggregate_id: ledger.clone(),
-        payload: serde_json::to_value(state).unwrap(),
+        payload: serde_json::to_string(&state).unwrap(),
         last_sequence: 0,
         revision,
     };
@@ -259,8 +259,8 @@ async fn a_repository_without_an_outbox_refuses_tasks_before_any_statement() {
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
-        payload: serde_json::json!(1),
-        metadata: serde_json::json!({}),
+        payload: serde_json::json!(1).to_string(),
+        metadata: serde_json::json!({}).to_string(),
     };
     let task = cqrsx_core::task::NewTask::from_payload(
         cqrsx_core::task::format::TaskFormat::try_new("notify", 1).unwrap(),

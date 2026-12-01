@@ -1,13 +1,23 @@
 //! The SQL texts of the event repository, built once for its tables.
 
-/// The columns of an event row: the order in which every event query selects them and `insert_event` binds them.
+/// The columns of an event row: the order in which `insert_event` binds them and [`EVENT_SELECTION`] selects them.
 const EVENT_COLUMNS: &str = "aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata";
 
-/// The columns of a snapshot row: the order in which `select_snapshot` selects them and the snapshot writes bind them.
+/// [`EVENT_COLUMNS`] as the event queries select them: the JSON columns as their text, which the core decodes straight
+/// into the typed event (`json` to `text` copies the stored text).
+const EVENT_SELECTION: &str = "aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload::text AS payload, metadata::text AS metadata";
+
+/// The columns of a snapshot row: the order in which the snapshot writes bind them and [`SNAPSHOT_SELECTION`] selects
+/// them.
 const SNAPSHOT_COLUMNS: &str = "aggregate_type, aggregate_id, last_sequence, revision, payload";
 
+/// [`SNAPSHOT_COLUMNS`] as `select_snapshot` selects them: the state as its text.
+const SNAPSHOT_SELECTION: &str = "aggregate_type, aggregate_id, last_sequence, revision, payload::text AS payload";
+
 /// Every statement of the repository over its two tables, formatted when the repository is built and shared by its
-/// clones. A text never changes afterwards, so SQLx prepares each one once per connection.
+/// clones. A text never changes afterwards, so SQLx prepares each one once per connection. The writes bind the JSON as
+/// `text` and cast it, `$n::json`: PostgreSQL checks the text once and stores it as it is. A `serde_json::Value` would
+/// be declared `jsonb` by SQLx, which PostgreSQL parses into `jsonb`, prints and checks again on the way into `json`.
 #[derive(Debug)]
 pub(crate) struct SqlTexts {
     pub(super) select_events: String,
@@ -43,14 +53,14 @@ impl SqlTexts {
         Self {
             select_events: format!(
                 "
-SELECT {EVENT_COLUMNS}
+SELECT {EVENT_SELECTION}
   FROM {events}
   WHERE aggregate_type = $1 AND aggregate_id = $2
   ORDER BY sequence"
             ),
             select_events_after: format!(
                 "
-SELECT {EVENT_COLUMNS}
+SELECT {EVENT_SELECTION}
   FROM {events}
   WHERE aggregate_type = $1 AND aggregate_id = $2 AND sequence > $3
   ORDER BY sequence"
@@ -64,7 +74,7 @@ SELECT sequence
             insert_event: format!(
                 "
 INSERT INTO {events} ({EVENT_COLUMNS})
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING"
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::json, $10::json) ON CONFLICT DO NOTHING"
             ),
             count_events: format!(
                 "
@@ -79,7 +89,7 @@ SELECT count(*) AS events
             ),
             feed_page: format!(
                 "
-SELECT {EVENT_COLUMNS}, tx::text AS position
+SELECT {EVENT_SELECTION}, tx::text AS position
   FROM {events}
   WHERE aggregate_type = $1 AND tx > $2::text::xid8 AND tx < pg_snapshot_xmin(pg_current_snapshot())
   ORDER BY tx, aggregate_id, sequence
@@ -87,7 +97,7 @@ SELECT {EVENT_COLUMNS}, tx::text AS position
             ),
             feed_tail: format!(
                 "
-SELECT {EVENT_COLUMNS}, tx::text AS position
+SELECT {EVENT_SELECTION}, tx::text AS position
   FROM {events}
   WHERE aggregate_type = $1 AND tx = $2::text::xid8 AND (aggregate_id, sequence) > ($3, $4)
   ORDER BY aggregate_id, sequence"
@@ -111,17 +121,17 @@ SELECT DISTINCT aggregate_id
             insert_snapshot: format!(
                 "
 INSERT INTO {snapshots} ({SNAPSHOT_COLUMNS})
-VALUES ($1, $2, $3, $4, $5) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
+VALUES ($1, $2, $3, $4, $5::json) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
             ),
             update_snapshot: format!(
                 "
 UPDATE {snapshots}
-  SET last_sequence = $3, revision = $4, payload = $5
+  SET last_sequence = $3, revision = $4, payload = $5::json
   WHERE aggregate_type = $1 AND aggregate_id = $2 AND revision = $6"
             ),
             select_snapshot: format!(
                 "
-SELECT {SNAPSHOT_COLUMNS}
+SELECT {SNAPSHOT_SELECTION}
   FROM {snapshots}
   WHERE aggregate_type = $1 AND aggregate_id = $2"
             ),
@@ -140,17 +150,19 @@ mod tests {
         let sql = SqlTexts::new("ledger_events", "ledger_snapshots");
         let event = "aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata";
         let snapshot = "aggregate_type, aggregate_id, last_sequence, revision, payload";
+        let selected_event = "aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload::text AS payload, metadata::text AS metadata";
+        let selected_snapshot = "aggregate_type, aggregate_id, last_sequence, revision, payload::text AS payload";
         let pinned = [
             (
                 "select_events",
                 sql.select_events.as_str(),
-                format!("\nSELECT {event}\n  FROM ledger_events\n  WHERE aggregate_type = $1 AND aggregate_id = $2\n  ORDER BY sequence"),
+                format!("\nSELECT {selected_event}\n  FROM ledger_events\n  WHERE aggregate_type = $1 AND aggregate_id = $2\n  ORDER BY sequence"),
             ),
             (
                 "select_events_after",
                 sql.select_events_after.as_str(),
                 format!(
-                    "\nSELECT {event}\n  FROM ledger_events\n  WHERE aggregate_type = $1 AND aggregate_id = $2 AND sequence > $3\n  ORDER BY sequence"
+                    "\nSELECT {selected_event}\n  FROM ledger_events\n  WHERE aggregate_type = $1 AND aggregate_id = $2 AND sequence > $3\n  ORDER BY sequence"
                 ),
             ),
             (
@@ -162,21 +174,21 @@ mod tests {
                 "insert_event",
                 sql.insert_event.as_str(),
                 format!(
-                    "\nINSERT INTO ledger_events ({event})\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING"
+                    "\nINSERT INTO ledger_events ({event})\nVALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::json, $10::json) ON CONFLICT DO NOTHING"
                 ),
             ),
             (
                 "feed_page",
                 sql.feed_page.as_str(),
                 format!(
-                    "\nSELECT {event}, tx::text AS position\n  FROM ledger_events\n  WHERE aggregate_type = $1 AND tx > $2::text::xid8 AND tx < pg_snapshot_xmin(pg_current_snapshot())\n  ORDER BY tx, aggregate_id, sequence\n  LIMIT $3"
+                    "\nSELECT {selected_event}, tx::text AS position\n  FROM ledger_events\n  WHERE aggregate_type = $1 AND tx > $2::text::xid8 AND tx < pg_snapshot_xmin(pg_current_snapshot())\n  ORDER BY tx, aggregate_id, sequence\n  LIMIT $3"
                 ),
             ),
             (
                 "feed_tail",
                 sql.feed_tail.as_str(),
                 format!(
-                    "\nSELECT {event}, tx::text AS position\n  FROM ledger_events\n  WHERE aggregate_type = $1 AND tx = $2::text::xid8 AND (aggregate_id, sequence) > ($3, $4)\n  ORDER BY aggregate_id, sequence"
+                    "\nSELECT {selected_event}, tx::text AS position\n  FROM ledger_events\n  WHERE aggregate_type = $1 AND tx = $2::text::xid8 AND (aggregate_id, sequence) > ($3, $4)\n  ORDER BY aggregate_id, sequence"
                 ),
             ),
             (
@@ -194,19 +206,19 @@ mod tests {
                 "insert_snapshot",
                 sql.insert_snapshot.as_str(),
                 format!(
-                    "\nINSERT INTO ledger_snapshots ({snapshot})\nVALUES ($1, $2, $3, $4, $5) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
+                    "\nINSERT INTO ledger_snapshots ({snapshot})\nVALUES ($1, $2, $3, $4, $5::json) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
                 ),
             ),
             (
                 "update_snapshot",
                 sql.update_snapshot.as_str(),
-                "\nUPDATE ledger_snapshots\n  SET last_sequence = $3, revision = $4, payload = $5\n  WHERE aggregate_type = $1 AND aggregate_id = $2 AND revision = $6"
+                "\nUPDATE ledger_snapshots\n  SET last_sequence = $3, revision = $4, payload = $5::json\n  WHERE aggregate_type = $1 AND aggregate_id = $2 AND revision = $6"
                     .to_owned(),
             ),
             (
                 "select_snapshot",
                 sql.select_snapshot.as_str(),
-                format!("\nSELECT {snapshot}\n  FROM ledger_snapshots\n  WHERE aggregate_type = $1 AND aggregate_id = $2"),
+                format!("\nSELECT {selected_snapshot}\n  FROM ledger_snapshots\n  WHERE aggregate_type = $1 AND aggregate_id = $2"),
             ),
         ];
         for (name, built, expected) in pinned {

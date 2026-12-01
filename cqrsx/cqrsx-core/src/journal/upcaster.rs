@@ -2,7 +2,6 @@ use crate::journal::serialized_event::{EventFormat, SerializedEvent};
 use serde_json::Value;
 use std::{
     fmt::{self, Debug, Display, Formatter},
-    mem,
     str::FromStr,
 };
 
@@ -13,11 +12,14 @@ pub trait EventUpcaster: Send + Sync {
     fn can_upcast(&self, format: EventFormat<'_>) -> bool;
 
     /// The event in the form this upcaster produces; called only for an event whose format
-    /// [`can_upcast`](Self::can_upcast) accepted.
+    /// [`can_upcast`](Self::can_upcast) accepted. The payload is JSON text: an upcaster that changes it parses it
+    /// (`serde_json::from_str`) and writes it back; an event whose payload it cannot read it returns unchanged, and
+    /// the decoding of that payload then fails.
     fn upcast(&self, event: SerializedEvent) -> SerializedEvent;
 }
 
-/// The change a [`NumericVersionUpcaster`] makes to the payload of an event it upcasts.
+/// The change a [`NumericVersionUpcaster`] makes to the payload of an event it upcasts: the payload is parsed into a
+/// tree for it, and only for the events the upcaster applies to.
 pub type EventPayloadTransform = dyn Fn(Value) -> Value + Send + Sync;
 
 /// Numeric event version used by `NumericVersionUpcaster`, rather than SemVer.
@@ -94,8 +96,8 @@ pub struct NumericVersionError;
 ///     command_id,
 ///     correlation_id: command_id,
 ///     recorded_at: DateTime::UNIX_EPOCH,
-///     payload,
-///     metadata: json!({}),
+///     payload: payload.to_string(),
+///     metadata: "{}".to_string(),
 /// };
 ///
 /// let old = stored("deposited", "1.4", json!({ "amount": 5 }));
@@ -146,8 +148,13 @@ impl EventUpcaster for NumericVersionUpcaster {
             && NumericVersion::from_str(format.event_version).is_ok_and(|version| version < self.target_version)
     }
 
+    /// A payload that is not JSON is left as it is, with its version: its decoding fails as it would without the
+    /// upcaster.
     fn upcast(&self, mut event: SerializedEvent) -> SerializedEvent {
-        event.payload = (self.transform)(mem::take(&mut event.payload));
+        let Ok(payload) = serde_json::from_str::<Value>(&event.payload) else {
+            return event;
+        };
+        event.payload = (self.transform)(payload).to_string();
         event.event_version.clone_from(&self.written_version);
         event
     }
@@ -246,8 +253,8 @@ mod tests {
                 command_id: CommandId::generate(),
                 correlation_id: CommandId::generate(),
                 recorded_at: DateTime::UNIX_EPOCH,
-                payload: json!(1250),
-                metadata: json!({}),
+                payload: "1250".to_owned(),
+                metadata: "{}".to_owned(),
             };
             assert_eq!(upcaster.upcast(event).event_version, target);
         }
@@ -264,14 +271,36 @@ mod tests {
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: DateTime::UNIX_EPOCH,
-            payload: json!(1250),
-            metadata: json!({ "source": "import" }),
+            payload: "1250".to_owned(),
+            metadata: r#"{"source":"import"}"#.to_owned(),
         };
+        let upcast = to_1_4_2().upcast(event.clone());
+        assert_eq!(
+            serde_json::from_str::<Value>(&upcast.payload).unwrap(),
+            json!({ "amount": 1250, "currency": "EUR" })
+        );
         let expected = SerializedEvent {
             event_version: "1.4.2".to_owned(),
-            payload: json!({ "amount": 1250, "currency": "EUR" }),
-            ..event.clone()
+            payload: upcast.payload.clone(),
+            ..event
         };
-        assert_eq!(to_1_4_2().upcast(event), expected);
+        assert_eq!(upcast, expected);
+    }
+
+    #[test]
+    fn a_payload_that_is_not_json_is_left_as_it_was_with_its_version() {
+        let event = SerializedEvent {
+            aggregate_id: "item-7".to_owned(),
+            sequence: 3,
+            aggregate_type: "item".to_owned(),
+            event_type: "PriceChanged".to_owned(),
+            event_version: "1.2".to_owned(),
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: DateTime::UNIX_EPOCH,
+            payload: "{not json".to_owned(),
+            metadata: "{}".to_owned(),
+        };
+        assert_eq!(to_1_4_2().upcast(event.clone()), event);
     }
 }

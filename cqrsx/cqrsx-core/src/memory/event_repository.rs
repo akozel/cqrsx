@@ -13,7 +13,6 @@ use crate::{
     mutex::lock,
     task::NewTask,
 };
-use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
@@ -30,7 +29,7 @@ struct Row {
 /// The latest snapshot of one aggregate.
 #[derive(Debug)]
 struct Snapshot {
-    payload: Value,
+    payload: String,
     last_sequence: usize,
     revision: usize,
 }
@@ -481,7 +480,10 @@ mod tests {
                 (stored.command_id, stored.correlation_id, stored.recorded_at),
                 (command_id, correlation_id, recorded_at)
             );
-            assert_eq!(stored.metadata, serde_json::json!(metadata));
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&stored.metadata).unwrap(),
+                serde_json::json!(metadata)
+            );
             assert_eq!(stored, &event);
         }
     }
@@ -501,7 +503,7 @@ mod tests {
     fn snapshot(id: &str, last_sequence: usize, revision: usize) -> SerializedSnapshot {
         SerializedSnapshot {
             aggregate_id: id.into(),
-            payload: serde_json::json!({ "last": last_sequence }),
+            payload: serde_json::json!({ "last": last_sequence }).to_string(),
             last_sequence,
             revision,
         }
@@ -608,7 +610,7 @@ mod tests {
             (stored.aggregate_id.as_str(), stored.last_sequence, stored.revision),
             ("a", 1, 1)
         );
-        assert_eq!(stored.payload, serde_json::json!({ "last": 1 }));
+        assert_eq!(stored.payload, r#"{"last":1}"#);
         for wrong in [1, 3] {
             assert!(matches!(
                 journal

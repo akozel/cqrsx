@@ -121,11 +121,7 @@ mod tests {
         // The time is kept in whole microseconds: it may fall short of `before` by less than that.
         let recorded_at = SystemTime::from(event.recorded_at);
         assert!(recorded_at + Duration::from_micros(1) >= before && recorded_at <= after);
-        assert_eq!(
-            event.metadata,
-            serde_json::json!({}),
-            "no metadata unless the application gives some"
-        );
+        assert_eq!(event.metadata, "{}", "no metadata unless the application gives some");
     }
 
     #[tokio::test]
@@ -139,7 +135,7 @@ mod tests {
             .unwrap();
         let events = cqrsx.journal().unwrap().events::<Show>("s-1").await.unwrap();
         let event = &events[0];
-        let metadata: HashMap<String, String> = serde_json::from_value(event.metadata.clone()).unwrap();
+        let metadata: HashMap<String, String> = serde_json::from_str(&event.metadata).unwrap();
         assert_eq!(
             metadata,
             HashMap::from([
@@ -222,11 +218,7 @@ mod tests {
         );
         let events = cqrsx.journal().unwrap().events::<Show>("s-1").await.unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(
-            events[0].metadata,
-            serde_json::json!({}),
-            "the repeat's metadata is not written"
-        );
+        assert_eq!(events[0].metadata, "{}", "the repeat's metadata is not written");
     }
 
     #[tokio::test]

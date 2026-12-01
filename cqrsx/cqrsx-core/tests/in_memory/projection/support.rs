@@ -880,7 +880,7 @@ impl cqrsx_core::journal::upcaster::EventUpcaster for Heal {
     }
 
     fn upcast(&self, mut event: SerializedEvent) -> SerializedEvent {
-        event.payload = serde_json::json!(0);
+        event.payload = serde_json::json!(0).to_string();
         event.event_version = "1".into();
         event
     }
@@ -890,7 +890,7 @@ impl cqrsx_core::journal::upcaster::EventUpcaster for Heal {
 pub(crate) fn old_delta(key: &str, sequence: usize) -> SerializedEvent {
     let mut event = delta(key, sequence, 0);
     event.event_version = "0".into();
-    event.payload = serde_json::json!({"unknown": true});
+    event.payload = serde_json::json!({"unknown": true}).to_string();
     event
 }
 

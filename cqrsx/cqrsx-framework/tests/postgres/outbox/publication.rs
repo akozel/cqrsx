@@ -14,7 +14,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
         &events,
         Some(SerializedSnapshot {
             aggregate_id: "batch".into(),
-            payload: json!({"state": "original"}),
+            payload: json!({"state": "original"}).to_string(),
             last_sequence: 1,
             revision: 1,
         }),
@@ -50,7 +50,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
                 &[event("batch", 2)],
                 Some(SerializedSnapshot {
                     aggregate_id: "batch".into(),
-                    payload: json!({"state": "bad"}),
+                    payload: json!({"state": "bad"}).to_string(),
                     last_sequence: 2,
                     revision: 2
                 }),
@@ -65,7 +65,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
         .unwrap();
     assert_eq!(repo.events::<TestAggregate>("batch").await.unwrap().len(), 1);
     assert_eq!(
-        repo.snapshot::<TestAggregate>("batch").await.unwrap().unwrap().payload,
+        parse_json(&repo.snapshot::<TestAggregate>("batch").await.unwrap().unwrap().payload),
         json!({"state": "original"})
     );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM transactional_outbox")
@@ -81,7 +81,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
                 &[event("batch", 2)],
                 Some(SerializedSnapshot {
                     aggregate_id: "batch".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: 4,
                     revision: 4
                 }),
@@ -98,7 +98,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
             &[event("batch", 2)],
             Some(SerializedSnapshot {
                 aggregate_id: "batch".into(),
-                payload: json!({"state": "next"}),
+                payload: json!({"state": "next"}).to_string(),
                 last_sequence: 2,
                 revision: 2,
             }),
@@ -108,7 +108,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
         .unwrap();
     assert_eq!(row(&db.pool, next_task.id()).await.get::<i64, _>("aggregate_sequence"), 2);
     assert_eq!(
-        next_repo.snapshot::<TestAggregate>("batch").await.unwrap().unwrap().payload,
+        parse_json(&next_repo.snapshot::<TestAggregate>("batch").await.unwrap().unwrap().payload),
         json!({"state": "next"})
     );
     assert!(
@@ -144,7 +144,7 @@ async fn persists_events_and_snapshot_without_implicit_outbox() {
             &events,
             Some(SerializedSnapshot {
                 aggregate_id: AGGREGATE_ID.to_owned(),
-                payload: snapshot.clone(),
+                payload: snapshot.to_string(),
                 last_sequence: 1,
                 revision: 1,
             }),
@@ -175,7 +175,7 @@ async fn persists_events_and_snapshot_without_implicit_outbox() {
             .expect("snapshot must load"),
         Some(SerializedSnapshot {
             aggregate_id: AGGREGATE_ID.to_owned(),
-            payload: snapshot,
+            payload: snapshot.to_string(),
             last_sequence: 1,
             revision: 1,
         })
@@ -205,7 +205,7 @@ async fn updates_snapshot_for_a_later_event_batch() {
             &[serialized_event(1, "first")],
             Some(SerializedSnapshot {
                 aggregate_id: AGGREGATE_ID.to_owned(),
-                payload: first_snapshot,
+                payload: first_snapshot.to_string(),
                 last_sequence: 1,
                 revision: 1,
             }),
@@ -217,7 +217,7 @@ async fn updates_snapshot_for_a_later_event_batch() {
             &[serialized_event(2, "second")],
             Some(SerializedSnapshot {
                 aggregate_id: AGGREGATE_ID.to_owned(),
-                payload: second_snapshot.clone(),
+                payload: second_snapshot.to_string(),
                 last_sequence: 2,
                 revision: 2,
             }),
@@ -232,7 +232,7 @@ async fn updates_snapshot_for_a_later_event_batch() {
             .expect("snapshot must load"),
         Some(SerializedSnapshot {
             aggregate_id: AGGREGATE_ID.to_owned(),
-            payload: second_snapshot,
+            payload: second_snapshot.to_string(),
             last_sequence: 2,
             revision: 2,
         })
@@ -274,7 +274,7 @@ async fn rejects_multi_event_snapshot_only_and_tasks_without_event_before_writin
                 &[serialized_event(1, "first"), serialized_event(2, "second")],
                 Some(SerializedSnapshot {
                     aggregate_id: AGGREGATE_ID.to_owned(),
-                    payload: json!({"state": "second"}),
+                    payload: json!({"state": "second"}).to_string(),
                     last_sequence: 1,
                     revision: 1
                 }),
@@ -288,7 +288,7 @@ async fn rejects_multi_event_snapshot_only_and_tasks_without_event_before_writin
                 &[],
                 Some(SerializedSnapshot {
                     aggregate_id: AGGREGATE_ID.to_owned(),
-                    payload: json!({"state": "snapshot"}),
+                    payload: json!({"state": "snapshot"}).to_string(),
                     last_sequence: 1,
                     revision: 1
                 })
@@ -314,14 +314,14 @@ async fn the_command_id_the_chain_and_the_time_of_an_event_are_written_by_every_
     let repo = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
     let snapshot = |revision| SerializedSnapshot {
         aggregate_id: "stamped".into(),
-        payload: json!({"revision": revision}),
+        payload: json!({"revision": revision}).to_string(),
         last_sequence: revision,
         revision,
     };
     // Without a snapshot, with the first snapshot, with an update of it: each form carries a task.
     for (sequence, snapshot) in [(1, None), (2, Some(snapshot(1))), (3, Some(snapshot(2)))] {
         let mut stamped = event("stamped", sequence);
-        stamped.metadata = json!({"tenant": "acme", "sequence": sequence.to_string()});
+        stamped.metadata = json!({"tenant": "acme", "sequence": sequence.to_string()}).to_string();
         repo.persist_with_tasks::<TestAggregate>(std::slice::from_ref(&stamped), snapshot, &[new_task()])
             .await
             .unwrap();
@@ -340,7 +340,7 @@ async fn the_command_id_the_chain_and_the_time_of_an_event_are_written_by_every_
         assert_eq!(stored.get::<Uuid, _>("command_id"), Uuid::from(stamped.command_id));
         assert_eq!(stored.get::<Uuid, _>("correlation_id"), Uuid::from(stamped.correlation_id));
         assert_eq!(stored.get::<DateTime<Utc>, _>("recorded_at"), stamped.recorded_at);
-        assert_eq!(stored.get::<Value, _>("metadata"), stamped.metadata);
+        assert_eq!(stored.get::<Value, _>("metadata"), parse_json(&stamped.metadata));
     }
     db.close().await;
 }

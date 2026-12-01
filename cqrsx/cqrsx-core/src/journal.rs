@@ -128,10 +128,27 @@ impl From<serde_json::Error> for PersistenceError {
     }
 }
 
+/// Decodes JSON text the journal stored (an event's payload or metadata, a snapshot): the text is whole, so a value that
+/// ends before its end is damaged data, like wrong syntax, and never a read that stopped short.
+pub(crate) fn decode_stored<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, PersistenceError> {
+    serde_json::from_str(text).map_err(|err| PersistenceError::Deserialization(Box::new(err)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io;
+
+    #[test]
+    fn stored_text_that_ends_early_or_does_not_fit_does_not_decode() {
+        for text in ["", "{", "[1,", "false", "?"] {
+            assert!(
+                matches!(decode_stored::<u32>(text), Err(PersistenceError::Deserialization(e)) if e.is::<serde_json::Error>()),
+                "{text:?}"
+            );
+        }
+        assert_eq!(decode_stored::<u32>("7").unwrap(), 7);
+    }
     fn serde_errors() -> Vec<serde_json::Error> {
         struct BrokenReader;
         impl io::Read for BrokenReader {

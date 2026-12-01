@@ -472,7 +472,9 @@ applied, a table of a view not created or a store that refuses fails the build i
 start. Pools and a client the application hands over (`postgres_pools`, `mongodb_client`) are its own and are not asked.
 `events` keeps the id of the committing command (`command_id`), the id of the first command of its chain
 (`correlation_id`) and the time of the write (`recorded_at`) in columns of their own; its `metadata` is the
-application's map alone. `events` has two unique keys: its primary key `(aggregate_type, aggregate_id, sequence)`,
+application's map alone. The `payload` and `metadata` of `events` and the `payload` of `snapshots` are `json`: the
+framework writes the text serde makes of the event, the map and the state (keys in the order of the fields), and reads
+it back as it is. `events` has two unique keys: its primary key `(aggregate_type, aggregate_id, sequence)`,
 which two writers of one aggregate race for (the second finds its sequence taken), and the unique index
 `events_command_idx` over `(aggregate_type, aggregate_id, command_id)`, which keeps one event of an aggregate per
 command. A write that breaks either key (or a unique key of `snapshots`) writes nothing; the attempt then looks the
@@ -483,6 +485,18 @@ for a valid unique index over exactly the columns `aggregate_type`, `aggregate_i
 and not by its name (in any order; not partial, without an expression or included columns); without it the build
 fails as the configuration, with the text `no unique index on (aggregate_type, aggregate_id, command_id)`. A unique
 index of one's own on `events` or `snapshots` turns its violations into the same retries and conflict.
+
+### Compressing large snapshots
+
+A snapshot larger than about 2 KB (the threshold of TOAST) is compressed by PostgreSQL on every write and decompressed
+on every load of its aggregate. The schemas name no compression method: a value takes the one `default_toast_compression`
+names when it is written, `pglz` unless the server is told otherwise. `lz4` spends less CPU in both directions and
+compresses a little less; it needs a server built with it, as the official images are. Choose it for the server
+(`postgresql.conf`, or `-c default_toast_compression=lz4` on the command line), for one database
+(`ALTER DATABASE … SET default_toast_compression = lz4`) or for the snapshots alone
+(`ALTER TABLE snapshots ALTER COLUMN payload SET COMPRESSION lz4`). The server and the database setting also reach every
+other large value (the outbox, the views kept in PostgreSQL); the column's own method limits it to the snapshots. The
+values written before keep their method and read as before. The demo Encore runs its PostgreSQL with `lz4`.
 
 ### Retrying a failed task
 

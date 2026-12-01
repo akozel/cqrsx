@@ -9,7 +9,7 @@ async fn statement_and_deferred_commit_failures_restore_full_database_state() {
         &[event_for("existing", 1, 4)],
         Some(SerializedSnapshot {
             aggregate_id: "existing".into(),
-            payload: json!([4]),
+            payload: json!([4]).to_string(),
             last_sequence: 1,
             revision: 1,
         }),
@@ -38,7 +38,7 @@ async fn statement_and_deferred_commit_failures_restore_full_database_state() {
                 &[event_for(id, sequence, 3)],
                 Some(SerializedSnapshot {
                     aggregate_id: id.into(),
-                    payload: json!([99]),
+                    payload: json!([99]).to_string(),
                     last_sequence: version,
                     revision: version
                 })
@@ -53,13 +53,13 @@ async fn statement_and_deferred_commit_failures_restore_full_database_state() {
         None,
         Some(SerializedSnapshot {
             aggregate_id: String::from("deferred"),
-            payload: json!([3]),
+            payload: json!([3]).to_string(),
             last_sequence: 1,
             revision: 1,
         }),
         Some(SerializedSnapshot {
             aggregate_id: "existing".into(),
-            payload: json!([4, 3]),
+            payload: json!([4, 3]).to_string(),
             last_sequence: 2,
             revision: 2,
         }),
@@ -76,13 +76,13 @@ async fn statement_and_deferred_commit_failures_restore_full_database_state() {
         None,
         Some(SerializedSnapshot {
             aggregate_id: String::from("deferred"),
-            payload: json!([3]),
+            payload: json!([3]).to_string(),
             last_sequence: 1,
             revision: 1,
         }),
         Some(SerializedSnapshot {
             aggregate_id: String::from("existing"),
-            payload: json!([4, 3]),
+            payload: json!([4, 3]).to_string(),
             last_sequence: 2,
             revision: 2,
         }),
@@ -136,7 +136,7 @@ async fn cancellation_while_blocked_rolls_back_and_pool_can_be_reused() {
                 &[event_for("cancelled", 1, 1)],
                 Some(SerializedSnapshot {
                     aggregate_id: "cancelled".into(),
-                    payload: json!([1]),
+                    payload: json!([1]).to_string(),
                     last_sequence: 1,
                     revision: 1,
                 }),
@@ -176,7 +176,7 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
             std::slice::from_ref(&event),
             Some(SerializedSnapshot {
                 aggregate_id: id.clone(),
-                payload: json!([1]),
+                payload: json!([1]).to_string(),
                 last_sequence: sequence,
                 revision: 1,
             }),
@@ -202,7 +202,7 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
             &[],
             Some(SerializedSnapshot {
                 aggregate_id: id.clone(),
-                payload: json!([2]),
+                payload: json!([2]).to_string(),
                 last_sequence: sequence,
                 revision: sequence,
             }),
@@ -217,7 +217,7 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
             &[event_for("zero-version", 1, 1)],
             Some(SerializedSnapshot {
                 aggregate_id: "zero-version".into(),
-                payload: json!([]),
+                payload: json!([]).to_string(),
                 last_sequence: 0,
                 revision: 0
             })
@@ -243,7 +243,7 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
                 &[event_for("invalid", 1, 1)],
                 Some(SerializedSnapshot {
                     aggregate_id: "invalid".into(),
-                    payload: json!([]),
+                    payload: json!([]).to_string(),
                     last_sequence: sequence,
                     revision: sequence
                 })
@@ -268,7 +268,7 @@ async fn the_event_repository_tells_its_conflicts_from_unrelated_unique_constrai
     let snapshot = |id: &str| {
         Some(SerializedSnapshot {
             aggregate_id: id.into(),
-            payload: json!([1]),
+            payload: json!([1]).to_string(),
             last_sequence: 1,
             revision: 1,
         })
@@ -318,8 +318,8 @@ async fn every_out_of_range_write_field_is_rejected_before_acquiring_a_connectio
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
-        payload: serde_json::json!({}),
-        metadata: serde_json::json!({}),
+        payload: serde_json::json!({}).to_string(),
+        metadata: serde_json::json!({}).to_string(),
     };
     let overflow = i64::MAX as usize + 1;
     for (events, snapshot) in [
@@ -328,7 +328,7 @@ async fn every_out_of_range_write_field_is_rejected_before_acquiring_a_connectio
             vec![event(1)],
             Some(SerializedSnapshot {
                 aggregate_id: "range".into(),
-                payload: serde_json::json!({}),
+                payload: serde_json::json!({}).to_string(),
                 last_sequence: overflow,
                 revision: 1,
             }),
@@ -337,7 +337,7 @@ async fn every_out_of_range_write_field_is_rejected_before_acquiring_a_connectio
             vec![event(1)],
             Some(SerializedSnapshot {
                 aggregate_id: "range".into(),
-                payload: serde_json::json!({}),
+                payload: serde_json::json!({}).to_string(),
                 last_sequence: 1,
                 revision: overflow,
             }),
@@ -362,8 +362,8 @@ async fn the_command_id_the_chain_and_the_time_of_an_event_are_columns_that_ever
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
-        payload: json!(5),
-        metadata: json!({"tenant": "acme", "trace_id": "t-1"}),
+        payload: json!(5).to_string(),
+        metadata: json!({"tenant": "acme", "trace_id": "t-1"}).to_string(),
     };
     repo.persist::<Ledger>(std::slice::from_ref(&event), None).await.unwrap();
     assert_eq!(repo.events::<Ledger>("stamped").await.unwrap(), std::slice::from_ref(&event));
@@ -388,5 +388,71 @@ async fn the_command_id_the_chain_and_the_time_of_an_event_are_columns_that_ever
         json!({"tenant": "acme", "trace_id": "t-1"}),
         "the metadata column holds the application's map and nothing else"
     );
+    db.close().await;
+}
+
+/// The JSON of an event, of its metadata and of a snapshot is stored as the core wrote it, on both write paths and on the
+/// insert and the update of a snapshot: bound as text and cast to `json`, it is checked and kept. A `jsonb` on the way
+/// would sort the keys and add spaces.
+#[tokio::test]
+async fn the_json_text_is_stored_and_read_back_as_written_on_both_write_paths() {
+    let db = Database::new().await;
+    let payload = r#"{"zeta":1,"alpha":{"b":2,"a":3}}"#;
+    let metadata = r#"{"trace":"t-1","tenant":"acme"}"#;
+    let state = r#"{"zeta":[1,2],"alpha":"x"}"#;
+    let written = |id: &str, sequence: usize| SerializedEvent {
+        payload: payload.to_owned(),
+        metadata: metadata.to_owned(),
+        ..event(id, sequence)
+    };
+    let snapshot = |id: &str, revision: usize| SerializedSnapshot {
+        aggregate_id: id.to_owned(),
+        payload: state.to_owned(),
+        last_sequence: revision,
+        revision,
+    };
+    let repo = PostgresEventRepository::new(db.pool.clone());
+    let outbox = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
+    for revision in [1, 2] {
+        repo.persist::<TestAggregate>(&[written("plain", revision)], Some(snapshot("plain", revision)))
+            .await
+            .unwrap();
+        outbox
+            .persist_with_tasks::<TestAggregate>(
+                &[written("outbox", revision)],
+                Some(snapshot("outbox", revision)),
+                &[new_task()],
+            )
+            .await
+            .unwrap();
+    }
+    for id in ["plain", "outbox"] {
+        let stored: Vec<(String, String)> =
+            sqlx::query_as("SELECT payload::text, metadata::text FROM events WHERE aggregate_id = $1 ORDER BY sequence")
+                .bind(id)
+                .fetch_all(&db.pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            stored,
+            vec![(payload.to_owned(), metadata.to_owned()); 2],
+            "the events of {id}"
+        );
+        let stored_state: String = sqlx::query_scalar("SELECT payload::text FROM snapshots WHERE aggregate_id = $1")
+            .bind(id)
+            .fetch_one(&db.pool)
+            .await
+            .unwrap();
+        assert_eq!(stored_state, state, "the snapshot of {id}");
+        let read: Vec<(String, String)> = repo
+            .events::<TestAggregate>(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|event| (event.payload, event.metadata))
+            .collect();
+        assert_eq!(read, stored, "the events of {id} read back as written");
+        assert_eq!(repo.snapshot::<TestAggregate>(id).await.unwrap().unwrap().payload, state);
+    }
     db.close().await;
 }

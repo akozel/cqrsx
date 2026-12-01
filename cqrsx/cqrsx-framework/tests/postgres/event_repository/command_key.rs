@@ -188,7 +188,7 @@ async fn two_events_of_one_command_in_one_write_conflict_in_memory_and_in_postgr
 async fn a_repeated_command_writes_nothing(repository: &impl EventRepository, pool: &PgPool, tasks: &[NewTask]) {
     let snapshot = |last_sequence: usize, revision: usize| SerializedSnapshot {
         aggregate_id: "a".into(),
-        payload: json!([last_sequence]),
+        payload: json!([last_sequence]).to_string(),
         last_sequence,
         revision,
     };
