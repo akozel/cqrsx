@@ -146,10 +146,10 @@ async fn a_conflicting_command_reloads_the_winner_before_deciding_and_publishes_
     let repository = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
     let events = repository.events::<CommandAggregate>("contended").await.unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].payload, json!({"Recorded": {"values": [winner]}}));
+    assert_eq!(parse_json(&events[0].payload), json!({"Recorded": {"values": [winner]}}));
     let snapshot = repository.snapshot::<CommandAggregate>("contended").await.unwrap().unwrap();
     assert_eq!(snapshot.last_sequence, 1);
-    assert_eq!(snapshot.payload, json!({"values": [winner]}));
+    assert_eq!(parse_json(&snapshot.payload), json!({"values": [winner]}));
     let published: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM transactional_outbox")
         .fetch_all(&db.pool)
         .await
@@ -185,7 +185,7 @@ async fn planned_work_publishes_atomically_and_rejections_write_nothing() {
     );
     let events = repository.events::<CommandAggregate>("accepted").await.unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0].payload, json!({"Recorded": {"values": ["first"]}}));
+    assert_eq!(parse_json(&events[0].payload), json!({"Recorded": {"values": ["first"]}}));
     assert!(repository.snapshot::<CommandAggregate>("accepted").await.unwrap().is_some());
     let saved = row(&db.pool, derived_id(&causation, "accepted")).await;
     assert_eq!(saved.get::<String, _>("aggregate_id"), "accepted");
@@ -287,7 +287,7 @@ async fn the_observer_reports_the_command_id_the_metadata_and_the_tasks_the_comm
     assert_eq!(reported, &metadata);
     assert_eq!(
         json!(reported.entries()),
-        events[0].metadata,
+        parse_json(&events[0].metadata),
         "the entries are the event's metadata"
     );
     assert_eq!(events[0].command_id, accepted_id);
@@ -328,8 +328,11 @@ async fn command_metadata_is_stored_with_the_event_and_defaults_to_an_empty_obje
     let repository = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
     let events = repository.events::<CommandAggregate>("metadata").await.unwrap();
     assert_eq!(events.len(), 2, "a rejected command commits neither event nor metadata");
-    assert_eq!(events[0].metadata, json!({"command_id": "cmd-1", "source": "integration"}));
-    assert_eq!(events[1].metadata, json!({}));
+    assert_eq!(
+        parse_json(&events[0].metadata),
+        json!({"command_id": "cmd-1", "source": "integration"})
+    );
+    assert_eq!(parse_json(&events[1].metadata), json!({}));
     assert_eq!(
         events
             .iter()
@@ -366,7 +369,7 @@ async fn parallel_commands_publish_the_tasks_of_their_own_decisions() {
         assert_eq!(saved.get::<Value, _>("payload"), json!({ "value": id }));
         let events = repository.events::<CommandAggregate>(&id).await.unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].payload, json!({"Recorded": {"values": [id]}}));
+        assert_eq!(parse_json(&events[0].payload), json!({"Recorded": {"values": [id]}}));
     }
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM transactional_outbox")
         .fetch_one(&db.pool)
@@ -392,7 +395,7 @@ async fn configured_snapshot_interval_replays_snapshot_and_later_events() {
         .unwrap();
     let snapshot = repository.snapshot::<CommandAggregate>("snapshot").await.unwrap().unwrap();
     assert_eq!(snapshot.last_sequence, 2);
-    assert_eq!(snapshot.payload, json!({"values": ["first", "second"]}));
+    assert_eq!(parse_json(&snapshot.payload), json!({"values": ["first", "second"]}));
     // The third and fourth calls require state from the snapshot, then its tail.
     executor
         .execute(&"snapshot".into(), CommandId::generate(), record("third", 2))
@@ -412,7 +415,10 @@ async fn configured_snapshot_interval_replays_snapshot_and_later_events() {
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.last_sequence, 4);
-    assert_eq!(snapshot.payload, json!({"values": ["first", "second", "third", "fourth"]}));
+    assert_eq!(
+        parse_json(&snapshot.payload),
+        json!({"values": ["first", "second", "third", "fourth"]})
+    );
     db.close().await;
 }
 
@@ -490,12 +496,12 @@ async fn rules_decide_and_the_metadata_is_stored_with_every_event() {
     assert_eq!(
         capped
             .iter()
-            .map(|event| event.metadata["source"].as_str())
+            .map(|event| parse_json(&event.metadata)["source"].clone())
             .collect::<Vec<_>>(),
-        [Some("test"), Some("test")]
+        [json!("test"), json!("test")]
     );
     let other = repository.events::<CappedAggregate>("other").await.unwrap();
-    assert_eq!(other[0].metadata, json!({}));
+    assert_eq!(parse_json(&other[0].metadata), json!({}));
     db.close().await;
 }
 
@@ -562,7 +568,8 @@ async fn two_executors_with_their_own_locks_meet_only_in_the_database() {
     let Some(last) = events.last() else {
         panic!("at least one command wins")
     };
-    let values = last.payload["Recorded"]["values"].as_array().unwrap();
+    let last_payload = parse_json(&last.payload);
+    let values = last_payload["Recorded"]["values"].as_array().unwrap();
     let unique: std::collections::BTreeSet<_> = values.iter().map(|value| value.as_str().unwrap()).collect();
     assert_eq!(
         (values.len(), unique.len()),
@@ -635,7 +642,10 @@ async fn rules_that_are_not_clone_serve_the_executor_which_commits_event_snapsho
     let events = repository.events::<Counted>("core").await.unwrap();
     assert_eq!(events.iter().map(|event| event.sequence).collect::<Vec<_>>(), [1]);
     let snapshot = repository.snapshot::<Counted>("core").await.unwrap().unwrap();
-    assert_eq!((snapshot.payload, snapshot.last_sequence), (json!(["accepted"]), 1));
+    assert_eq!(
+        (parse_json(&snapshot.payload), snapshot.last_sequence),
+        (json!(["accepted"]), 1)
+    );
     let id = causation.task_id(Counted::TYPE, "core", &format(), 0);
     assert_eq!(report.tasks[0].id(), id);
     let saved = row(&db.pool, id).await;

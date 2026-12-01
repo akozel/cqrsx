@@ -380,7 +380,7 @@ impl EventRepository for Interfering {
             let mut foreign = first.clone();
             // Another node's command: its own id, so that the retried attempt does not meet its own id in the journal.
             foreign.command_id = CommandId::generate();
-            foreign.payload = serde_json::to_value(Delta(self.foreign)).unwrap();
+            foreign.payload = serde_json::to_string(&Delta(self.foreign)).unwrap();
             self.inner.persist::<A>(&[foreign], None).await?;
         }
         self.inner.persist_with_tasks::<A>(events, snapshot_update, tasks).await
@@ -422,7 +422,7 @@ async fn balance_at(journal: &MemoryEventRepository, id: &str, sequence: usize) 
     events
         .iter()
         .take(sequence)
-        .map(|event| serde_json::from_value::<Delta>(event.payload.clone()).unwrap().0 as i64)
+        .map(|event| serde_json::from_str::<Delta>(&event.payload).unwrap().0 as i64)
         .sum()
 }
 

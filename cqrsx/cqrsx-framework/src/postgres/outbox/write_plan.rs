@@ -3,7 +3,6 @@ use cqrsx_core::{
     journal::{PersistenceError, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
     task::NewTask,
 };
-use serde_json::Value;
 use thiserror::Error;
 pub(super) enum WritePlan<'a> {
     NoOp,
@@ -17,13 +16,13 @@ pub(super) enum SnapshotWrite {
     None,
     Insert {
         aggregate_id: String,
-        payload: Value,
+        payload: String,
         revision: i64,
         last_sequence: i64,
     },
     Update {
         aggregate_id: String,
-        payload: Value,
+        payload: String,
         revision: i64,
         last_sequence: i64,
     },
@@ -144,8 +143,8 @@ mod tests {
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now(),
-            payload: json!({}),
-            metadata: json!({}),
+            payload: json!({}).to_string(),
+            metadata: json!({}).to_string(),
         }
     }
 
@@ -159,7 +158,7 @@ mod tests {
                 5_957,
                 Some(SerializedSnapshot {
                     aggregate_id: "aggregate".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 1,
                 }),
@@ -168,7 +167,7 @@ mod tests {
                 5_957,
                 Some(SerializedSnapshot {
                     aggregate_id: "aggregate".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 2,
                 }),
@@ -191,7 +190,7 @@ mod tests {
                 vec![],
                 Some(SerializedSnapshot {
                     aggregate_id: "aggregate".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 1,
                 }),
@@ -203,7 +202,7 @@ mod tests {
                 vec![event(1)],
                 Some(SerializedSnapshot {
                     aggregate_id: "aggregate".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 0,
                 }),
@@ -235,7 +234,7 @@ mod tests {
                 event(1),
                 Some(SerializedSnapshot {
                     aggregate_id: "aggregate".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: overflow,
                     revision: 1,
                 }),
@@ -244,7 +243,7 @@ mod tests {
                 event(1),
                 Some(SerializedSnapshot {
                     aggregate_id: "aggregate".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: overflow,
                 }),
@@ -286,7 +285,7 @@ mod tests {
             (
                 Some(SerializedSnapshot {
                     aggregate_id: "a".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 1,
                 }),
@@ -295,7 +294,7 @@ mod tests {
             (
                 Some(SerializedSnapshot {
                     aggregate_id: "a".into(),
-                    payload: json!({}),
+                    payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 2,
                 }),

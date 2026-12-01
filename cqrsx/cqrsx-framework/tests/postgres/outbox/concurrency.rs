@@ -13,7 +13,7 @@ async fn stress_outbox_winners_publish_only_their_own_event_snapshot_and_task() 
                         &[event_for(&id, 1, 10)],
                         Some(SerializedSnapshot {
                             aggregate_id: id.clone(),
-                            payload: json!([10]),
+                            payload: json!([10]).to_string(),
                             last_sequence: 1,
                             revision: 1,
                         }),
@@ -45,13 +45,13 @@ async fn stress_outbox_winners_publish_only_their_own_event_snapshot_and_task() 
                             0 => None,
                             1 => Some(SerializedSnapshot {
                                 aggregate_id: id.clone(),
-                                payload: json!([value]),
+                                payload: json!([value]).to_string(),
                                 last_sequence: 1,
                                 revision: 1,
                             }),
                             _ => Some(SerializedSnapshot {
                                 aggregate_id: id.clone(),
-                                payload: json!([10, value]),
+                                payload: json!([10, value]).to_string(),
                                 last_sequence: 2,
                                 revision: 2,
                             }),
@@ -97,7 +97,8 @@ async fn stress_outbox_winners_publish_only_their_own_event_snapshot_and_task() 
                         snapshot,
                         Some(SerializedSnapshot {
                             aggregate_id: id,
-                            payload: json!(expected.iter().map(|e| e.payload.as_i64().unwrap()).collect::<Vec<_>>()),
+                            payload: json!(expected.iter().map(|e| e.payload.parse::<i64>().unwrap()).collect::<Vec<_>>())
+                                .to_string(),
                             last_sequence: sequence,
                             revision: mode as usize
                         })
@@ -124,7 +125,7 @@ async fn competing_writes_keep_the_winning_event_snapshot_and_tasks_consistent()
                     &[event(id, 1)],
                     Some(SerializedSnapshot {
                         aggregate_id: id.into(),
-                        payload: json!({"winner": "initial"}),
+                        payload: json!({"winner": "initial"}).to_string(),
                         last_sequence: 1,
                         revision: 1,
                     }),
@@ -142,10 +143,10 @@ async fn competing_writes_keep_the_winning_event_snapshot_and_tasks_consistent()
         for name in ["left", "right"] {
             let task = NewTask::try_new(DummyTaskV1 { value: name.into() }).unwrap();
             let mut candidate = event(id, sequence);
-            candidate.payload = json!({"Recorded": {"value": name}});
+            candidate.payload = json!({"Recorded": {"value": name}}).to_string();
             let snapshot = snapshot_version.map(|version| SerializedSnapshot {
                 aggregate_id: id.into(),
-                payload: json!({"winner": name}),
+                payload: json!({"winner": name}).to_string(),
                 last_sequence: sequence,
                 revision: version,
             });
@@ -194,7 +195,7 @@ async fn competing_writes_keep_the_winning_event_snapshot_and_tasks_consistent()
             let snapshot = snapshot.unwrap();
             assert_eq!(snapshot.last_sequence, sequence);
             assert_eq!(snapshot.revision, version);
-            assert_eq!(snapshot.payload, json!({"winner": winner}));
+            assert_eq!(parse_json(&snapshot.payload), json!({"winner": winner}));
         } else {
             assert!(snapshot.is_none());
         }
@@ -260,7 +261,7 @@ async fn a_conflict_without_a_snapshot_is_a_result_and_with_a_new_snapshot_still
     let loser_tasks = vec![task.clone()];
     let snapshot = SerializedSnapshot {
         aggregate_id: id.into(),
-        payload: json!({"winner": "loser"}),
+        payload: json!({"winner": "loser"}).to_string(),
         last_sequence: 1,
         revision: 1,
     };

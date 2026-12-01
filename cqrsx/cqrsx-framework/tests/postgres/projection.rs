@@ -441,6 +441,105 @@ async fn documents_are_listed_and_ranged_in_the_byte_order_of_their_ids() {
     db.close().await;
 }
 
+/// A view whose fields are in neither alphabetical nor `jsonb` order (shorter keys first): its document shows whether the
+/// keys keep the order serde wrote.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Ordered {
+    beta: u8,
+    alpha: Vec<i32>,
+    zz: bool,
+}
+
+impl View<Ledger> for Ordered {
+    const NAME: &'static str = "ordered_view";
+    fn apply(&mut self, _: &EventEnvelope<Ledger>) {}
+}
+
+/// The same document in a table whose `payload` is `jsonb`.
+#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+struct OrderedInJsonb {
+    beta: u8,
+    alpha: Vec<i32>,
+    zz: bool,
+}
+
+impl View<Ledger> for OrderedInJsonb {
+    const NAME: &'static str = "ordered_jsonb_view";
+    fn apply(&mut self, _: &EventEnvelope<Ledger>) {}
+}
+
+/// A document goes to the table as the JSON text serde wrote (bound as text, cast to `json`): a `json` column keeps it
+/// as it is, the keys in the order of the fields, and a `jsonb` column takes it too; both read back the view.
+#[tokio::test]
+async fn a_document_is_stored_as_written_and_reads_back_from_json_and_jsonb() {
+    let db = Database::new().await;
+    for (table, column) in [("ordered_view", "json"), ("ordered_jsonb_view", "jsonb")] {
+        sqlx::raw_sql(&format!(
+            "CREATE TABLE {table} (view_id text PRIMARY KEY, revision bigint NOT NULL, last_sequence bigint NOT NULL, payload {column} NOT NULL)"
+        ))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let in_json = PostgresViewRepository::<Ordered, Ledger>::new(db.pool.clone());
+    let in_jsonb = PostgresViewRepository::<OrderedInJsonb, Ledger>::new(db.pool.clone());
+    let stored = || async {
+        sqlx::query_scalar::<_, String>("SELECT payload::text FROM ordered_view WHERE view_id = 'a'")
+            .fetch_one(&db.pool)
+            .await
+            .unwrap()
+    };
+    // Revision 0 inserts the document, revision 1 replaces it.
+    for (revision, beta, last_sequence, text) in [
+        (0, 3, 1, r#"{"beta":3,"alpha":[1,2],"zz":true}"#),
+        (1, 4, 4, r#"{"beta":4,"alpha":[1,2],"zz":true}"#),
+    ] {
+        let meta = || ViewMeta::new("a".into(), revision, last_sequence);
+        in_json
+            .update_view(
+                Ordered {
+                    beta,
+                    alpha: vec![1, 2],
+                    zz: true,
+                },
+                meta(),
+            )
+            .await
+            .unwrap();
+        in_jsonb
+            .update_view(
+                OrderedInJsonb {
+                    beta,
+                    alpha: vec![1, 2],
+                    zz: true,
+                },
+                meta(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stored().await, text, "revision {revision}");
+    }
+    assert_eq!(
+        in_json.load("a").await.unwrap(),
+        Some(Ordered {
+            beta: 4,
+            alpha: vec![1, 2],
+            zz: true
+        })
+    );
+    assert_eq!(
+        in_jsonb.load("a").await.unwrap(),
+        Some(OrderedInJsonb {
+            beta: 4,
+            alpha: vec![1, 2],
+            zz: true
+        })
+    );
+    let listed = in_jsonb.list().await.unwrap();
+    assert_eq!((listed.len(), listed[0].revision, listed[0].last_sequence), (1, 2, 4));
+    db.close().await;
+}
+
 #[path = "projection/checkpoints.rs"]
 mod checkpoints;
 #[path = "projection/processor.rs"]

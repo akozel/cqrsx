@@ -1,7 +1,7 @@
 use crate::{
     domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     journal::{
-        AggregateContext, AggregateStore, EventStamp, PersistenceError,
+        AggregateContext, AggregateStore, EventStamp, PersistenceError, decode_stored,
         repository::EventRepository,
         serialized_event::{SerializedEvent, deserialize_events, serialize_events},
         snapshot::SerializedSnapshot,
@@ -255,7 +255,7 @@ where
         }
         Ok(SerializedSnapshot {
             aggregate_id: context.aggregate_id,
-            payload: serde_json::to_value(context.aggregate)?,
+            payload: serde_json::to_string(&context.aggregate)?,
             last_sequence: context.last_sequence + prefix,
             revision,
         })
@@ -332,7 +332,7 @@ impl<A: Aggregate> TryFrom<SerializedSnapshot> for CommittedAggregate<A> {
     type Error = PersistenceError;
 
     fn try_from(snapshot: SerializedSnapshot) -> Result<Self, Self::Error> {
-        let aggregate = serde_json::from_value(snapshot.payload)?;
+        let aggregate = decode_stored(&snapshot.payload)?;
         Ok(Self {
             aggregate_id: snapshot.aggregate_id,
             aggregate,
@@ -376,7 +376,7 @@ pub(crate) mod tests {
         pub(crate) count: usize,
     }
 
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
     pub(crate) enum CounterEvent {
         Opened,
         Incremented,
@@ -554,8 +554,8 @@ pub(crate) mod tests {
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now().trunc_subsecs(6),
-            payload: serde_json::to_value(event).unwrap(),
-            metadata: serde_json::json!({}),
+            payload: serde_json::to_string(&event).unwrap(),
+            metadata: serde_json::json!({}).to_string(),
         }
     }
 
@@ -563,7 +563,7 @@ pub(crate) mod tests {
     pub(crate) fn snapshot_of(state: &Counter, last_sequence: usize, revision: usize) -> SerializedSnapshot {
         SerializedSnapshot {
             aggregate_id: COUNTER_ID.to_owned(),
-            payload: serde_json::to_value(state).unwrap(),
+            payload: serde_json::to_string(&state).unwrap(),
             last_sequence,
             revision,
         }
@@ -634,7 +634,7 @@ pub(crate) mod tests {
         async fn a_snapshot_that_does_not_parse_leaves_the_whole_history_to_the_load() {
             let [first, second] = ids();
             let unreadable = SerializedSnapshot {
-                payload: serde_json::json!({ "total": "two" }),
+                payload: serde_json::json!({ "total": "two" }).to_string(),
                 ..snapshot_of(&Counter::default(), 2, 1)
             };
             let repository = ScriptedRepository::default()
@@ -778,7 +778,7 @@ pub(crate) mod tests {
             // The state no longer reads the snapshot: the load starts from the default state and reads the events from
             // the first, and the next snapshot replaces this one by its revision.
             let unreadable = SerializedSnapshot {
-                payload: serde_json::json!({ "total": "two" }),
+                payload: serde_json::json!({ "total": "two" }).to_string(),
                 ..snapshot_of(&Counter::default(), 2, 4)
             };
             let repository = ScriptedRepository::default().snapshot(Ok(Some(unreadable))).tail(Ok(vec![
@@ -983,7 +983,7 @@ mod contract_tests {
             matches!(store.load_aggregate("a").await, Err(PersistenceError::Unexpected(e)) if e.to_string() == "tail failed")
         );
         let mut bad = stored(1, CounterEvent::Opened);
-        bad.payload = serde_json::json!({"unknown":true});
+        bad.payload = serde_json::json!({"unknown":true}).to_string();
         let store =
             EventSourcedStore::<_, Counter>::new(ScriptedRepository::default().snapshot(Ok(None)).tail(Ok(vec![bad.clone()])))
                 .with_snapshots(every(2));
@@ -1029,10 +1029,10 @@ mod contract_tests {
                     (event.command_id, event.correlation_id, event.recorded_at),
                     (expected.command_id, expected.correlation_id, expected.recorded_at)
                 );
-                assert_eq!(event.metadata, serde_json::json!(expected.metadata));
+                assert_eq!(event.metadata, serde_json::to_string(&expected.metadata).unwrap());
                 assert_eq!(
                     event.payload,
-                    serde_json::json!([CounterEvent::Opened, CounterEvent::Incremented][i])
+                    serde_json::to_string(&[CounterEvent::Opened, CounterEvent::Incremented][i]).unwrap()
                 );
             }
         }));

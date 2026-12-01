@@ -14,7 +14,7 @@ async fn stress_same_version_has_exactly_one_complete_winner() {
                             &[event_for(&id, 1, 10)],
                             Some(SerializedSnapshot {
                                 aggregate_id: id.clone(),
-                                payload: json!([10]),
+                                payload: json!([10]).to_string(),
                                 last_sequence: 1,
                                 revision: 1,
                             }),
@@ -45,13 +45,13 @@ async fn stress_same_version_has_exactly_one_complete_winner() {
                             "events" => None,
                             "first-snapshot" => Some(SerializedSnapshot {
                                 aggregate_id: id.clone(),
-                                payload: json!([writer + 1, writer + 101]),
+                                payload: json!([writer + 1, writer + 101]).to_string(),
                                 last_sequence: start + 1,
                                 revision: 1,
                             }),
                             _ => Some(SerializedSnapshot {
                                 aggregate_id: id.clone(),
-                                payload: json!([10, writer + 1, writer + 101]),
+                                payload: json!([10, writer + 1, writer + 101]).to_string(),
                                 last_sequence: start + 1,
                                 revision: 2,
                             }),
@@ -85,7 +85,8 @@ async fn stress_same_version_has_exactly_one_complete_winner() {
                         snapshot,
                         Some(SerializedSnapshot {
                             aggregate_id: id.clone(),
-                            payload: json!(expected.iter().map(|e| e.payload.as_i64().unwrap()).collect::<Vec<_>>()),
+                            payload: json!(expected.iter().map(|e| e.payload.parse::<i64>().unwrap()).collect::<Vec<_>>())
+                                .to_string(),
                             last_sequence: start + 1,
                             revision: if start == 2 { 2 } else { 1 }
                         })
@@ -109,7 +110,7 @@ async fn stress_snapshot_cas_losers_roll_back_distinct_events() {
                     &[event_for(&id, 1, 10)],
                     Some(SerializedSnapshot {
                         aggregate_id: id.clone(),
-                        payload: json!([10]),
+                        payload: json!([10]).to_string(),
                         last_sequence: 1,
                         revision: 1,
                     }),
@@ -129,7 +130,7 @@ async fn stress_snapshot_cas_losers_roll_back_distinct_events() {
                         let events = vec![event_for(&id, writer + 2, writer as i32)];
                         let snapshot = Some(SerializedSnapshot {
                             aggregate_id: id.clone(),
-                            payload: json!([10, writer]),
+                            payload: json!([10, writer]).to_string(),
                             last_sequence: writer + 2,
                             revision: 2,
                         });
@@ -159,7 +160,7 @@ async fn stress_snapshot_cas_losers_roll_back_distinct_events() {
                     [vec![event_for(&id, 1, 10)], batch.clone()].concat()
                 );
                 let snapshot = repo.snapshot::<Ledger>(&id).await.unwrap().unwrap();
-                assert_eq!(snapshot.payload, json!([10, winner]));
+                assert_eq!(parse_json(&snapshot.payload), json!([10, winner]));
                 assert_eq!(snapshot.last_sequence, winner + 2);
                 assert_eq!(snapshot.revision, 2);
                 let task_count: i64 = sqlx::query_scalar("SELECT count(*) FROM transactional_outbox WHERE aggregate_id=$1")
@@ -183,7 +184,7 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
             &[event_for(id, 1, 10)],
             Some(SerializedSnapshot {
                 aggregate_id: id.into(),
-                payload: json!([10]),
+                payload: json!([10]).to_string(),
                 last_sequence: 1,
                 revision: 1,
             }),
@@ -204,7 +205,7 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
                 &[event_for("blocked", 2, 20)],
                 Some(SerializedSnapshot {
                     aggregate_id: "blocked".into(),
-                    payload: json!([10, 20]),
+                    payload: json!([10, 20]).to_string(),
                     last_sequence: 2,
                     revision: 2,
                 }),
@@ -218,7 +219,7 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
             &[event_for("independent", 2, 30)],
             Some(SerializedSnapshot {
                 aggregate_id: "independent".into(),
-                payload: json!([10, 30]),
+                payload: json!([10, 30]).to_string(),
                 last_sequence: 2,
                 revision: 2,
             }),
@@ -233,7 +234,7 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
             &[event_for("blocked", 1, 99)],
             Some(SerializedSnapshot {
                 aggregate_id: "blocked".into(),
-                payload: json!([99]),
+                payload: json!([99]).to_string(),
                 last_sequence: 1,
                 revision: 1,
             }),
@@ -258,18 +259,18 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
     );
     let other = repo.events::<OtherLedger>("blocked").await.unwrap();
     assert_eq!(other.len(), 1);
-    assert_eq!(other[0].payload, json!(99));
+    assert_eq!(parse_json(&other[0].payload), json!(99));
     assert_eq!(other[0].aggregate_type, OtherLedger::TYPE);
     assert_eq!(
-        repo.snapshot::<Ledger>("blocked").await.unwrap().unwrap().payload,
+        parse_json(&repo.snapshot::<Ledger>("blocked").await.unwrap().unwrap().payload),
         json!([10, 20])
     );
     assert_eq!(
-        repo.snapshot::<Ledger>("independent").await.unwrap().unwrap().payload,
+        parse_json(&repo.snapshot::<Ledger>("independent").await.unwrap().unwrap().payload),
         json!([10, 30])
     );
     assert_eq!(
-        repo.snapshot::<OtherLedger>("blocked").await.unwrap().unwrap().payload,
+        parse_json(&repo.snapshot::<OtherLedger>("blocked").await.unwrap().unwrap().payload),
         json!([99])
     );
     db.close().await;

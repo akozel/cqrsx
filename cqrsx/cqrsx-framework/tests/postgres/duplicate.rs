@@ -180,7 +180,7 @@ async fn assert_invariants<R: EventRepository + Clone + 'static>(repository: &R,
         assert_eq!(commands.len(), events.len(), "C2 of {id}");
         let deltas: Vec<i32> = events
             .iter()
-            .map(|event| serde_json::from_value::<Delta>(event.payload.clone()).unwrap().0)
+            .map(|event| serde_json::from_str::<Delta>(&event.payload).unwrap().0)
             .collect();
         let mut balance = 0_i64;
         for delta in &deltas {
@@ -198,7 +198,7 @@ async fn assert_invariants<R: EventRepository + Clone + 'static>(repository: &R,
             let prefix = Ledger(deltas[..snapshot.last_sequence].to_vec());
             assert_eq!(
                 snapshot.payload,
-                serde_json::to_value(prefix).unwrap(),
+                serde_json::to_string(&prefix).unwrap(),
                 "C3 of {id}: the snapshot is the fold of its prefix"
             );
         }

@@ -8,7 +8,7 @@ async fn snapshot_conflict_rolls_back_single_events_and_batches() {
         &[event_for("a", 1, 4)],
         Some(SerializedSnapshot {
             aggregate_id: "a".into(),
-            payload: json!([4]),
+            payload: json!([4]).to_string(),
             last_sequence: 1,
             revision: 1,
         }),
@@ -22,7 +22,7 @@ async fn snapshot_conflict_rolls_back_single_events_and_batches() {
                 &events,
                 Some(SerializedSnapshot {
                     aggregate_id: "a".into(),
-                    payload: json!([4, 6]),
+                    payload: json!([4, 6]).to_string(),
                     last_sequence: 3,
                     revision: 3
                 })
@@ -97,7 +97,7 @@ async fn snapshot_histories(through_framework: bool) {
                                 snapshot,
                                 Some(SerializedSnapshot {
                                     aggregate_id: id.clone(),
-                                    payload: json!(&expected[..watermark]),
+                                    payload: json!(&expected[..watermark]).to_string(),
                                     last_sequence: watermark,
                                     revision: version
                                 })
@@ -130,7 +130,7 @@ async fn incompatible_snapshot_falls_back_to_complete_history_in_postgres() {
         &events,
         Some(SerializedSnapshot {
             aggregate_id: "legacy-snapshot".into(),
-            payload: json!({"legacy":"incompatible"}),
+            payload: json!({"legacy":"incompatible"}).to_string(),
             last_sequence: 3,
             revision: 1,
         }),
@@ -161,7 +161,7 @@ async fn both_adapters_use_explicit_snapshot_watermarks_for_insert_and_update() 
         for sequence in [2, 3] {
             let update = Some(SerializedSnapshot {
                 aggregate_id: id.clone(),
-                payload: json!((1..sequence).collect::<Vec<_>>()),
+                payload: json!((1..sequence).collect::<Vec<_>>()).to_string(),
                 last_sequence: sequence - 1,
                 revision: sequence - 1,
             });

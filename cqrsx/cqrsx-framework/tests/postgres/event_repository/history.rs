@@ -52,7 +52,7 @@ mod contracts {
         }
         fn upcast(&self, mut event: SerializedEvent) -> SerializedEvent {
             event.event_version = self.1.into();
-            event.payload = (self.2)(event.payload);
+            event.payload = (self.2)(serde_json::from_str(&event.payload).unwrap()).to_string();
             event
         }
     }
@@ -95,11 +95,11 @@ mod contracts {
         let db = Database::new().await;
         let mut original = event_for("upcast", 37, 3);
         original.event_version = "0".into();
-        original.payload = json!({"old":3});
-        original.metadata = json!({"trace":"данные"});
+        original.payload = json!({"old":3}).to_string();
+        original.metadata = json!({"trace":"данные"}).to_string();
         let mut expected = original.clone();
         expected.event_version = "1".into();
-        expected.payload = json!(4);
+        expected.payload = json!(4).to_string();
         PostgresEventRepository::new(db.pool.clone())
             .persist::<Ledger>(&[original], None)
             .await

@@ -3,7 +3,9 @@ services:
   postgres:
     image: docker.io/library/postgres:18.6-alpine   # the same image as cqrsx/compose.yaml
     # A writing transaction left idle holds the projections' journal feed (the snapshot horizon): end it.
-    command: ["postgres", "-c", "idle_in_transaction_session_timeout=30s"]
+    # Snapshots above ~2 KB are compressed on every write and read: lz4 costs less CPU than the default pglz
+    # (cqrsx-framework README, "Compressing large snapshots").
+    command: ["postgres", "-c", "idle_in_transaction_session_timeout=30s", "-c", "default_toast_compression=lz4"]
     environment:
       POSTGRES_USER: cqrsx
       POSTGRES_PASSWORD: cqrsx

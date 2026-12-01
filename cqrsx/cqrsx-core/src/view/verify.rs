@@ -438,8 +438,8 @@ mod tests {
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now().trunc_subsecs(6),
-            payload: serde_json::json!("not a number"),
-            metadata: serde_json::json!({}),
+            payload: serde_json::json!("not a number").to_string(),
+            metadata: serde_json::json!({}).to_string(),
         };
         journal.persist::<Counter>(&[broken], None).await.unwrap();
         let error = super::verify::<Total, Counter>(&*journal, &*documents(&[]))
