@@ -10,8 +10,7 @@ use cqrsx_core::{
         repository::{StoredView, ViewMeta, ViewRepository},
     },
 };
-use serde_json::Value;
-use sqlx::{Pool, Postgres, Row, postgres::PgRow};
+use sqlx::{Pool, Postgres, Row, postgres::PgRow, types::Json};
 use std::{fmt, marker::PhantomData};
 
 /// Stores serialized read-model views in a PostgreSQL table with optimistic revisions and the last applied
@@ -58,6 +57,9 @@ where
     ///     payload       json   NOT NULL
     /// );
     /// ```
+    ///
+    /// A `payload` of type `jsonb` works as well; `json` keeps the document as the view's serde wrote it and is
+    /// checked once on the way in, where `jsonb` parses it again into its own form.
     ///
     /// `list` and `range` order the ids by their bytes (`COLLATE "C"`), whatever the collation of the column, as
     /// the other repositories do; a column declared `view_id text COLLATE "C" PRIMARY KEY` lets its index serve
@@ -108,13 +110,14 @@ where
     pub fn new(pool: Pool<Postgres>) -> Self {
         let table = V::NAME;
         // The two writes bind the same first four values: the id, the new revision, the last applied event and the
-        // document; the update also binds the revision it replaces ($5).
+        // document; the update also binds the revision it replaces ($5). The document is JSON text cast to `json`, as
+        // the event repository writes its JSON (`SqlTexts` says why): a `json` column keeps it as written.
         Self {
             insert_sql: format!(
-                "INSERT INTO {table} (view_id, revision, last_sequence, payload) VALUES ($1, $2, $3, $4) ON CONFLICT (view_id) DO NOTHING"
+                "INSERT INTO {table} (view_id, revision, last_sequence, payload) VALUES ($1, $2, $3, $4::json) ON CONFLICT (view_id) DO NOTHING"
             ),
             update_sql: format!(
-                "UPDATE {table} SET revision = $2, last_sequence = $3, payload = $4 WHERE view_id = $1 AND revision = $5"
+                "UPDATE {table} SET revision = $2, last_sequence = $3, payload = $4::json WHERE view_id = $1 AND revision = $5"
             ),
             select_sql: format!("SELECT revision, last_sequence, payload FROM {table} WHERE view_id = $1"),
             list_sql: format!(r#"SELECT view_id, revision, last_sequence, payload FROM {table} ORDER BY view_id COLLATE "C""#),
@@ -167,7 +170,7 @@ where
             .checked_add(1)
             .ok_or_else(|| PersistenceError::Unexpected("view revision overflow".into()))?;
         let last_sequence = encode_bigint(context.last_sequence)?;
-        let payload = serde_json::to_value(&view).map_err(PostgresRepositoryError::from)?;
+        let payload = serde_json::to_string(&view).map_err(PostgresRepositoryError::from)?;
         let statement = if context.revision == 0 {
             &self.insert_sql
         } else {
@@ -224,8 +227,8 @@ fn stored_view<V: serde::de::DeserializeOwned>(row: &PgRow) -> Result<StoredView
     })
 }
 
-/// The document of a row, decoded from its `payload` column.
+/// The document of a row, parsed straight from its `payload` column, `json` or `jsonb`.
 fn document<V: serde::de::DeserializeOwned>(row: &PgRow) -> Result<V, PersistenceError> {
-    let payload: Value = row.try_get("payload").map_err(row_decode_error)?;
-    Ok(serde_json::from_value(payload)?)
+    let Json(view) = row.try_get::<Json<V>, _>("payload").map_err(row_decode_error)?;
+    Ok(view)
 }

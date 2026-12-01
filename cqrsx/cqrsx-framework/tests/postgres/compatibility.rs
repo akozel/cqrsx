@@ -1,6 +1,6 @@
 //! Rows of events and snapshots written straight into the tables, as another writer of the same schema leaves them:
 //! they keep their formats when read back, load from the snapshot and its tail, and the next commit continues them.
-use super::support::Database;
+use super::support::{Database, parse_json};
 use cqrsx_core::{
     command::metadata::CommandMetadata,
     domain::{
@@ -84,7 +84,7 @@ async fn stored_rows_keep_their_formats_load_from_snapshot_and_tail_and_continue
         let repository = PostgresEventRepository::new(db.pool.clone());
         let stored = repository.events::<State>(id).await.unwrap();
         for event in stored {
-            let found = json!({"aggregate_type":event.aggregate_type,"aggregate_id":event.aggregate_id,"sequence":event.sequence,"event_type":event.event_type,"event_version":event.event_version,"payload":event.payload,"metadata":event.metadata});
+            let found = json!({"aggregate_type":event.aggregate_type,"aggregate_id":event.aggregate_id,"sequence":event.sequence,"event_type":event.event_type,"event_version":event.event_version,"payload":parse_json(&event.payload),"metadata":parse_json(&event.metadata)});
             let expected = fixture["events"]
                 .as_array()
                 .unwrap()

@@ -1,5 +1,4 @@
 //! Persisted snapshots, written with events and read back.
-use serde_json::Value;
 
 /// A snapshot of exactly the committed prefix ending at `last_sequence`, in both directions: the repository gets it
 /// with the events that complete the prefix and returns it when it loads the aggregate.
@@ -7,8 +6,9 @@ use serde_json::Value;
 pub struct SerializedSnapshot {
     /// The aggregate whose state it holds.
     pub aggregate_id: String,
-    /// The aggregate's state as JSON, the fold of its events `1..=last_sequence`.
-    pub payload: Value,
+    /// The aggregate's state as JSON text, the fold of its events `1..=last_sequence`. Only JSON decodes, and
+    /// PostgreSQL refuses to store other text.
+    pub payload: String,
     /// The last event folded into the state.
     pub last_sequence: usize,
     /// The revision of the snapshot: the one to write (on a write) or the one stored (on a read).

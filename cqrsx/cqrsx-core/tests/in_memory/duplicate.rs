@@ -170,7 +170,7 @@ proptest! {
                 let fold = |count: usize| {
                     let mut ledger = Ledger::default();
                     for event in events.iter().take(count) {
-                        ledger.apply(serde_json::from_value::<Delta>(event.payload.clone()).unwrap());
+                        ledger.apply(serde_json::from_str::<Delta>(&event.payload).unwrap());
                     }
                     ledger
                 };
@@ -180,8 +180,7 @@ proptest! {
                 prop_assert_eq!(context.aggregate(), &folded, "C3");
                 if let Some(snapshot) = journal.snapshot::<Ledger>(key).await.unwrap() {
                     prop_assert_eq!(
-                        snapshot.payload,
-                        serde_json::to_value(fold(snapshot.last_sequence)).unwrap(),
+                        snapshot.payload, serde_json::to_string(&fold(snapshot.last_sequence)).unwrap(),
                         "C3: the snapshot is the fold of its prefix"
                     );
                 }

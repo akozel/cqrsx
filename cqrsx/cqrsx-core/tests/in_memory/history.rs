@@ -39,7 +39,7 @@ mod snapshots {
                         let boundaries:Vec<_>=(before+1..=model.len()).filter(|n|n%interval==0).collect();
                         if let Some(last)=boundaries.last() { watermark = *last;version+=1; }
                         let snapshot=repo.snapshot::<Ledger>("history").await.unwrap();
-                        if watermark==0 { assert!(snapshot.is_none()); } else { let snapshot=snapshot.unwrap(); assert_eq!(snapshot.payload,serde_json::json!({"history":&model[..watermark], "balance":model[..watermark].iter().map(|v|i64::from(*v)).sum::<i64>()})); assert_eq!(snapshot.last_sequence,watermark);assert_eq!(snapshot.revision,version); }
+                        if watermark==0 { assert!(snapshot.is_none()); } else { let snapshot=snapshot.unwrap(); assert_eq!(serde_json::from_str::<serde_json::Value>(&snapshot.payload).unwrap(),serde_json::json!({"history":&model[..watermark], "balance":model[..watermark].iter().map(|v|i64::from(*v)).sum::<i64>()})); assert_eq!(snapshot.last_sequence,watermark);assert_eq!(snapshot.revision,version); }
                         let restored=EventSourcedStore::<_,Ledger>::new(repo.clone()).with_snapshots(std::num::NonZeroUsize::new(interval).unwrap()).load_aggregate("history").await.unwrap();
                         let replay=EventSourcedStore::<_,Ledger>::new(repo.clone()).load_aggregate("history").await.unwrap();
                         assert_eq!(restored.aggregate.history,model);assert_eq!(replay.aggregate.history,model);

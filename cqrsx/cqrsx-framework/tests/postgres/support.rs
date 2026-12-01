@@ -9,6 +9,12 @@ fn schemas() -> Vec<&'static str> {
     schemas
 }
 
+/// JSON text the journal stored, parsed: what a test compares where the order of the keys is not the point (the
+/// metadata is a map).
+pub(super) fn parse_json(text: &str) -> Value {
+    serde_json::from_str(text).expect("the journal stores JSON text")
+}
+
 /// The database of one test: a PostgreSQL container with the cqrsx schemas.
 pub(super) struct Database {
     /// The pool of the container, made like the one a process shares between the command executors and the task queue.
@@ -97,8 +103,8 @@ pub(super) fn event(id: &str, sequence: usize) -> SerializedEvent {
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
-        payload: serde_json::to_value(payload).unwrap(),
-        metadata: json!({"tenant": "acme"}),
+        payload: serde_json::to_string(&payload).unwrap(),
+        metadata: json!({"tenant": "acme"}).to_string(),
     }
 }
 

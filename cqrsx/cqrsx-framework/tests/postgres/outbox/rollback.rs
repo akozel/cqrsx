@@ -8,7 +8,7 @@ async fn outbox_snapshot_conflict_publishes_no_orphan_task() {
         &[event_for("a", 1, 10)],
         Some(SerializedSnapshot {
             aggregate_id: "a".into(),
-            payload: json!([10]),
+            payload: json!([10]).to_string(),
             last_sequence: 1,
             revision: 1,
         }),
@@ -22,7 +22,7 @@ async fn outbox_snapshot_conflict_publishes_no_orphan_task() {
             &[event_for("a", 2, 20)],
             Some(SerializedSnapshot {
                 aggregate_id: "a".into(),
-                payload: json!([10, 20]),
+                payload: json!([10, 20]).to_string(),
                 last_sequence: 3,
                 revision: 3,
             }),
@@ -47,7 +47,7 @@ async fn an_event_conflict_rolls_back_an_otherwise_valid_snapshot_update_and_tas
             &[event("rollback-snapshot", 1)],
             Some(SerializedSnapshot {
                 aggregate_id: "rollback-snapshot".into(),
-                payload: json!({"state": "initial"}),
+                payload: json!({"state": "initial"}).to_string(),
                 last_sequence: 1,
                 revision: 1,
             }),
@@ -66,7 +66,7 @@ async fn an_event_conflict_rolls_back_an_otherwise_valid_snapshot_update_and_tas
             &[event("rollback-snapshot", 2)],
             Some(SerializedSnapshot {
                 aggregate_id: "rollback-snapshot".into(),
-                payload: json!({"state": "uncommitted"}),
+                payload: json!({"state": "uncommitted"}).to_string(),
                 last_sequence: 2,
                 revision: 2,
             }),
@@ -95,7 +95,7 @@ async fn rolls_back_events_and_outbox_when_snapshot_lock_is_stale() {
             &[serialized_event(1, "first")],
             Some(SerializedSnapshot {
                 aggregate_id: AGGREGATE_ID.to_owned(),
-                payload: initial_snapshot.clone(),
+                payload: initial_snapshot.to_string(),
                 last_sequence: 1,
                 revision: 1,
             }),
@@ -107,7 +107,7 @@ async fn rolls_back_events_and_outbox_when_snapshot_lock_is_stale() {
             &[serialized_event(2, "second")],
             Some(SerializedSnapshot {
                 aggregate_id: AGGREGATE_ID.to_owned(),
-                payload: json!({ "state": "stale" }),
+                payload: json!({ "state": "stale" }).to_string(),
                 last_sequence: 3,
                 revision: 3,
             }),
@@ -124,7 +124,7 @@ async fn rolls_back_events_and_outbox_when_snapshot_lock_is_stale() {
             .expect("snapshot must load"),
         Some(SerializedSnapshot {
             aggregate_id: AGGREGATE_ID.to_owned(),
-            payload: initial_snapshot,
+            payload: initial_snapshot.to_string(),
             last_sequence: 1,
             revision: 1,
         })
@@ -145,7 +145,7 @@ async fn a_conflict_is_recognised_by_the_table_whatever_the_keys_are_called() {
     let repo = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
     let first_snapshot = |sequence: usize| SerializedSnapshot {
         aggregate_id: "a".into(),
-        payload: json!([sequence]),
+        payload: json!([sequence]).to_string(),
         last_sequence: sequence,
         revision: 1,
     };

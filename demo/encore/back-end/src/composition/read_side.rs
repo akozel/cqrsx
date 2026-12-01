@@ -154,8 +154,8 @@ async fn a_read_model_is_verified_by_the_framework_under_the_name_of_its_view() 
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc.with_ymd_and_hms(2026, 10, 17, 9, 0, 2).unwrap(),
-        payload: serde_json::json!("not an event"),
-        metadata: serde_json::json!({}),
+        payload: r#""not an event""#.to_owned(),
+        metadata: "{}".to_owned(),
     };
     journal.persist::<Concert>(&[broken], None).await.unwrap();
     let expected = verify::<ConcertHallView, Concert>(journal, halls)
