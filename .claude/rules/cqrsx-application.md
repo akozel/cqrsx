@@ -5,7 +5,8 @@ paths:
 
 # Writing an application on cqrsx
 
-How application code uses cqrsx: its modules, aggregates, tasks, command ids, events and metadata, and entry points.
+How application code uses cqrsx: its modules, aggregates, tasks, command ids, events, their versions and metadata, and
+entry points.
 The demo follows these rules; a rule marked *checked* is enforced by the named test of
 `demo/encore/back-end/tests/architecture.rs`. A decision about how an application uses cqrsx is written here as a rule in the
 same change, and a changed decision edits its rule. Rust code style is `.claude/rules/rust-style.md`.
@@ -56,7 +57,7 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
    the command is built. The id of a command a task handler runs is the id of its task, given by the framework (rule
    18).
 
-## Events and metadata
+## Events, their versions and metadata
 
 15. An application's own data about a command travels as metadata:
     `cqrsx.with_metadata([("trace_id", trace_id)]).execute::<A>(..)`. Every event the command commits stores the pairs
@@ -67,6 +68,31 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     `envelope.recorded_at`, never with a clock, so a rebuild gives the same document. A chain is followed by
     `correlation_id`; a command that starts a chain is the one whose `command_id` equals its `correlation_id`; any
     other was issued by a task handler, and its `command_id` is the id of its task.
+19. A stored event never changes. A change of its meaning or of its shape is a new version: the current struct
+    gets `version = N + 1, previous = <the struct of version N>`, the struct of version N moves to
+    `events/<event>/v<N>.rs` as `<Event>V<N>` and is not edited again, and `impl From<<Event>V<N>> for <Event>`
+    is the step; a step that needs the envelope of the stored event (its instant, its aggregate, its metadata) is
+    `impl Step<<Event>V<N>> for <Event>`. A step is total: it gives an event for every stored value. The enum of
+    the aggregate does not change.
+20. A new field with a default (`#[serde(default)]`) needs no new version only when the old code may not see it:
+    serde drops a field it does not know, so a node on the old code folds the state and the views without it.
+    When that is wrong, the change is a new version.
+21. A struct of an old version holds primitives and types whose parsing never becomes stricter. A value type that
+    validates when it is parsed (an id, a seat) may accept more later, never less: an old event must still parse.
+22. Every stored format has a sample of its JSON in the tests (`assert_every_format_has_a_sample`), added in the
+    release that adds the version; a test of a use case that starts from an old history stores a snapshot with it.
+    The state of every aggregate has a sample of its snapshot (`assert_state_sample`): a changed sample means a
+    raised `STATE_VERSION`.
+23. The aggregate raises `STATE_VERSION` whenever the state may differ for the same events: the type of the state
+    changes (a field added, removed, renamed or retyped, with a default or without), `apply` changes, or a step of
+    a chain is corrected. Snapshots of another version are not used.
+24. A view whose `apply` or shape changes gets a new `NAME` (it is built from the start of the journal, and the
+    old one is dropped later) or is rebuilt after the release (`request_rebuild`, then `verify`). A view that
+    keeps its name and changed its shape stands with a `deserialization` failure until the rebuild is requested;
+    until the rebuild ends, its documents mix both meanings and a query of a document not yet rebuilt fails.
+25. A task that carries a value of a changed event gets a new version, and the handler of the old version stays
+    registered while the outbox holds a task of that version that may still run (pending, in work, or failed and
+    to be requeued): a task of a format without a handler stays pending and nothing reports it.
 
 ## Presentation
 

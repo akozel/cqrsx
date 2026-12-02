@@ -12,7 +12,7 @@ run and tested from its directory. Its `README.md` is its entry.
 ## What the projects share
 
 - **The rules of an application on cqrsx**, [`.claude/rules/cqrsx-application.md`](../.claude/rules/cqrsx-application.md):
-  modules and layers, aggregates, tasks, command ids, metadata, entry points. They apply to every file under `demo/`.
+  modules and layers, aggregates, tasks, command ids, event versions, metadata, entry points. They apply to every file under `demo/`.
 - **The settings of the repository's root**: `rust-toolchain.toml`, `rustfmt.toml` and `clippy.toml`, which `rustup`,
   `cargo fmt` and clippy find from any directory below.
 - **CI** (`.github/workflows/ci.yml`): the job `Fmt` checks the formatting of every project; the job `Demo` runs clippy

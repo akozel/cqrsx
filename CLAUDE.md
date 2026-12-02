@@ -113,7 +113,7 @@ checks code against it. The rules apply to new and changed code: old code is not
 defects are fixed wherever found.
 
 Application code on cqrsx (the demo projects) follows `.claude/rules/cqrsx-application.md`: modules, aggregates, tasks, command
-ids, events and metadata, and entry points. It is the one place of these rules: a decision about how an application uses
+ids, events, event versions and metadata, and entry points. It is the one place of these rules: a decision about how an application uses
 cqrsx becomes a rule there in the same change, a changed decision edits its rule, and the code follows the file.
 
 ## Tests and coverage

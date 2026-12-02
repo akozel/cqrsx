@@ -19,7 +19,8 @@ internals. The framework assembles their components; it does not decide business
 An `Aggregate` has an `Id`, command, event, error and rules type. It starts with `Default` and `apply`
 folds a committed event into its state. A typed ID's `Display` supplies the journal key. `Event` and
 `Events` derive the persisted name and version for facts and their aggregate enum. A snapshot and the
-events after it restore the state. See [Concert](../demo/encore/back-end/src/concert/domain/aggregate.rs)
+events after it restore the state. How an event changes after it has been stored is
+[An event changes](#an-event-changes). See [Concert](../demo/encore/back-end/src/concert/domain/aggregate.rs)
 and [Fan](../demo/encore/back-end/src/fan/domain/aggregate.rs).
 
 ## Commands and decisions
@@ -95,6 +96,55 @@ The code is in [cancel booking](../demo/encore/back-end/src/concert/domain/comma
 [record cancellation](../demo/encore/back-end/src/fan/application/record_cancellation.rs),
 [fan reactions](../demo/encore/back-end/src/fan/application/reactions.rs), and
 [issue refund](../demo/encore/back-end/src/fan/application/issue_refund.rs).
+
+## An event changes
+
+A release that changes what the journal holds is one of two: a new version of an event, declared next to the event
+(rule 19 of the [application rules](../.claude/rules/cqrsx-application.md)), or a new type of event. Every reader of
+the journal gets the current version ([G-40](guarantees.md)); a build that does not know a stored format does not
+read it. The rules named below are those of the application rules. Before the release:
+
+1. samples of every stored format and the sample of every state pass (rule 22);
+2. the new build reads the journal of production: `check_journals` reports no unreadable event, and no aggregate
+   type that has long been written reports zero events (a renamed `Aggregate::TYPE` reads an empty journal)
+   ([G-42](guarantees.md));
+3. the longest history, which the same report names, is replayed in acceptable time: after a release with a new
+   version of an event (or a raised `STATE_VERSION`) every aggregate of that type reads its whole history once, at
+   its first command that commits, because its snapshot is of another format. A command that commits nothing reads
+   it again ([G-41](guarantees.md)).
+
+The release:
+
+4. stop the nodes of the old build, then start the new one. A node of the old build cannot read an event of a new
+   version or of a new type: its commands of an aggregate that holds one answer `Unavailable`, its task handlers
+   spend their attempts on it and the tasks end as failed, a view it holds stops on the event and gives its row back
+   to a node that reads it ([G-23](guarantees.md), [G-24](guarantees.md)), and the snapshots of the new build that
+   fold such an event are not used by it ([G-41](guarantees.md)). A rolling restart, blue/green and a canary all
+   leave such a window; blue/green does not close it for an aggregate that task handlers write.
+5. After the first event of a new version or of a new type the release cannot be rolled back for the aggregates
+   that hold one: the old build does not read it. `check_journals` of the old build says whether one exists.
+   Before that, a rollback is safe for the journal: the old build does not use a snapshot it cannot trust. Before
+   a rollback also look at the outbox
+   ([tasks by format](../cqrsx/cqrsx-framework/README.md#tasks-by-format)): a task of a format the old build has no
+   handler for stays pending under it. A view the new build fed must be rebuilt; a view the new build gave a new name
+   left the old view as it was.
+
+After the release:
+
+6. rebuild every view whose meaning changed and verify it (rule 24; [G-25](guarantees.md), [G-26](guarantees.md));
+7. keep the handlers of old task versions while the outbox holds a task of them that may still run (rule 25).
+
+A new version turns one stored event into one current event, from that event and its envelope alone. A change that
+needs more is made by new events, never by a version:
+
+- one event that becomes several, or several that become one: the old type stays as it is, the new events are
+  written from the release on, and `apply` reads both;
+- a value that depends on other events of the aggregate: `apply` and the fold of a view have the state for it, a
+  step does not;
+- an event that belongs to another aggregate, another id or another `Aggregate::TYPE`: the journal is not
+  rewritten. A renamed `Aggregate::TYPE` reads an empty journal, and nothing fails: the report of `check_journals`
+  shows it as a type with zero events;
+- an event type that is no longer written keeps its variant and its `apply`: the history still holds it.
 
 ## Testing and rules
 

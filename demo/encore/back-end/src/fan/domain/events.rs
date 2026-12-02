@@ -21,45 +21,34 @@ pub enum FanEvent {
 #[cfg(test)]
 mod wire_format_tests {
     use super::*;
-    use cqrsx_core::domain::event::{EventFormat, Events, Stored};
-    use serde_json::{Value, json};
-    use std::collections::HashMap;
-    use uuid::Uuid;
+    use cqrsx_core::testing::stored::{assert_every_format_has_a_sample, stored_event};
+    use serde_json::Value;
 
-    /// What the journal does with a stored event: reads the document under its format and writes it back.
-    fn round_trip(document: Value, event_type: &str) {
-        let metadata = HashMap::new();
-        let stored = Stored {
-            aggregate_id: "aggregate",
-            sequence: 1,
-            command_id: Uuid::nil().into(),
-            correlation_id: Uuid::nil().into(),
-            recorded_at: Default::default(),
-            metadata: &metadata,
-        };
-        let format = EventFormat {
-            event_type,
-            event_version: 1,
-        };
-        let text = document.to_string();
-        let event = FanEvent::decode(format, &text, &stored).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&event.encode().unwrap()).unwrap(), document);
-        assert_eq!(event.event_type(), event_type);
-        assert_eq!(event.event_version(), 1);
+    const SAMPLES: [(&str, i32, &str); 2] = [
+        (
+            "TicketRecorded",
+            1,
+            r#"{"booking_id":"00000000-0000-0000-0000-000000000001","concert_id":"radiohead-2026-11-21","seat":"B4","zone":"standard","price":80,"fan_name":"Fox"}"#,
+        ),
+        (
+            "TicketCancelled",
+            1,
+            r#"{"booking_id":"00000000-0000-0000-0000-000000000001","cancellation_id":"00000000-0000-0000-0000-000000000002","concert_id":"radiohead-2026-11-21","seat":"B4","refund":80}"#,
+        ),
+    ];
+
+    #[test]
+    fn every_format_of_the_fan_events_has_a_sample() {
+        assert_every_format_has_a_sample::<FanEvent>(&SAMPLES);
     }
 
     #[test]
-    fn fan_events_keep_their_stored_json() {
-        round_trip(
-            json!({ "booking_id": "00000000-0000-0000-0000-000000000001",
-                    "concert_id": "radiohead-2026-11-21", "seat": "B4", "zone": "standard", "price": 80, "fan_name": "Fox" }),
-            "TicketRecorded",
-        );
-        round_trip(
-            json!({ "booking_id": "00000000-0000-0000-0000-000000000001",
-                    "cancellation_id": "00000000-0000-0000-0000-000000000002", "concert_id": "radiohead-2026-11-21",
-                    "seat": "B4", "refund": 80 }),
-            "TicketCancelled",
-        );
+    fn fan_events_are_written_as_their_samples() {
+        for (event_type, event_version, payload) in SAMPLES {
+            let event = stored_event::<FanEvent>(event_type, event_version, payload).unwrap();
+            let written: Value = serde_json::from_str(&event.encode().unwrap()).unwrap();
+            assert_eq!(written, serde_json::from_str::<Value>(payload).unwrap(), "{event_type}");
+            assert_eq!((event.event_type(), event.event_version()), (event_type, event_version));
+        }
     }
 }

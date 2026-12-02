@@ -135,17 +135,25 @@ mod tests {
 #[cfg(test)]
 mod wire_format_tests {
     use super::*;
-    use serde_json::json;
+    use cqrsx_core::testing::stored::assert_state_sample;
 
     #[test]
-    fn fan_snapshot_keeps_its_stored_json() {
-        let document = json!({
-            "name": "Fox",
-            "tickets": { "00000000-0000-0000-0000-000000000001": {
-                "concert_id": "radiohead-2026-11-21", "seat": "B4", "zone": "standard", "price": 80, "state": "cancelled" } },
-        });
-        let fan: Fan = serde_json::from_value(document.clone()).unwrap();
-        assert_eq!(fan.tickets().len(), 1);
-        assert_eq!(serde_json::to_value(&fan).unwrap(), document);
+    fn fan_snapshot_is_what_its_events_fold_into() {
+        assert_state_sample::<Fan>(
+            1,
+            &[
+                (
+                    "TicketRecorded",
+                    1,
+                    r#"{"booking_id":"00000000-0000-0000-0000-000000000001","concert_id":"radiohead-2026-11-21","seat":"B4","zone":"standard","price":80,"fan_name":"Fox"}"#,
+                ),
+                (
+                    "TicketCancelled",
+                    1,
+                    r#"{"booking_id":"00000000-0000-0000-0000-000000000001","cancellation_id":"00000000-0000-0000-0000-000000000002","concert_id":"radiohead-2026-11-21","seat":"B4","refund":80}"#,
+                ),
+            ],
+            r#"{"name":"Fox","tickets":{"00000000-0000-0000-0000-000000000001":{"concert_id":"radiohead-2026-11-21","seat":"B4","zone":"standard","price":80,"state":"cancelled"}}}"#,
+        );
     }
 }

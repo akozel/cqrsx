@@ -515,6 +515,19 @@ The script takes the task's id as its one parameter: from Rust
 `sqlx::query(REQUEUE_FAILED_OUTBOX_TASK).bind(task_id)`, in `psql` 16 or later the statement followed by
 `\bind <id> \g`.
 
+### Tasks by format
+
+A task has a format, its `task_type` and `task_version`, and a build runs only the formats it has a handler for: a task of
+another format stays `pending` under it, and nothing reports it. Before a release that removes the handler of an older
+version, and before a rollback, the outbox says which formats are still in the queue and in which status:
+
+```sql
+SELECT task_type, task_version, status, count(*)
+FROM transactional_outbox
+GROUP BY task_type, task_version, status
+ORDER BY task_type, task_version, status;
+```
+
 ### Rebuilding and verifying views
 
 `cqrsx.views()` operates the views by name; the application exposes what it needs (the demo routes them over HTTP).
