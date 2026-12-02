@@ -1,6 +1,10 @@
 //! The modules of `modules.rs` on the framework over PostgreSQL 18.6, with their views in MongoDB 8.2 or in PostgreSQL:
 //! a command, the task its reaction published, the command of the task's chain, the view; the pools the framework opens.
-use crate::{database::Database, modules::*};
+use crate::{
+    database::Database,
+    modules::*,
+    scenario::{a_booking_of_an_older_version_is_read_as_the_current_one, older_booking},
+};
 #[cfg(feature = "operation-utils")]
 use cqrsx_core::journal::feed::Position;
 use cqrsx_core::view::repository::StoredView;
@@ -286,6 +290,8 @@ async fn the_modules_run_on_postgres_with_their_views_in_mongodb() {
         outbox_tasks(&database).await
     })
     .await;
+    store_an_older_booking(&database, "s-old-mongodb").await;
+    a_booking_of_an_older_version_is_read_as_the_current_one(&cqrsx, "s-old-mongodb").await;
     drop(cqrsx);
     mongo.close().await;
     database.close().await;
@@ -315,8 +321,31 @@ async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
         outbox_tasks(&database).await
     })
     .await;
+    store_an_older_booking(&database, "s-old-postgres").await;
+    a_booking_of_an_older_version_is_read_as_the_current_one(&cqrsx, "s-old-postgres").await;
     drop(cqrsx);
     database.close().await;
+}
+
+/// Writes the first event of `show` as the first version of the box office stored it, the version a number of its row.
+async fn store_an_older_booking(database: &Database, show: &str) {
+    let event = older_booking(show);
+    sqlx::query(
+        "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, \
+         recorded_at, payload, metadata) VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8::json, $9::json)",
+    )
+    .bind(&event.aggregate_type)
+    .bind(&event.aggregate_id)
+    .bind(i64::try_from(event.sequence).unwrap())
+    .bind(&event.event_type)
+    .bind(event.event_version)
+    .bind(Uuid::from(event.command_id))
+    .bind(Uuid::from(event.correlation_id))
+    .bind(&event.payload)
+    .bind(&event.metadata)
+    .execute(&database.pool)
+    .await
+    .unwrap();
 }
 
 /// The box office before its halls: the shows alone.

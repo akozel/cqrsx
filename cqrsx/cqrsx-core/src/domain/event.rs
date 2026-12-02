@@ -4,15 +4,20 @@ pub use cqrsx_macros::{Event, Events};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, fmt};
 
+pub(crate) mod derived;
+
 /// The events of one aggregate: an enum with one variant per kind of change, the type of [`Aggregate::Event`].
 ///
 /// An event records a change that has already happened, so its name is in the past tense (`SeatBooked`,
 /// `BookingCancelled`). Committed events are never changed: the aggregate's state is rebuilt from them, and a new
-/// meaning is a new version that an upcaster reads.
+/// meaning is a new version of the event type, which names the version before it (see [`Event`]).
 ///
 /// Each event reports the name and version stored with it. With one event type per variant
-/// (`SeatBooked(SeatBooked)`), `#[derive(Events)]` implements this trait from the [`Event`] of each variant's type;
-/// the example below implements it by hand for variants with fields of their own.
+/// (`SeatBooked(SeatBooked)`), `#[derive(Events)]` implements this trait from the [`Event`] of each variant's type:
+/// the journal stores the JSON of the variant's struct, and the format a stored event carries picks the variant. The
+/// example below implements it by hand for variants with fields of their own; a value written by hand is stored
+/// whole under the format it reports. Its own `decode` must name in [`FORMATS`](Self::FORMATS) every format it reads,
+/// the one it writes included.
 ///
 /// The bounds serve the framework: `Clone` because a commit applies the events to a snapshot and also returns them
 /// in their envelopes, `Serialize` and `DeserializeOwned` for the journal, `PartialEq` and `Debug` for the checks
@@ -49,21 +54,174 @@ use std::{collections::HashMap, fmt};
 /// assert_eq!((cancelled.event_type(), cancelled.event_version()), ("BookingCancelled", 2));
 /// ```
 pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug + Sync + Send {
-    /// The stored name of this event's kind, which upcasters match on: the same `&'static str` for every event of the
-    /// kind, so decoding checks a stored event against it without allocating.
+    /// Every stored format the type reads; empty for a type that does not list them.
+    const FORMATS: &'static [EventFormat<'static>] = &[];
+    /// The stored name of this event's kind: the same `&'static str` for every event of the kind, so decoding checks
+    /// a stored event against it without allocating.
     fn event_type(&self) -> &'static str;
-    /// The stored version of the event's kind: a positive number, 1 for the first, which tells an upcaster whether the
-    /// payload has the current shape; a constant as well.
+    /// The stored version of the event's kind: a positive number, 1 for the first; a constant as well.
     fn event_version(&self) -> i32;
+    /// The JSON the journal stores for the event. By default the value whole, as serde writes it.
+    fn encode(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+    /// The event stored as `format` with `payload` in the envelope `stored`. By default the value whole, and its own
+    /// type and version must be the stored ones.
+    fn decode(format: EventFormat<'_>, payload: &str, stored: &Stored<'_>) -> Result<Self, DecodeError> {
+        let _ = stored; // a value stored whole has no steps to give the envelope to
+        let event: Self = serde_json::from_str(payload).map_err(|source| payload_error(format, source))?;
+        if format.event_type != event.event_type() || format.event_version != event.event_version() {
+            return Err(DecodeError::unknown(format));
+        }
+        Ok(event)
+    }
 }
 
-/// The stored name and version of one event type, what `#[derive(Event)]` writes from its
-/// `#[event(name = "…", version = N)]`.
+/// Why a stored event did not become an event of the code.
+#[derive(Debug, thiserror::Error)]
+pub enum DecodeError {
+    /// No event type reads the format: an unknown type, a version newer than the code, a removed version.
+    #[error("no event type reads the format {event_type} v{event_version}")]
+    UnknownFormat { event_type: String, event_version: i32 },
+    /// The payload does not decode as the format it is stored under.
+    #[error("the payload of {event_type} v{event_version} does not decode: {source}")]
+    Payload {
+        event_type: String,
+        event_version: i32,
+        #[source]
+        source: serde_json::Error,
+    },
+    /// An `Events` written by hand decoded a format it does not list: the format of a snapshot would not know of it.
+    #[error("the events decode the format {event_type} v{event_version} and do not list it in `FORMATS`")]
+    Unlisted { event_type: String, event_version: i32 },
+}
+
+impl DecodeError {
+    /// The refusal of a format no event type reads.
+    pub fn unknown(format: EventFormat<'_>) -> Self {
+        Self::UnknownFormat {
+            event_type: format.event_type.to_owned(),
+            event_version: format.event_version,
+        }
+    }
+}
+
+pub(crate) fn payload_error(format: EventFormat<'_>, source: serde_json::Error) -> DecodeError {
+    DecodeError::Payload {
+        event_type: format.event_type.to_owned(),
+        event_version: format.event_version,
+        source,
+    }
+}
+
+/// What a step may read besides the previous version: the envelope of the stored event, as the journal holds it.
 ///
-/// Both are stored with every event of the type (`event_type`, `event_version`) and read back by the
-/// upcasters, so a published name and version never change: a new meaning is a new version. An
-/// aggregate's enum of events takes them from the type of each variant with `#[derive(Events)]`,
-/// which implements [`Events`].
+/// ```
+/// use chrono::Utc;
+/// use cqrsx_core::domain::{command::CommandId, event::Stored};
+/// use std::collections::HashMap;
+///
+/// let metadata = HashMap::from([("shift".to_owned(), "night".to_owned())]);
+/// let command_id = CommandId::generate();
+/// let stored = Stored {
+///     aggregate_id: "hall-1",
+///     sequence: 3,
+///     command_id,
+///     correlation_id: command_id,
+///     recorded_at: Utc::now(),
+///     metadata: &metadata,
+/// };
+/// assert_eq!(stored.metadata.get("shift").map(String::as_str), Some("night"));
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Stored<'a> {
+    /// The id of the aggregate the event belongs to.
+    pub aggregate_id: &'a str,
+    /// The event's place in its aggregate's history, from 1.
+    pub sequence: usize,
+    /// The id of the command that committed the event.
+    pub command_id: CommandId,
+    /// The id of the first command of the chain the command belongs to.
+    pub correlation_id: CommandId,
+    /// When the attempt that committed the event wrote it.
+    pub recorded_at: DateTime<Utc>,
+    /// The application's metadata of the event.
+    pub metadata: &'a HashMap<String, String>,
+}
+
+/// One step of a chain of versions: the event of the next version from the event of the previous one. It is total: it
+/// gives an event for every stored value. Every `From<Previous>` is a step; a step that needs the envelope of the
+/// stored event implements this trait itself. The step of one pair of versions is written once, one way or the other.
+///
+/// A `DoorsClosed` of version 2 takes the time the doors closed from the envelope of the version 1 event, which has
+/// no such value:
+///
+/// ```
+/// use chrono::{DateTime, Utc};
+/// use cqrsx_core::domain::{
+///     command::CommandId,
+///     event::{Event, EventFormat, Step, Stored},
+/// };
+/// use serde::{Deserialize, Serialize};
+/// use std::collections::HashMap;
+///
+/// #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// #[event(name = "DoorsClosed", version = 1)]
+/// pub struct DoorsClosedV1 {
+///     pub by: String,
+/// }
+///
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "DoorsClosed", version = 2, previous = DoorsClosedV1)]
+/// pub struct DoorsClosed {
+///     pub by: String,
+///     pub closed_at: DateTime<Utc>,
+/// }
+///
+/// impl Step<DoorsClosedV1> for DoorsClosed {
+///     fn step(v1: DoorsClosedV1, stored: &Stored<'_>) -> Self {
+///         Self { by: v1.by, closed_at: stored.recorded_at }
+///     }
+/// }
+///
+/// let recorded_at = Utc::now();
+/// let metadata = HashMap::new();
+/// let command_id = CommandId::generate();
+/// let stored = Stored {
+///     aggregate_id: "hall-1",
+///     sequence: 1,
+///     command_id,
+///     correlation_id: command_id,
+///     recorded_at,
+///     metadata: &metadata,
+/// };
+/// let format = EventFormat { event_type: "DoorsClosed", event_version: 1 };
+/// let closed = DoorsClosed::decode(format, r#"{"by":"anna"}"#, &stored).unwrap();
+/// assert_eq!(closed, DoorsClosed { by: "anna".into(), closed_at: recorded_at });
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "the step from `{P}` to `{Self}` is not written",
+    label = "`{Self}` names `{P}` as its previous version",
+    note = "write `impl From<{P}> for {Self}`; a step that reads the envelope of the stored event implements `Step<{P}>` itself"
+)]
+pub trait Step<P>: Sized {
+    /// The event of the next version, from the event of the previous one and the envelope it was stored in.
+    fn step(previous: P, stored: &Stored<'_>) -> Self;
+}
+
+impl<P, E: From<P>> Step<P> for E {
+    fn step(previous: P, _: &Stored<'_>) -> Self {
+        E::from(previous)
+    }
+}
+
+/// The stored name and version of one event type and how it reads every stored format of its chain: what
+/// `#[derive(Event)]` writes from its `#[event(name = "…", version = N)]` and, for a later version, `previous = Type`.
+///
+/// Both are stored with every event of the type (`event_type`, `event_version`) and read back by
+/// [`decode`](Self::decode), so a published name and version never change: a new meaning is a new version. An
+/// aggregate's enum of events takes them from the type of each variant with `#[derive(Events)]`, which implements
+/// [`Events`]; the journal stores the JSON of the variant's struct, without the tag of the enum.
 ///
 /// ```
 /// use cqrsx_core::domain::event::{Event, Events};
@@ -76,7 +234,7 @@ pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug 
 /// }
 ///
 /// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-/// #[event(name = "BookingCancelled", version = 2)]
+/// #[event(name = "BookingCancelled", version = 1)]
 /// pub struct BookingCancelled {
 ///     pub seat: String,
 ///     pub refund: u32,
@@ -92,7 +250,8 @@ pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug 
 /// assert_eq!((SeatBooked::TYPE, SeatBooked::VERSION), ("SeatBooked", 1));
 /// let cancelled = ConcertEvent::BookingCancelled(BookingCancelled { seat: "B4".into(), refund: 80 });
 /// assert_eq!(cancelled.event_type(), "BookingCancelled");
-/// assert_eq!(cancelled.event_version(), 2);
+/// assert_eq!(cancelled.event_version(), 1);
+/// assert_eq!(cancelled.encode().unwrap(), r#"{"seat":"B4","refund":80}"#);
 /// let booked = ConcertEvent::SeatBooked(SeatBooked { seat: "B4".into() });
 /// assert_eq!((booked.event_type(), booked.event_version()), ("SeatBooked", 1));
 /// ```
@@ -147,21 +306,283 @@ pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug 
 ///     pub seat: String,
 /// }
 /// ```
+///
+/// # A later version names the one before it
+///
+/// The previous version stays as a struct of its own that no longer changes; the current one names it with
+/// `previous = Type`, and the step between the two is a `From` (or a [`Step`] that reads the envelope of the stored
+/// event). An event stored as any version of the chain reads as the current one:
+///
+/// ```
+/// use cqrsx_core::domain::event::Event;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// #[event(name = "SeatBooked", version = 1)]
+/// pub struct SeatBookedV1 {
+///     pub seat: String,
+///     pub price: u32,
+/// }
+///
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+/// pub struct SeatBooked {
+///     pub seat: String,
+///     pub price_cents: u64,
+/// }
+///
+/// impl From<SeatBookedV1> for SeatBooked {
+///     fn from(v1: SeatBookedV1) -> Self {
+///         Self { seat: v1.seat, price_cents: u64::from(v1.price) * 100 }
+///     }
+/// }
+/// ```
+///
+/// The chain is checked when the application compiles. A version that is not exactly one more than the one it names
+/// does not compile: the previous version of an event is exactly one less. A skipped version:
+///
+/// ```compile_fail,E0080
+/// # use cqrsx_core::domain::event::Event;
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 1)]
+/// # pub struct SeatBookedV1 {
+/// #     pub seat: String,
+/// #     pub price: u32,
+/// # }
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "SeatBooked", version = 3, previous = SeatBookedV1)]
+/// pub struct SeatBooked {
+///     pub seat: String,
+///     pub price_cents: u64,
+/// }
+/// # impl From<SeatBookedV1> for SeatBooked {
+/// #     fn from(v1: SeatBookedV1) -> Self {
+/// #         Self { seat: v1.seat, price_cents: u64::from(v1.price) * 100 }
+/// #     }
+/// # }
+/// ```
+///
+/// The same number as the previous version, which is no step either (the previous version of an event is exactly one
+/// less):
+///
+/// ```compile_fail,E0080
+/// # use cqrsx_core::domain::event::Event;
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 1)]
+/// # pub struct SeatBookedV1 {
+/// #     pub seat: String,
+/// #     pub price: u32,
+/// # }
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "SeatBooked", version = 1, previous = SeatBookedV1)]
+/// pub struct SeatBooked {
+///     pub seat: String,
+///     pub price_cents: u64,
+/// }
+/// # impl From<SeatBookedV1> for SeatBooked {
+/// #     fn from(v1: SeatBookedV1) -> Self {
+/// #         Self { seat: v1.seat, price_cents: u64::from(v1.price) * 100 }
+/// #     }
+/// # }
+/// ```
+///
+/// A step that is not written (the step from `SeatBookedV1` to `SeatBooked` is not written):
+///
+/// ```compile_fail,E0277
+/// # use cqrsx_core::domain::event::Event;
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 1)]
+/// # pub struct SeatBookedV1 {
+/// #     pub seat: String,
+/// #     pub price: u32,
+/// # }
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+/// pub struct SeatBooked {
+///     pub seat: String,
+///     pub price_cents: u64,
+/// }
+/// ```
+///
+/// A step that can refuse is no step: a step is total, so `TryFrom` does not stand for `From` (the step from
+/// `SeatBookedV1` to `SeatBooked` is not written):
+///
+/// ```compile_fail,E0277
+/// # use cqrsx_core::domain::event::Event;
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 1)]
+/// # pub struct SeatBookedV1 {
+/// #     pub seat: String,
+/// #     pub price: u32,
+/// # }
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+/// # pub struct SeatBooked {
+/// #     pub seat: String,
+/// #     pub price_cents: u64,
+/// # }
+/// impl TryFrom<SeatBookedV1> for SeatBooked {
+///     type Error = String;
+///     fn try_from(v1: SeatBookedV1) -> Result<Self, String> {
+///         Ok(Self { seat: v1.seat, price_cents: u64::from(v1.price) * 100 })
+///     }
+/// }
+/// ```
+///
+/// The step of one pair of versions written twice, as a `From` and as a `Step`:
+///
+/// ```compile_fail,E0119
+/// # use cqrsx_core::domain::event::{Event, Step, Stored};
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 1)]
+/// # pub struct SeatBookedV1 {
+/// #     pub seat: String,
+/// #     pub price: u32,
+/// # }
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+/// # pub struct SeatBooked {
+/// #     pub seat: String,
+/// #     pub price_cents: u64,
+/// # }
+/// # impl From<SeatBookedV1> for SeatBooked {
+/// #     fn from(v1: SeatBookedV1) -> Self {
+/// #         Self { seat: v1.seat, price_cents: u64::from(v1.price) * 100 }
+/// #     }
+/// # }
+/// impl Step<SeatBookedV1> for SeatBooked {
+///     fn step(v1: SeatBookedV1, _: &Stored<'_>) -> Self {
+///         Self { seat: v1.seat, price_cents: 0 }
+///     }
+/// }
+/// ```
+///
+/// The first version of an event is 1. This one compiles:
+///
+/// ```
+/// # use cqrsx_core::domain::event::Event;
+/// # use serde::{Deserialize, Serialize};
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "SeatMoved", version = 1)]
+/// pub struct SeatMoved {
+///     pub seat: String,
+/// }
+/// ```
+///
+/// and this one, a first version that is 2, does not (the first version of an event is 1):
+///
+/// ```compile_fail,E0080
+/// # use cqrsx_core::domain::event::Event;
+/// # use serde::{Deserialize, Serialize};
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "SeatMoved", version = 2)]
+/// pub struct SeatMoved {
+///     pub seat: String,
+/// }
+/// ```
+///
+/// Two events of one enum must not be stored under the same name and version. Here the second event starts its own
+/// chain, and the enum compiles:
+///
+/// ```
+/// # use cqrsx_core::domain::event::{Event, Events};
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 1)]
+/// # pub struct SeatBookedV1 {
+/// #     pub seat: String,
+/// # }
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+/// # pub struct SeatBooked {
+/// #     pub seat: String,
+/// # }
+/// # impl From<SeatBookedV1> for SeatBooked {
+/// #     fn from(v1: SeatBookedV1) -> Self {
+/// #         Self { seat: v1.seat }
+/// #     }
+/// # }
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "SeatMoved", version = 1)]
+/// pub struct SeatMoved {
+///     pub seat: String,
+/// }
+/// # impl From<SeatBookedV1> for SeatMoved {
+/// #     fn from(v1: SeatBookedV1) -> Self {
+/// #         Self { seat: v1.seat }
+/// #     }
+/// # }
+///
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Events)]
+/// pub enum ConcertEvent {
+///     SeatBooked(SeatBooked),
+///     SeatMoved(SeatMoved),
+/// }
+/// ```
+///
+/// Here the second event is a later version that names `SeatBookedV1` as well, so both read the format
+/// `SeatBooked` v1 (two events of the enum are stored under one name and version):
+///
+/// ```compile_fail,E0080
+/// # use cqrsx_core::domain::event::{Event, Events};
+/// # use serde::{Deserialize, Serialize};
+/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 1)]
+/// # pub struct SeatBookedV1 {
+/// #     pub seat: String,
+/// # }
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+/// # pub struct SeatBooked {
+/// #     pub seat: String,
+/// # }
+/// # impl From<SeatBookedV1> for SeatBooked {
+/// #     fn from(v1: SeatBookedV1) -> Self {
+/// #         Self { seat: v1.seat }
+/// #     }
+/// # }
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[event(name = "SeatMoved", version = 2, previous = SeatBookedV1)]
+/// pub struct SeatMoved {
+///     pub seat: String,
+/// }
+/// # impl From<SeatBookedV1> for SeatMoved {
+/// #     fn from(v1: SeatBookedV1) -> Self {
+/// #         Self { seat: v1.seat }
+/// #     }
+/// # }
+///
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Events)]
+/// pub enum ConcertEvent {
+///     SeatBooked(SeatBooked),
+///     SeatMoved(SeatMoved),
+/// }
+/// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no stored event name and version",
     label = "not an event type",
     note = "derive `cqrsx_core::domain::event::Event` on it, with `#[event(name = \"…\", version = N)]`"
 )]
-pub trait Event {
+pub trait Event: Sized {
     /// The name stored with every event of the type: `event_type`.
     const TYPE: &'static str;
     /// The version stored with every event of the type: `event_version`; a positive number, 1 for the first.
     const VERSION: i32;
+    /// Every stored format the type reads: those of its previous versions, oldest first, then its own.
+    const FORMATS: &'static [EventFormat<'static>];
+    /// The event stored as `format` with `payload` in the envelope `stored`, in this type's form: decoded once as the
+    /// version it was written in, then brought up one [`Step`] at a time.
+    fn decode(format: EventFormat<'_>, payload: &str, stored: &Stored<'_>) -> Result<Self, DecodeError>;
 }
 
 /// The type and the version of a stored event, side by side so that the two cannot be swapped: what
-/// [`SerializedEvent::format`](crate::journal::serialized_event::SerializedEvent::format) returns and an
-/// [`EventUpcaster`](crate::journal::upcaster::EventUpcaster) decides on.
+/// [`SerializedEvent::format`](crate::journal::serialized_event::SerializedEvent::format) returns and
+/// [`Events::decode`] reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventFormat<'a> {
     pub event_type: &'a str,

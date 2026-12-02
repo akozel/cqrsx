@@ -1,16 +1,13 @@
 //! Live delivery: pages, the window, failures of one key, poison events, concurrency.
-use crate::projection::support::{Balance, Harness, Heal, POLL, RETRY_BASE, config, config_builder, delta, old_delta};
+use crate::projection::support::{Balance, Harness, POLL, RETRY_BASE, config, config_builder, delta, old_delta, unread_delta};
 use crate::support::ledger::{Command, Ledger};
 use cqrsx_core::{
     domain::event::EventEnvelope,
-    journal::{feed::Position, repository::EventRepository, upcaster::EventUpcaster},
+    journal::{feed::Position, repository::EventRepository},
     memory::view_repository::MemoryViewRepository,
-    projection::{
-        checkpoint::CheckpointStore,
-        processor::{
-            ProjectionProcessor,
-            config::{DeliveryLimits, ProcessorConfig},
-        },
+    projection::processor::{
+        ProjectionProcessor,
+        config::{DeliveryLimits, ProcessorConfig},
     },
     view::{View, projection::ViewProjection, repository::ViewRepository},
 };
@@ -171,45 +168,44 @@ async fn a_failure_of_one_key_moves_the_checkpoint_up_to_the_event_before_it() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_poison_event_stalls_only_its_projection_until_an_upcaster_arrives() {
+async fn the_live_feed_applies_an_event_of_an_older_version_as_the_current_one() {
     let h = Harness::new();
     h.commit("a", 1).await;
-    let poison = old_delta("p", 1);
+    h.journal.inner.persist::<Ledger>(&[old_delta("p", 1)], None).await.unwrap();
+    h.commit("b", 1).await;
+    let node = h.node("n1");
+    let status = h.caught_up(&["a", "b", "p"]).await;
+    assert_eq!((status.failures, status.last_error), (0, None));
+    assert_eq!(
+        h.view("p").await.unwrap().view.history,
+        [(1, 0)],
+        "the old event as the current version reads it"
+    );
+    assert_eq!(h.observer.count("failed:"), 0);
+    node.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_event_of_a_format_the_type_does_not_read_stalls_its_projection_at_its_position() {
+    let h = Harness::new();
+    h.commit("a", 1).await;
+    let unread = unread_delta("p", 1);
     h.journal
         .inner
-        .persist::<Ledger>(std::slice::from_ref(&poison), None)
+        .persist::<Ledger>(std::slice::from_ref(&unread), None)
         .await
         .unwrap();
     h.commit("b", 1).await;
     let node = h.node("n1");
     h.until(async || h.observer.count("failed:") >= 1).await;
     let status = h.status().await;
-    assert_eq!(status.position, Position::new(1), "stops before the poison transaction");
+    assert_eq!(status.position, Position::new(1), "stops before the transaction of the event");
     assert_eq!(status.last_error.as_deref(), Some("journal: deserialization"));
     assert_eq!(
         h.observer.events().iter().find(|event| event.starts_with("failed:")).unwrap(),
         "failed:journal:deserialization:p:1"
     );
     assert!(h.view("a").await.is_some() && h.view("b").await.is_none());
-    // A sibling projection with an upcaster reads the same journal and goes past it.
-    let upcaster = || -> Vec<Box<dyn EventUpcaster>> { vec![Box::new(Heal)] };
-    let sibling = h.node_with("sibling", "n1", config(), upcaster());
-    h.until(async || {
-        h.checkpoints
-            .status(Some("sibling"))
-            .await
-            .unwrap()
-            .first()
-            .is_some_and(|status| status.position == Position::new(3))
-    })
-    .await;
-    assert_eq!(h.view("b").await.unwrap().view.history, [(1, 1)], "written by the sibling");
-    sibling.stop().await;
-    node.stop().await;
-    let node = h.node_with(crate::projection::support::NAME, "n2", config(), upcaster());
-    let status = h.caught_up(&["a", "b"]).await;
-    assert_eq!((status.failures, status.last_error), (0, None));
-    assert_eq!(h.view("p").await.unwrap().view.history, [(1, 0)], "the upcast event");
     node.stop().await;
 }
 

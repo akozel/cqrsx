@@ -2,7 +2,7 @@
 //! writes nothing, whatever mix of commands, rejections and snapshots came before it. A repeat whose event the load read
 //! (one after the last snapshot) is not even decided; an older one is decided, and the journal tells the attempt that
 //! wrote nothing that the id is taken.
-use crate::support::ledger::{Command, Delta, Ledger, Rejected, Services};
+use crate::support::ledger::{Command, Delta, Ledger, LedgerEvent, Rejected, Services};
 use cqrsx_core::{
     command::{
         CommandError,
@@ -170,7 +170,7 @@ proptest! {
                 let fold = |count: usize| {
                     let mut ledger = Ledger::default();
                     for event in events.iter().take(count) {
-                        ledger.apply(serde_json::from_str::<Delta>(&event.payload).unwrap());
+                        ledger.apply(LedgerEvent::Delta(serde_json::from_str::<Delta>(&event.payload).unwrap()));
                     }
                     ledger
                 };
@@ -247,7 +247,7 @@ impl AggregateStore<Ledger> for Yielding {
 
     async fn commit(
         &self,
-        events: Vec<Delta>,
+        events: Vec<LedgerEvent>,
         context: Self::Context,
         stamp: EventStamp,
         tasks: &[NewTask],

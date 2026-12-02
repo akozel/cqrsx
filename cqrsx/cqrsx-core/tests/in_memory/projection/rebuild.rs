@@ -1,5 +1,5 @@
 //! Rebuilds: the whole journal by cursor, one key on request, a document healed after a gap, next to live delivery.
-use crate::projection::support::{Harness, Heal, NAME, POLL, RETRY_BASE, config, config_builder, delta, key, old_delta};
+use crate::projection::support::{Harness, POLL, RETRY_BASE, config_builder, delta, key, old_delta};
 use crate::support::ledger::Ledger;
 use cqrsx_core::{
     journal::repository::EventRepository,
@@ -381,13 +381,13 @@ async fn a_requested_key_without_history_is_dropped_without_a_write() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_rebuild_reads_old_events_through_the_upcasters() {
+async fn a_rebuild_reads_events_of_an_older_version_through_the_chain() {
     let h = Harness::new();
     // Written straight to the journal: the command path cannot load the old event either.
     for event in [old_delta("a", 1), delta("a", 2, 5)] {
         h.journal.inner.persist::<Ledger>(&[event], None).await.unwrap();
     }
-    let node = h.node_with(NAME, "n1", config(), vec![Box::new(Heal)]);
+    let node = h.node("n1");
     h.until(async || h.view("a").await.is_some_and(|stored| stored.view.history.len() == 2))
         .await;
     let before = h.view("a").await.unwrap();
@@ -397,7 +397,7 @@ async fn a_rebuild_reads_old_events_through_the_upcasters() {
     assert_eq!(
         after.view.history,
         [(1, 0), (2, 5)],
-        "the old event folds as the upcaster reads it"
+        "the old event folds as the current version reads it"
     );
     assert_eq!((after.revision, h.observer.count("failed:")), (before.revision + 1, 0));
     node.stop().await;

@@ -668,7 +668,7 @@ where
         let mut poison = None;
         for entry in entries {
             let (position, key) = (entry.position, entry.event.aggregate_id.clone());
-            match entry.event.decode::<A>(self.ctx.upcasters.as_slice()) {
+            match entry.event.decode::<A>() {
                 Ok(event) => decoded.push((position, event)),
                 Err(_) => {
                     poison = Some((position, key));

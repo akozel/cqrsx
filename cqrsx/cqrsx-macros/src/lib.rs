@@ -35,19 +35,27 @@ pub fn derive_decide(input: TokenStream) -> TokenStream {
     run(command::expand_decide, input.into()).into()
 }
 
-/// The stored name and version of one event type: `#[event(name = "BookingCancelled", version = 1)]` on the
-/// type implements `cqrsx_core::domain::event::Event` with them. Both are stored with every event of the type and
-/// never change. A missing attribute or key, another key, a key given twice, a name that is not a string or is empty
-/// and a version that is not a positive `i32` do not compile. Examples: `cqrsx_core::domain::event::Event`.
+/// The stored name, version and format chain of one event type: `#[event(name = "BookingCancelled", version = 1)]` on
+/// the type implements `cqrsx_core::domain::event::Event` with them. Both are stored with every event of the type and
+/// never change. A later version names the one before it, `previous = Type` (a path is fine), and brings it up by a
+/// `From<Previous>` or a `Step<Previous>`; the type then reads every stored format of its chain.
+///
+/// Checked when the application compiles: the first version is 1; the previous version is exactly one less; the step
+/// between the two is written. Does not compile: a missing attribute or key, another key, a key given twice, a name
+/// that is not a string, is empty or holds `;` or `|`, a version that is not a positive `i32`, a `previous` that is not
+/// a type, a type or an enum with parameters or a `where` clause. Examples: `cqrsx_core::domain::event::Event`.
 #[proc_macro_derive(Event, attributes(event))]
 pub fn derive_event(input: TokenStream) -> TokenStream {
     run(event::expand_event, input.into()).into()
 }
 
 /// An aggregate's enum of events, every variant carrying one event type (`SeatBooked(SeatBooked)`): implements
-/// `cqrsx_core::domain::event::Events`, whose `event_type` and `event_version` are the `Event` of the variant's
-/// type. A variant without exactly one field, or whose type has no `#[derive(Event)]`, does not compile; other
-/// attributes of the enum (`#[serde(tag = "type")]`) stay as they are. Examples: `cqrsx_core::domain::event::Event`.
+/// `cqrsx_core::domain::event::Events`, whose `event_type` and `event_version` are the `Event` of the variant's type,
+/// whose `FORMATS` are those of the variants in order, and which stores the JSON of the variant's struct and picks the
+/// variant by the stored format. A variant without exactly one field, or whose type has no `#[derive(Event)]`, does
+/// not compile; nor do two variants that read one name and version, or an enum with parameters or a `where` clause.
+/// Other attributes of the enum (`#[serde(tag = "type")]`) stay as they are. Examples:
+/// `cqrsx_core::domain::event::Event`.
 #[proc_macro_derive(Events)]
 pub fn derive_events(input: TokenStream) -> TokenStream {
     run(event::expand_events, input.into()).into()

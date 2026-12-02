@@ -25,5 +25,6 @@ pub mod worker;
 /// What the expansions of the derive macros name; not an API.
 #[doc(hidden)]
 pub mod __private {
+    pub use crate::domain::event::derived::{decode_payload, distinct, encode_payload, reads};
     pub use serde_json;
 }

@@ -37,12 +37,31 @@ pub(crate) struct Show {
     pub(crate) seats: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// The booking as the box office first stored it: the fan under `holder`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Event)]
 #[event(name = "seat_booked", version = 1)]
+pub(crate) struct SeatBookedV1 {
+    pub(crate) seat: String,
+    pub(crate) holder: String,
+    pub(crate) booking_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+#[event(name = "seat_booked", version = 2, previous = SeatBookedV1)]
 pub(crate) struct SeatBooked {
     pub(crate) seat: String,
     pub(crate) fan: String,
     pub(crate) booking_id: Uuid,
+}
+
+impl From<SeatBookedV1> for SeatBooked {
+    fn from(first: SeatBookedV1) -> Self {
+        Self {
+            seat: first.seat,
+            fan: first.holder,
+            booking_id: first.booking_id,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Events)]

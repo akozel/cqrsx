@@ -2,17 +2,13 @@
 //! until the test lets it through), scripted failures and lost replies, a recording observer, and nodes
 //! that can be stopped or crashed. A crash is `JoinHandle::abort`: the key lanes of the crashed node
 //! finish their current job, like a slow owner that lost its lease, so every check holds for both outcomes.
-use crate::support::ledger::{Command, Delta, Ledger, Services};
+use crate::support::ledger::{Command, Delta, Ledger, LedgerEvent, Services};
 use chrono::{SubsecRound, Utc};
 use cqrsx_core::{
     command::{
         executor::StoreCommandExecutor, locks::LockLimits, metadata::CommandMetadata, retry::AggregateConflictRetryPolicy,
     },
-    domain::{
-        aggregate::Aggregate,
-        command::CommandId,
-        event::{EventEnvelope, EventFormat},
-    },
+    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
     journal::{
         AggregateStore, PersistenceError,
         feed::{FeedEntry, Position},
@@ -68,8 +64,9 @@ pub(crate) struct Balance {
 impl View<Ledger> for Balance {
     const NAME: &'static str = NAME;
     fn apply(&mut self, event: &EventEnvelope<Ledger>) {
-        self.total += i64::from(event.payload.0);
-        self.history.push((event.sequence, event.payload.0));
+        let LedgerEvent::Delta(Delta(value)) = event.payload;
+        self.total += i64::from(value);
+        self.history.push((event.sequence, value));
     }
 }
 
@@ -701,7 +698,7 @@ impl Harness {
 
     /// Starts a processor named [`NAME`] owned by `owner`.
     pub(crate) fn node(&self, owner: &str) -> Node {
-        self.node_with(NAME, owner, self.config, Vec::new())
+        self.node_with(NAME, owner, self.config)
     }
 
     /// A second wrapper over the same checkpoint rows, so one node can get faults of its own.
@@ -723,20 +720,13 @@ impl Harness {
         }
     }
 
-    /// Starts a processor of projection `name` with its own configuration and upcasters.
-    pub(crate) fn node_with(
-        &self,
-        name: &str,
-        owner: &str,
-        config: ProcessorConfig,
-        upcasters: Vec<Box<dyn cqrsx_core::journal::upcaster::EventUpcaster>>,
-    ) -> Node {
+    /// Starts a processor of projection `name` with its own configuration.
+    pub(crate) fn node_with(&self, name: &str, owner: &str, config: ProcessorConfig) -> Node {
         let projection = Arc::new(ViewProjection::new(self.views.clone()));
         let processor = ProjectionProcessor::new(name, self.journal.clone(), self.checkpoints.clone(), projection, config)
             .with_owner(owner)
             .with_observer(self.observer.clone())
-            .with_commit_wakeup(self.wakeup.clone())
-            .with_upcasters(upcasters);
+            .with_commit_wakeup(self.wakeup.clone());
         let shutdown = CancellationToken::new();
         Node {
             task: tokio::spawn(processor.run(shutdown.clone())),
@@ -768,7 +758,7 @@ impl Harness {
                     command_id: CommandId::generate(),
                     correlation_id: CommandId::generate(),
                     recorded_at: Utc::now().trunc_subsecs(6),
-                    payload: Delta(*delta),
+                    payload: LedgerEvent::Delta(Delta(*delta)),
                     metadata: HashMap::new(),
                 })
                 .unwrap()
@@ -875,25 +865,18 @@ impl Harness {
     }
 }
 
-/// Turns a version-2 delta nobody can read into a zero delta of the current version.
-pub(crate) struct Heal;
-
-impl cqrsx_core::journal::upcaster::EventUpcaster for Heal {
-    fn can_upcast(&self, format: EventFormat<'_>) -> bool {
-        format.event_type == "delta" && format.event_version == 2
-    }
-
-    fn upcast(&self, mut event: SerializedEvent) -> SerializedEvent {
-        event.payload = serde_json::json!(0).to_string();
-        event.event_version = 1;
-        event
-    }
-}
-
-/// A delta of `key` at `sequence` in the version-2 format only [`Heal`] reads.
+/// A delta of `key` at `sequence` as version 1 stored it; the ledger reads it as a zero delta.
 pub(crate) fn old_delta(key: &str, sequence: usize) -> SerializedEvent {
     let mut event = delta(key, sequence, 0);
-    event.event_version = 2;
+    event.event_version = 1;
+    event.payload = serde_json::json!({"amount": 0}).to_string();
+    event
+}
+
+/// A delta of `key` at `sequence` in a format newer than the ledger's code: nothing reads it.
+pub(crate) fn unread_delta(key: &str, sequence: usize) -> SerializedEvent {
+    let mut event = delta(key, sequence, 0);
+    event.event_version = 3;
     event.payload = serde_json::json!({"unknown": true}).to_string();
     event
 }
@@ -905,7 +888,7 @@ pub(crate) fn delta(key: &str, sequence: usize, value: i32) -> SerializedEvent {
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
-        payload: Delta(value),
+        payload: LedgerEvent::Delta(Delta(value)),
         metadata: HashMap::new(),
     })
     .unwrap()

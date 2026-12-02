@@ -6,9 +6,11 @@ use cqrsx_core::{
     command::{CommandError, causation::CORRELATION_ID},
     domain::aggregate::Aggregate,
     domain::command::CommandId,
-    journal::repository::EventRepository,
+    journal::{repository::EventRepository, serialized_event::SerializedEvent},
     memory::task_queue::TaskStatus,
 };
+#[cfg(feature = "operation-utils")]
+use cqrsx_framework::views::ViewsError;
 use cqrsx_framework::{Cqrsx, memory::InMemory};
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
@@ -207,4 +209,109 @@ async fn a_repeat_older_than_the_snapshot_leaves_the_halls_their_checkpoint_and_
         cqrsx.outbox().unwrap().tasks().len()
     })
     .await;
+}
+
+/// The id of the booking that version 1 of the event stored.
+pub(crate) const OLDER_BOOKING_ID: Uuid = Uuid::from_u128(0x0190_0000_0000_7000_8000_0000_0000_0001);
+
+/// The first event of `show` as the first version of the box office stored it: seat A1 booked by fox, the fan under
+/// `holder`.
+pub(crate) fn older_booking(show: &str) -> SerializedEvent {
+    let command_id = CommandId::from(OLDER_BOOKING_ID);
+    SerializedEvent {
+        aggregate_id: show.to_owned(),
+        sequence: 1,
+        aggregate_type: Show::TYPE.to_owned(),
+        event_type: "seat_booked".to_owned(),
+        event_version: 1,
+        command_id,
+        correlation_id: command_id,
+        recorded_at: std::time::SystemTime::now().into(),
+        payload: format!(r#"{{"seat":"A1","holder":"fox","booking_id":"{OLDER_BOOKING_ID}"}}"#),
+        metadata: "{}".to_owned(),
+    }
+}
+
+/// A booking stored by the first version of the event, written to the journal of `show` as its sequence 1 before the call,
+/// is read as the current one by everything that reads the journal: the command that decides on it, the view of the halls
+/// and, with `operation-utils`, the history, the verification of the view and the rebuild of its document.
+pub(crate) async fn a_booking_of_an_older_version_is_read_as_the_current_one(cqrsx: &Cqrsx, show: &str) {
+    let book = |seat: &str| BookSeat {
+        seat: seat.into(),
+        fan: "panda".into(),
+        booking_id: Uuid::now_v7(),
+    };
+    assert_eq!(
+        cqrsx
+            .execute::<Show>(&show.to_owned(), CommandId::generate(), book("A1"))
+            .await
+            .unwrap_err(),
+        CommandError::Rejected(ShowError::SeatTaken { seat: "A1".into() }),
+        "the command decides on the older booking read as the current one"
+    );
+    let booked = cqrsx
+        .execute::<Show>(&show.to_owned(), CommandId::generate(), book("A2"))
+        .await
+        .unwrap();
+    assert_eq!(booked.events[0].sequence, 2);
+
+    cqrsx.catch_up().await.unwrap();
+    let seats = BTreeMap::from([("A1".to_owned(), "fox".to_owned()), ("A2".to_owned(), "panda".to_owned())]);
+    let hall = cqrsx.view::<Hall>().get(&show).await.unwrap().unwrap();
+    assert_eq!(hall.view.seats, seats);
+    #[cfg(feature = "operation-utils")]
+    {
+        let history = cqrsx.history::<Show>(&show.to_owned()).await.unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(
+            history[0].payload,
+            ShowEvent::SeatBooked(SeatBooked {
+                seat: "A1".into(),
+                fan: "fox".into(),
+                booking_id: OLDER_BOOKING_ID,
+            })
+        );
+        assert_eq!(cqrsx.views().verify("halls").await.unwrap().differences, []);
+
+        // The rebuild reads the same history through the same chain: the document is replaced, and is the same.
+        loop {
+            match cqrsx.view::<Hall>().rebuild(&show).await {
+                Ok(()) => break,
+                Err(ViewsError::NotStarted) => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+                Err(error) => panic!("the rebuild is refused: {error}"),
+            }
+        }
+        let rebuilt = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let again = cqrsx.view::<Hall>().get(&show).await.unwrap().unwrap();
+                if again.revision > hall.revision {
+                    break again;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the document of the show is rebuilt");
+        assert_eq!(rebuilt.view.seats, seats);
+        assert_eq!(cqrsx.views().verify("halls").await.unwrap().differences, []);
+    }
+}
+
+#[tokio::test]
+async fn a_booking_of_an_older_version_is_read_as_the_current_one_in_memory() {
+    let cqrsx = Cqrsx::from_lookup("SHOP", |_| None)
+        .event_store(InMemory)
+        .projections(InMemory)
+        .module(box_office)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    cqrsx
+        .journal()
+        .unwrap()
+        .persist::<Show>(&[older_booking("s-old")], None)
+        .await
+        .unwrap();
+    a_booking_of_an_older_version_is_read_as_the_current_one(&cqrsx, "s-old").await;
 }

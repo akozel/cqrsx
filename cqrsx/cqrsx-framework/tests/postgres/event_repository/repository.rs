@@ -1,5 +1,5 @@
 //! The event repository and the aggregate store over it on a real database: whole batches, snapshot revisions,
-//! commits read back, upcasters, and a repository without an outbox.
+//! commits read back, and a repository without an outbox.
 use super::support::Database;
 use crate::{CommandId, Delta, Ledger, SubsecRound, Utc, event_for, stamp};
 use cqrsx_core::domain::aggregate::Aggregate;

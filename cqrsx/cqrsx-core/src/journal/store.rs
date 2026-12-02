@@ -5,11 +5,10 @@ use crate::{
         repository::EventRepository,
         serialized_event::{SerializedEvent, deserialize_events, serialize_events},
         snapshot::SerializedSnapshot,
-        upcaster::EventUpcaster,
     },
     task::NewTask,
 };
-use std::{fmt, marker::PhantomData, num::NonZeroUsize, sync::Arc};
+use std::{fmt, marker::PhantomData, num::NonZeroUsize};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SnapshotPolicy {
@@ -40,8 +39,8 @@ impl SnapshotPolicy {
 
 /// The aggregate store over an [`EventRepository`]: a load replays the aggregate's events, a commit appends the new
 /// ones. [`with_snapshots`](Self::with_snapshots) adds a snapshot of the state every so many events, from which a load
-/// starts; [`with_upcasters`](Self::with_upcasters) brings old versions of the events to their current form as they
-/// are read. A clone shares the upcasters and clones the repository.
+/// starts. An event of an older version reads as the current one: that is the decoding of the event type. A clone
+/// clones the repository.
 ///
 /// ```
 /// # mod example {
@@ -89,11 +88,10 @@ where
 {
     repository: R,
     snapshot_policy: SnapshotPolicy,
-    event_upcasters: Arc<[Box<dyn EventUpcaster>]>,
     _phantom: PhantomData<A>,
 }
 
-// By hand: the repository need not be `Debug`, and the upcasters are trait objects.
+// By hand: the repository need not be `Debug`.
 impl<R, A> fmt::Debug for EventSourcedStore<R, A>
 where
     R: EventRepository,
@@ -103,7 +101,6 @@ where
         f.debug_struct("EventSourcedStore")
             .field("aggregate_type", &A::TYPE)
             .field("snapshot_policy", &self.snapshot_policy)
-            .field("upcasters", &self.event_upcasters.len())
             .finish_non_exhaustive()
     }
 }
@@ -117,7 +114,6 @@ where
         Self {
             repository: self.repository.clone(),
             snapshot_policy: self.snapshot_policy,
-            event_upcasters: self.event_upcasters.clone(),
             _phantom: PhantomData,
         }
     }
@@ -128,12 +124,11 @@ where
     R: EventRepository,
     A: Aggregate + Send + Sync,
 {
-    /// A store over `repo` without snapshots or upcasters: every load replays the aggregate's whole history.
+    /// A store over `repo` without snapshots: every load replays the aggregate's whole history.
     pub fn new(repo: R) -> Self {
         Self {
             repository: repo,
             snapshot_policy: SnapshotPolicy::Disabled,
-            event_upcasters: Arc::new([]),
             _phantom: PhantomData,
         }
     }
@@ -142,13 +137,6 @@ where
     /// snapshot and the events after it instead of the whole history.
     pub fn with_snapshots(mut self, snapshot_interval: NonZeroUsize) -> Self {
         self.snapshot_policy = SnapshotPolicy::Every(snapshot_interval);
-        self
-    }
-
-    /// Passes every event a load reads through `event_upcasters`, in the given order: each one gets the event as the
-    /// ones before it left it, so the upcaster of an older version comes before that of a newer one.
-    pub fn with_upcasters(mut self, event_upcasters: Vec<Box<dyn EventUpcaster>>) -> Self {
-        self.event_upcasters = event_upcasters.into();
         self
     }
 }
@@ -162,7 +150,7 @@ where
 
     async fn load_events(&self, aggregate_id: &str) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
         let serialized_events = self.repository.events::<A>(aggregate_id).await?;
-        deserialize_events(serialized_events, &self.event_upcasters)
+        deserialize_events(serialized_events)
     }
 
     async fn load_aggregate(&self, aggregate_id: &str) -> Result<CommittedAggregate<A>, PersistenceError> {
@@ -195,7 +183,7 @@ where
         // Decoded and applied one by one, never collected: an event that does not decode fails the load, and the
         // state the events before it built is dropped with the context.
         for event in events_to_apply {
-            let envelope: EventEnvelope<A> = event.decode(&self.event_upcasters)?;
+            let envelope: EventEnvelope<A> = event.decode()?;
             context.applied_commands.push((envelope.command_id, envelope.sequence));
             context.last_sequence = envelope.sequence;
             context.aggregate.apply(envelope.payload);
@@ -733,7 +721,7 @@ pub(crate) mod tests {
             let store = EventSourcedStore::<_, Counter>::new(ScriptedRepository::default()).with_snapshots(every(3));
             assert_eq!(
                 format!("{store:?}"),
-                r#"EventSourcedStore { aggregate_type: "counter", snapshot_policy: Every(3), upcasters: 0, .. }"#
+                r#"EventSourcedStore { aggregate_type: "counter", snapshot_policy: Every(3), .. }"#
             );
         }
 

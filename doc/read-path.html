@@ -365,7 +365,7 @@ ul.plain { margin: 0; padding-left: 1.2em; display: grid; gap: 8px; max-width: v
   </figure>
   <ul class="plain">
     <li><strong>A gap heals in place.</strong> A document that is behind the delivered events (<code>PersistenceError::SequenceGap</code>) writes nothing; the owner queues a rebuild of that key behind the failed job, and the page waits for the rebuild as for the job. The round does not fail.</li>
-    <li><strong>An event that does not decode</strong> cuts its page before its transaction and stops the reading there. The view stands at that place and repeats with the pause until the event can be read (an upcaster, a fix of the code).</li>
+    <li><strong>An event that does not decode</strong> cuts its page before its transaction and stops the reading there. The view stands at that place and repeats with the pause until the event can be read (a release whose event types read its format).</li>
     <li><strong>A lost lease</strong> (another token on the row, or no successful extension before the local deadline) ends the ownership at once; the processor goes back to claiming.</li>
   </ul>
 </section>

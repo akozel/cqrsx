@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(
             format!("{processor:?}"),
             format!(
-                "ProjectionProcessor {{ name: {:?}, aggregate_type: {:?}, owner: {:?}, upcasters: 0, config: {:?}, .. }}",
+                "ProjectionProcessor {{ name: {:?}, aggregate_type: {:?}, owner: {:?}, config: {:?}, .. }}",
                 Hall::NAME,
                 Show::TYPE,
                 cqrsx.owner,
@@ -305,7 +305,7 @@ mod tests {
         let executor = |retry: AggregateConflictRetryPolicy, limits: LockLimits| {
             format!("retry_policy: {retry:?}, lock_limits: {limits:?}, commit_wakeup: true, observer: false")
         };
-        let printed = |owner: &str, config: ProcessorConfig| format!("owner: {owner:?}, upcasters: 0, config: {config:?}, ..");
+        let printed = |owner: &str, config: ProcessorConfig| format!("owner: {owner:?}, config: {config:?}, ..");
         let [
             (defaults_executor, defaults_store, defaults_processor, defaults_owner),
             (set_executor, set_store, set_processor, set_owner),

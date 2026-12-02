@@ -117,7 +117,7 @@ mod rebuild;
 use crate::{
     diagnostics,
     domain::aggregate::Aggregate,
-    journal::{repository::EventRepository, upcaster::EventUpcaster, wakeup::CommitWakeup},
+    journal::{repository::EventRepository, wakeup::CommitWakeup},
     projection::{
         EventHandler, RebuildableProjection,
         checkpoint::{CheckpointError, CheckpointKey, CheckpointStore, Claimed},
@@ -175,7 +175,6 @@ pub struct ProjectionProcessor<A: Aggregate, R, C> {
     repository: Arc<R>,
     checkpoints: Arc<C>,
     projection: Arc<dyn RebuildableProjection<A>>,
-    upcasters: Vec<Box<dyn EventUpcaster>>,
     observer: Arc<dyn ProjectionObserver>,
     wakeup: CommitWakeup,
     config: ProcessorConfig,
@@ -188,7 +187,6 @@ impl<A: Aggregate, R, C> fmt::Debug for ProjectionProcessor<A, R, C> {
             .field("name", &self.name)
             .field("aggregate_type", &A::TYPE)
             .field("owner", &self.owner)
-            .field("upcasters", &self.upcasters.len())
             .field("config", &self.config)
             .finish_non_exhaustive()
     }
@@ -221,17 +219,10 @@ where
             repository,
             checkpoints,
             projection,
-            upcasters: Vec::new(),
             observer: Arc::new(NoObserver),
             wakeup: CommitWakeup::new(),
             config,
         }
-    }
-
-    /// Upcasters applied to every event read from the journal, live and on a rebuild, in order.
-    pub fn with_upcasters(mut self, upcasters: Vec<Box<dyn EventUpcaster>>) -> Self {
-        self.upcasters = upcasters;
-        self
     }
 
     pub fn with_observer(mut self, observer: Arc<dyn ProjectionObserver>) -> Self {
@@ -267,10 +258,8 @@ where
     /// one lease), moves the checkpoint and releases the row at once.
     pub async fn run(self, shutdown: CancellationToken) {
         let permits = Arc::new(Semaphore::new(self.config.write_concurrency().min(Semaphore::MAX_PERMITS)));
-        let upcasters = Arc::new(self.upcasters);
         let rebuilder = Arc::new(HistoryRebuilder::new(
             self.repository.clone(),
-            upcasters.clone(),
             self.projection.clone(),
             permits.clone(),
         ));
@@ -284,7 +273,6 @@ where
             checkpoints: self.checkpoints,
             config: self.config,
             observer: self.observer,
-            upcasters,
             delivery,
             wakeup: self.wakeup,
             shutdown,
@@ -303,7 +291,6 @@ pub(super) struct ProcessorContext<A: Aggregate, R, C> {
     pub(super) checkpoints: Arc<C>,
     pub(super) config: ProcessorConfig,
     pub(super) observer: Arc<dyn ProjectionObserver>,
-    pub(super) upcasters: Arc<Vec<Box<dyn EventUpcaster>>>,
     pub(super) delivery: OrderedDelivery<A>,
     pub(super) wakeup: CommitWakeup,
     pub(super) shutdown: CancellationToken,

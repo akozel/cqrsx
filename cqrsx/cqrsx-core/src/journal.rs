@@ -4,7 +4,6 @@ pub mod repository;
 pub mod serialized_event;
 pub mod snapshot;
 pub mod store;
-pub mod upcaster;
 pub mod wakeup;
 
 use crate::{
