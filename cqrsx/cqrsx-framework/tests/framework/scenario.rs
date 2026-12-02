@@ -8,6 +8,7 @@ use cqrsx_core::{
     domain::command::CommandId,
     journal::{repository::EventRepository, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
     memory::task_queue::TaskStatus,
+    testing::stored::{assert_every_format_has_a_sample, assert_state_sample, stored_history},
 };
 #[cfg(feature = "operation-utils")]
 use cqrsx_framework::views::ViewsError;
@@ -365,5 +366,66 @@ async fn a_snapshot_of_another_format_is_not_used_and_the_first_commit_replaces_
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&snapshot.payload).unwrap(),
         serde_json::json!({"seats": {"A1": "fox", "A2": "panda"}})
+    );
+}
+
+const SEAT_BOOKED_V1: &str = r#"{"seat":"A1","holder":"fox","booking_id":"00000000-0000-0000-0000-000000000001"}"#;
+const SEAT_BOOKED_V2: &str = r#"{"seat":"A2","fan":"panda","booking_id":"00000000-0000-0000-0000-000000000002"}"#;
+
+/// The scenario of the snapshot of another format, with the history written by the test tools: the rows of the older
+/// release and its snapshot are put in the journal, the samples of the formats and of the state are checked.
+#[tokio::test]
+async fn a_stored_history_and_a_snapshot_of_the_old_release_are_read_through_the_test_tools() {
+    assert_every_format_has_a_sample::<ShowEvent>(&[("seat_booked", 1, SEAT_BOOKED_V1), ("seat_booked", 2, SEAT_BOOKED_V2)]);
+    assert_state_sample::<Show>(
+        Show::STATE_VERSION,
+        &[("seat_booked", 1, SEAT_BOOKED_V1), ("seat_booked", 2, SEAT_BOOKED_V2)],
+        r#"{"seats":{"A1":"fox","A2":"panda"}}"#,
+    );
+
+    let cqrsx = Cqrsx::from_lookup("SHOP", |name| (name == "SHOP_SNAPSHOT_EVERY").then(|| "100".to_owned()))
+        .event_store(InMemory)
+        .projections(InMemory)
+        .module(box_office)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    let show = "s-test-tools".to_owned();
+    let history = stored_history::<Show>(&show, &[("seat_booked", 1, SEAT_BOOKED_V1)]);
+    // The snapshot of the older release: its state would free the seat.
+    let snapshot = SerializedSnapshot {
+        aggregate_id: show.clone(),
+        payload: r#"{"seats":{}}"#.to_owned(),
+        last_sequence: 1,
+        revision: 1,
+        format: "v1|seat_booked.1".to_owned(),
+    };
+    cqrsx
+        .journal()
+        .unwrap()
+        .persist::<Show>(&history, Some(snapshot))
+        .await
+        .unwrap();
+    let book = |seat: &str| BookSeat {
+        seat: seat.into(),
+        fan: "panda".into(),
+        booking_id: Uuid::now_v7(),
+    };
+    assert_eq!(
+        cqrsx
+            .execute::<Show>(&show, CommandId::generate(), book("A1"))
+            .await
+            .unwrap_err(),
+        CommandError::Rejected(ShowError::SeatTaken { seat: "A1".into() }),
+        "the snapshot of the other format is not used"
+    );
+    cqrsx.execute::<Show>(&show, CommandId::generate(), book("A2")).await.unwrap();
+    let snapshot = cqrsx.journal().unwrap().snapshot::<Show>(&show).await.unwrap().unwrap();
+    assert_eq!(snapshot.format, "v1;seat_booked.2|seat_booked.1;seat_booked.2");
+    assert_state_sample::<Show>(
+        Show::STATE_VERSION,
+        &[("seat_booked", 1, SEAT_BOOKED_V1), ("seat_booked", 2, SEAT_BOOKED_V2)],
+        &snapshot.payload,
     );
 }

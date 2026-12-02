@@ -1,4 +1,8 @@
-use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::Events};
+use cqrsx_core::domain::{
+    aggregate::Aggregate,
+    command::Decide,
+    event::{Event, Events},
+};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 
@@ -7,15 +11,23 @@ pub(crate) struct Ledger {
     pub balance: i64,
     pub history: Vec<i32>,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// The delta as the ledger first stored it: `{"amount": n}`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+#[event(name = "delta", version = 1)]
+pub(crate) struct DeltaV1 {
+    pub amount: i32,
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+#[event(name = "delta", version = 2, previous = DeltaV1)]
 pub(crate) struct Delta(pub i32);
-impl Events for Delta {
-    fn event_type(&self) -> &'static str {
-        "delta"
+impl From<DeltaV1> for Delta {
+    fn from(v1: DeltaV1) -> Self {
+        Self(v1.amount)
     }
-    fn event_version(&self) -> i32 {
-        1
-    }
+}
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Events)]
+pub(crate) enum LedgerEvent {
+    Delta(Delta),
 }
 /// One delta: refused when it would take the balance below zero.
 #[derive(Clone, Debug)]
@@ -31,21 +43,22 @@ impl Aggregate for Ledger {
     const TYPE: &'static str = "ledger";
     type Id = String;
     type Command = Command;
-    type Event = Delta;
+    type Event = LedgerEvent;
     type Rejection = Rejected;
     type Rules = Services;
-    fn apply(&mut self, event: Delta) {
-        self.balance += i64::from(event.0);
-        self.history.push(event.0);
+    fn apply(&mut self, event: LedgerEvent) {
+        let LedgerEvent::Delta(Delta(value)) = event;
+        self.balance += i64::from(value);
+        self.history.push(value);
     }
 }
 impl Decide<Ledger> for Command {
-    fn decide(self, ledger: &Ledger, services: &Services) -> Result<Delta, Rejected> {
+    fn decide(self, ledger: &Ledger, services: &Services) -> Result<LedgerEvent, Rejected> {
         services.0.lock().unwrap().push("decide");
         let Command::Adjust(value) = self;
         if ledger.balance + i64::from(value) < 0 {
             return Err(Rejected);
         }
-        Ok(Delta(value))
+        Ok(LedgerEvent::Delta(Delta(value)))
     }
 }

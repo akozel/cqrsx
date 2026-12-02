@@ -142,7 +142,7 @@ impl<A: Aggregate> TryFrom<SerializedEvent> for EventEnvelope<A> {
 
 /// The event stored as `format`, in the form of the code. A decoding written by hand that reads a format which is
 /// neither the event's own nor listed in `FORMATS` is refused: a snapshot would not know of the format.
-fn decode_event<E: Events>(format: EventFormat<'_>, payload: &str, stored: &Stored<'_>) -> Result<E, DecodeError> {
+pub(crate) fn decode_event<E: Events>(format: EventFormat<'_>, payload: &str, stored: &Stored<'_>) -> Result<E, DecodeError> {
     let event = unwinding::catch_unwind_sync(|| E::decode(format, payload, stored)).unwrap_or_else(|Panicked| {
         Err(DecodeError::Panicked {
             event_type: format.event_type.to_owned(),

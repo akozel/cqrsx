@@ -20,8 +20,9 @@ the library below are relative to `cqrsx/`.
 - `cqrsx-core/src/memory` — the backend in memory: journal, checkpoints, views, task queue (feature `test-utils`; the crate's
   own tests always have it).
 - `cqrsx-core/src/testing` — the test tools of an application: `framework.rs` (`TestFramework`, aggregate given/when/then),
-  `validator.rs`, `command_executor.rs` (use-case tests over a journal in memory), `unavailable_store.rs` (feature
-  `test-utils`, as `memory`); `tests/testing.rs` runs them on an example application.
+  `validator.rs`, `command_executor.rs` (use-case tests over a journal in memory), `stored.rs` (samples of stored
+  events and of the state of a snapshot), `unavailable_store.rs` (feature `test-utils`, as `memory`); `tests/testing.rs`
+  runs them on an example application.
 - `cqrsx-core/src/task` — a task as data: `NewTask`, format, attempt, policies.
 - `cqrsx-core/src/worker` — running tasks: handlers, dispatcher, adapters, executor, queue port, runtime.
 - `cqrsx-core/src/diagnostics.rs` — the one public part of the log module: `safe_type`, `StorageFailure` (category and code

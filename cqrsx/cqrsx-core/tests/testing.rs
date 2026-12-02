@@ -10,5 +10,7 @@
 )]
 #[path = "testing/scenarios.rs"]
 mod scenarios;
+#[path = "testing/stored.rs"]
+mod stored;
 #[path = "testing/support.rs"]
 mod support;

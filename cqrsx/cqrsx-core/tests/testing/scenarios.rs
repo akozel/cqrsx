@@ -1,25 +1,32 @@
 use crate::support::ledger::*;
 use cqrsx_core::testing::framework::TestFramework;
 
+fn delta(value: i32) -> LedgerEvent {
+    LedgerEvent::Delta(Delta(value))
+}
+
 #[test]
 fn a_framework_prints_its_history_and_a_validator_its_result() {
-    let framework = TestFramework::<Ledger>::new(Services::default()).given(vec![Delta(4)]);
+    let framework = TestFramework::<Ledger>::new(Services::default()).given(vec![delta(4)]);
     assert_eq!(
         format!("{framework:?}"),
-        r#"TestFramework { aggregate_type: "ledger", events: [Delta(4)], .. }"#
+        r#"TestFramework { aggregate_type: "ledger", events: [Delta(Delta(4))], .. }"#
     );
     let validator = framework.when(Command::Adjust(-1));
-    assert_eq!(format!("{validator:?}"), "AggregateResultValidator { result: Ok(Delta(-1)) }");
-    validator.then_expect_event(&Delta(-1));
+    assert_eq!(
+        format!("{validator:?}"),
+        "AggregateResultValidator { result: Ok(Delta(Delta(-1))) }"
+    );
+    validator.then_expect_event(&delta(-1));
 }
 
 #[test]
 fn typed_errors_and_success_can_be_inspected() {
     TestFramework::<Ledger>::new(Services::default())
-        .given(vec![Delta(4)])
-        .and(vec![Delta(3)])
+        .given(vec![delta(4)])
+        .and(vec![delta(3)])
         .when(Command::Adjust(-7))
-        .then_expect_event(&Delta(-7));
+        .then_expect_event(&delta(-7));
     TestFramework::<Ledger>::new(Services::default())
         .given_no_previous_events()
         .when(Command::Adjust(-1))
@@ -30,7 +37,7 @@ fn typed_errors_and_success_can_be_inspected() {
             .when(Command::Adjust(2))
             .into_result()
             .unwrap(),
-        Delta(2)
+        delta(2)
     );
 }
 

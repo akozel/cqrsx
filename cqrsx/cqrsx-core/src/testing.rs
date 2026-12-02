@@ -10,6 +10,74 @@
 //! task queue [`MemoryTaskQueue`](crate::memory::task_queue::MemoryTaskQueue), and the framework in memory
 //! (`cqrsx_framework::Cqrsx` with `event_store(InMemory)`) assembles all of them.
 //!
+//! The samples of what the journal stores are written as a row keeps them, a type, a version and a payload, and checked
+//! without a store: [`stored::stored_event`] reads one through the chain of versions as every reader of the journal does,
+//! [`stored::assert_every_format_has_a_sample`] demands a decoding sample of every format the events list and of no other,
+//! [`stored::stored_history`] makes the rows of an aggregate's journal of them (for a journal in memory, beside the snapshot
+//! of an older release), and [`stored::assert_state_sample`] checks that the events of such a history fold into the state a
+//! snapshot sample holds, which reads back as it was written.
+//!
+//! ```
+//! # use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Event, Events}};
+//! # use serde::{Deserialize, Serialize};
+//! # use std::{collections::BTreeMap, convert::Infallible};
+//! # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+//! # #[event(name = "SeatBooked", version = 1)]
+//! # struct SeatBookedV1 {
+//! #     seat: String,
+//! #     price: u32,
+//! # }
+//! # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+//! # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+//! # struct SeatBooked {
+//! #     seat: String,
+//! #     price_cents: u32,
+//! # }
+//! # impl From<SeatBookedV1> for SeatBooked {
+//! #     fn from(v1: SeatBookedV1) -> Self {
+//! #         Self { seat: v1.seat, price_cents: v1.price * 100 }
+//! #     }
+//! # }
+//! # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Events)]
+//! # enum ConcertEvent {
+//! #     SeatBooked(SeatBooked),
+//! # }
+//! # #[derive(Default, Serialize, Deserialize)]
+//! # struct Concert {
+//! #     booked: BTreeMap<String, u32>,
+//! # }
+//! # impl Aggregate for Concert {
+//! #     const TYPE: &'static str = "concert";
+//! #     type Id = String;
+//! #     type Command = ();
+//! #     type Event = ConcertEvent;
+//! #     type Rejection = Infallible;
+//! #     type Rules = ();
+//! #     fn apply(&mut self, ConcertEvent::SeatBooked(booked): ConcertEvent) {
+//! #         self.booked.insert(booked.seat, booked.price_cents);
+//! #     }
+//! # }
+//! # impl Decide<Concert> for () {
+//! #     fn decide(self, _: &Concert, _: &()) -> Result<ConcertEvent, Infallible> {
+//! #         Ok(ConcertEvent::SeatBooked(SeatBooked { seat: "B4".into(), price_cents: 8000 }))
+//! #     }
+//! # }
+//! use cqrsx_core::testing::stored::{assert_every_format_has_a_sample, assert_state_sample, stored_event};
+//!
+//! const SEAT_BOOKED_V1: &str = r#"{"seat":"B4","price":80}"#;
+//! const SEAT_BOOKED_V2: &str = r#"{"seat":"B4","price_cents":8000}"#;
+//!
+//! // Every format of the events has a sample, and every sample decodes.
+//! assert_every_format_has_a_sample::<ConcertEvent>(&[("SeatBooked", 1, SEAT_BOOKED_V1), ("SeatBooked", 2, SEAT_BOOKED_V2)]);
+//! // The meaning of the step: 80 euros are 8000 cents.
+//! assert_eq!(
+//!     stored_event::<ConcertEvent>("SeatBooked", 1, SEAT_BOOKED_V1).unwrap(),
+//!     stored_event::<ConcertEvent>("SeatBooked", 2, SEAT_BOOKED_V2).unwrap(),
+//! );
+//! // The state a snapshot holds is what the stored events fold into.
+//! assert_state_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"booked":{"B4":8000}}"#);
+//! ```
+//!
 //! A failed check is a panic (rule 8 of `.claude/rules/rust-style.md`): the tools say so in `# Panics`.
 //!
 //! ```
@@ -78,5 +146,6 @@
 
 pub mod command_executor;
 pub mod framework;
+pub mod stored;
 pub mod unavailable_store;
 pub mod validator;
