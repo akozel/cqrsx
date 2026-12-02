@@ -441,7 +441,7 @@ The sidecar (`encore-sidecar`) deliberately does not depend on `cqrsx`. It has t
 |---|---|
 | `GET /inspect/health` | liveness and availability of both databases |
 | `GET /inspect/postgres/events?aggregate_id=&limit=200` | the latest events, newest first |
-| `GET /inspect/postgres/snapshots?aggregate_id=&limit=50` | snapshots |
+| `GET /inspect/postgres/snapshots?aggregate_id=&limit=50` | snapshots: `aggregate_type`, `aggregate_id`, `last_sequence`, `revision`, `format`, `payload` |
 | `GET /inspect/postgres/outbox?limit=200` | outbox tasks |
 | `GET /inspect/postgres/tables` | tables and columns (`information_schema`) |
 | `GET /inspect/mongo/{database}/{collection}?limit=100` | documents of a collection from the allow list (`encore_read.concert_halls`, `encore_read.fan_wallets`, `encore_read.projection_checkpoints`, `mail_service.inbox`), otherwise 404 |
@@ -517,7 +517,7 @@ Layout (`App.vue`):
 | `EncorePanel` | 🧨 wipe, ⏪ Encore!, 🐢 slow mode (on by default), progress, result, 🔍 verify, ⟲ reset the demo; state, lag and owner of each projection |
 | `XrayPanel` | the frame of an X-ray panel: DBMS badge (🐘 / 🍃), name, counter, ⓘ explanation, `</>` — the query from the sidecar's answer |
 | `EventStorePanel` | events of both aggregates with a `Concert` / `Fan` badge, filters "only this concert" and "only this fan", new rows are highlighted; 📸 on rows with `sequence % snapshot_every == 0` |
-| `SnapshotsPanel` | `aggregate_id`, `last_sequence`, `revision`, payload |
+| `SnapshotsPanel` | `aggregate_id`, `last_sequence`, `revision`, `format` (what the state was computed with: the version of the state and of the events before `\|`, the formats it folds after it), payload |
 | `OutboxPanel` | tasks: type (🔁 chain step, 🎫, 💸), status (§4.6), "attempt n/max" with 🎲 for each refusal, countdown to the retry, `last_error`, payload; counters by status |
 | `MongoPanel` | tabs `concert_halls`, `fan_wallets`, `projection_checkpoints`; changed paths are highlighted (`lib/diff.ts`); the current concert's document and the persona's ledgers come first |
 | `MailboxPanel` | e-mails from `mail_service.inbox`; badge "NOT a read model — external service" |

@@ -165,6 +165,7 @@
     {
       "aggregate_id": "local",
       "aggregate_type": "stored_journal",
+      "format": "v1|ValueSet.1",
       "last_sequence": 2,
       "payload": {
         "value": 6
@@ -174,6 +175,7 @@
     {
       "aggregate_id": "old",
       "aggregate_type": "stored_journal",
+      "format": "v1|ValueSet.1",
       "last_sequence": 2,
       "payload": {
         "value": 20
@@ -183,6 +185,7 @@
     {
       "aggregate_id": "shared",
       "aggregate_type": "stored_journal",
+      "format": "v1|ValueSet.1",
       "last_sequence": 4,
       "payload": {
         "value": 40

@@ -17,10 +17,11 @@ fn append_snapshot<'args, A: Aggregate>(snapshot: &'args SnapshotWrite, query: &
         SnapshotWrite::Insert {
             aggregate_id,
             payload,
+            format,
             revision,
             last_sequence,
         } => {
-            query.push("written_snapshot AS (INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, payload) VALUES (");
+            query.push("written_snapshot AS (INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, format, payload) VALUES (");
             query
                 .push_bind(A::TYPE)
                 .push(", ")
@@ -30,12 +31,15 @@ fn append_snapshot<'args, A: Aggregate>(snapshot: &'args SnapshotWrite, query: &
                 .push(", ")
                 .push_bind(*revision)
                 .push(", ")
+                .push_bind(format.as_str())
+                .push(", ")
                 .push_bind(payload.as_str())
                 .push("::json) RETURNING 1), ");
         }
         SnapshotWrite::Update {
             aggregate_id,
             payload,
+            format,
             revision,
             last_sequence,
         } => {
@@ -44,6 +48,8 @@ fn append_snapshot<'args, A: Aggregate>(snapshot: &'args SnapshotWrite, query: &
                 .push_bind(*last_sequence)
                 .push(", revision = ")
                 .push_bind(*revision)
+                .push(", format = ")
+                .push_bind(format.as_str())
                 .push(", payload = ")
                 .push_bind(payload.as_str())
                 .push("::json WHERE aggregate_type = ")

@@ -13,9 +13,9 @@ pub const EVENTS_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggreg
 FROM events ORDER BY recorded_at DESC, aggregate_id, sequence DESC LIMIT $1) t";
 pub const EVENTS_BY_AGGREGATE_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata \
 FROM events WHERE aggregate_id = $2 ORDER BY sequence DESC LIMIT $1) t";
-pub const SNAPSHOTS_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, last_sequence, revision, payload \
+pub const SNAPSHOTS_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, last_sequence, revision, format, payload \
 FROM snapshots ORDER BY aggregate_type, aggregate_id LIMIT $1) t";
-pub const SNAPSHOTS_BY_AGGREGATE_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, last_sequence, revision, payload \
+pub const SNAPSHOTS_BY_AGGREGATE_QUERY: &str = "SELECT row_to_json(t) AS row FROM (SELECT aggregate_type, aggregate_id, last_sequence, revision, format, payload \
 FROM snapshots WHERE aggregate_id = $2 ORDER BY aggregate_type LIMIT $1) t";
 pub const OUTBOX_QUERY: &str =
     "SELECT row_to_json(t) AS row FROM (SELECT * FROM transactional_outbox ORDER BY created_at DESC, id LIMIT $1) t";
@@ -274,6 +274,13 @@ mod tests {
         }
         assert!(EVENTS_QUERY.contains("ORDER BY recorded_at DESC, aggregate_id, sequence DESC"));
         assert!(!EVENTS_QUERY.contains("metadata->>"));
+    }
+
+    #[test]
+    fn the_snapshot_queries_select_the_format_of_the_snapshot() {
+        for query in [SNAPSHOTS_QUERY, SNAPSHOTS_BY_AGGREGATE_QUERY] {
+            assert!(query.contains("revision, format, payload"), "{query}");
+        }
     }
 
     #[test]

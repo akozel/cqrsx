@@ -6,7 +6,7 @@ use cqrsx_core::{
     command::{CommandError, causation::CORRELATION_ID},
     domain::aggregate::Aggregate,
     domain::command::CommandId,
-    journal::{repository::EventRepository, serialized_event::SerializedEvent},
+    journal::{repository::EventRepository, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
     memory::task_queue::TaskStatus,
 };
 #[cfg(feature = "operation-utils")]
@@ -314,4 +314,56 @@ async fn a_booking_of_an_older_version_is_read_as_the_current_one_in_memory() {
         .await
         .unwrap();
     a_booking_of_an_older_version_is_read_as_the_current_one(&cqrsx, "s-old").await;
+}
+
+/// A snapshot written by another release (its first half is `v1`, the code's is `v1;seat_booked.2`) is not used, though
+/// its state would free the seat: the history is read through the chain and the seat is taken. The first commit after
+/// the load writes a snapshot of the code's format at once, with the interval far off.
+#[tokio::test]
+async fn a_snapshot_of_another_format_is_not_used_and_the_first_commit_replaces_it_in_memory() {
+    let cqrsx = Cqrsx::from_lookup("SHOP", |name| (name == "SHOP_SNAPSHOT_EVERY").then(|| "100".to_owned()))
+        .event_store(InMemory)
+        .projections(InMemory)
+        .module(box_office)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    let show = "s-other-format".to_owned();
+    cqrsx
+        .journal()
+        .unwrap()
+        .persist::<Show>(
+            &[older_booking(&show)],
+            Some(SerializedSnapshot {
+                aggregate_id: show.clone(),
+                payload: r#"{"seats":{}}"#.to_owned(),
+                last_sequence: 1,
+                revision: 1,
+                format: "v1|seat_booked.1".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+    let book = |seat: &str| BookSeat {
+        seat: seat.into(),
+        fan: "panda".into(),
+        booking_id: Uuid::now_v7(),
+    };
+    assert_eq!(
+        cqrsx
+            .execute::<Show>(&show, CommandId::generate(), book("A1"))
+            .await
+            .unwrap_err(),
+        CommandError::Rejected(ShowError::SeatTaken { seat: "A1".into() }),
+        "the snapshot of the other format is not used"
+    );
+    cqrsx.execute::<Show>(&show, CommandId::generate(), book("A2")).await.unwrap();
+    let snapshot = cqrsx.journal().unwrap().snapshot::<Show>(&show).await.unwrap().unwrap();
+    assert_eq!((snapshot.revision, snapshot.last_sequence), (2, 2));
+    assert_eq!(snapshot.format, "v1;seat_booked.2|seat_booked.1;seat_booked.2");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&snapshot.payload).unwrap(),
+        serde_json::json!({"seats": {"A1": "fox", "A2": "panda"}})
+    );
 }

@@ -75,6 +75,7 @@ impl PostgresEventRepository {
             .bind(&snapshot.aggregate_id)
             .bind(encode_bigint(snapshot.last_sequence)?)
             .bind(encode_bigint(snapshot.revision)?)
+            .bind(snapshot.format.as_str())
             .bind(snapshot.payload.as_str());
         let write = if snapshot.revision == 1 {
             write

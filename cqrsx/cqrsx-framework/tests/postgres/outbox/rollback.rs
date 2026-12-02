@@ -11,6 +11,7 @@ async fn outbox_snapshot_conflict_publishes_no_orphan_task() {
             payload: json!([10]).to_string(),
             last_sequence: 1,
             revision: 1,
+            format: "v1|delta.1".into(),
         }),
     )
     .await
@@ -25,6 +26,7 @@ async fn outbox_snapshot_conflict_publishes_no_orphan_task() {
                 payload: json!([10, 20]).to_string(),
                 last_sequence: 3,
                 revision: 3,
+                format: "v1|delta.1".into(),
             }),
             &[task],
         )
@@ -50,6 +52,7 @@ async fn an_event_conflict_rolls_back_an_otherwise_valid_snapshot_update_and_tas
                 payload: json!({"state": "initial"}).to_string(),
                 last_sequence: 1,
                 revision: 1,
+                format: "v1|recorded.1".into(),
             }),
         )
         .await
@@ -69,6 +72,7 @@ async fn an_event_conflict_rolls_back_an_otherwise_valid_snapshot_update_and_tas
                 payload: json!({"state": "uncommitted"}).to_string(),
                 last_sequence: 2,
                 revision: 2,
+                format: "v1|recorded.1".into(),
             }),
             &repository_tasks,
         )
@@ -98,6 +102,7 @@ async fn rolls_back_events_and_outbox_when_snapshot_lock_is_stale() {
                 payload: initial_snapshot.to_string(),
                 last_sequence: 1,
                 revision: 1,
+                format: "v1|recorded.1".into(),
             }),
         )
         .await
@@ -110,6 +115,7 @@ async fn rolls_back_events_and_outbox_when_snapshot_lock_is_stale() {
                 payload: json!({ "state": "stale" }).to_string(),
                 last_sequence: 3,
                 revision: 3,
+                format: "v1|recorded.1".into(),
             }),
         )
         .await;
@@ -127,6 +133,7 @@ async fn rolls_back_events_and_outbox_when_snapshot_lock_is_stale() {
             payload: initial_snapshot.to_string(),
             last_sequence: 1,
             revision: 1,
+            format: "v1|recorded.1".into(),
         })
     );
 
@@ -148,6 +155,7 @@ async fn a_conflict_is_recognised_by_the_table_whatever_the_keys_are_called() {
         payload: json!([sequence]).to_string(),
         last_sequence: sequence,
         revision: 1,
+        format: "v1|delta.1".into(),
     };
     // The taken event key, with a first snapshot: the event insert raises the unique violation.
     repo.persist::<Ledger>(&[event_for("a", 1, 10)], None).await.unwrap();
@@ -158,7 +166,7 @@ async fn a_conflict_is_recognised_by_the_table_whatever_the_keys_are_called() {
     ));
     // The taken snapshot key, with a free event key: only the snapshot insert raises the unique violation.
     sqlx::query(
-        "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, payload) VALUES ($1, 'a', 2, 1, '[]')",
+        "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, format, payload) VALUES ($1, 'a', 2, 1, 'v1|delta.1', '[]')",
     )
     .bind(Ledger::TYPE)
     .execute(&db.pool)

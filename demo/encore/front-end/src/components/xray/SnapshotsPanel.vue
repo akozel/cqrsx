@@ -30,6 +30,7 @@ const { t } = useI18n()
           <span class="text-neon-pink">last_sequence {{ row.last_sequence }}</span>
           <span class="opacity-60">{{ t('xray.version') }} {{ row.revision }}</span>
         </div>
+        <div class="snapshot-format font-mono text-[10px] opacity-60 break-all">{{ row.format }}</div>
         <JsonView :value="row.payload" />
       </li>
     </ul>

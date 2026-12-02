@@ -191,6 +191,7 @@ async fn a_repeated_command_writes_nothing(repository: &impl EventRepository, po
         payload: json!([last_sequence]).to_string(),
         last_sequence,
         revision,
+        format: "v1|delta.1".into(),
     };
     let x = command(1);
     let write = |event, snapshot_update, tasks: &[NewTask]| {

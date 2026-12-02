@@ -20,6 +20,7 @@ export interface SnapshotRow {
   aggregate_id: string
   last_sequence: number
   revision: number
+  format: string
   payload: unknown
 }
 

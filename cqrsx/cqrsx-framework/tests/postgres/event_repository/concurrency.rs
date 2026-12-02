@@ -17,6 +17,7 @@ async fn stress_same_version_has_exactly_one_complete_winner() {
                                 payload: json!([10]).to_string(),
                                 last_sequence: 1,
                                 revision: 1,
+                                format: "v1|delta.1".into(),
                             }),
                         )
                         .await
@@ -48,12 +49,14 @@ async fn stress_same_version_has_exactly_one_complete_winner() {
                                 payload: json!([writer + 1, writer + 101]).to_string(),
                                 last_sequence: start + 1,
                                 revision: 1,
+                                format: "v1|delta.1".into(),
                             }),
                             _ => Some(SerializedSnapshot {
                                 aggregate_id: id.clone(),
                                 payload: json!([10, writer + 1, writer + 101]).to_string(),
                                 last_sequence: start + 1,
                                 revision: 2,
+                                format: "v1|delta.1".into(),
                             }),
                         };
                         barrier.wait().await;
@@ -88,7 +91,8 @@ async fn stress_same_version_has_exactly_one_complete_winner() {
                             payload: json!(expected.iter().map(|e| e.payload.parse::<i64>().unwrap()).collect::<Vec<_>>())
                                 .to_string(),
                             last_sequence: start + 1,
-                            revision: if start == 2 { 2 } else { 1 }
+                            revision: if start == 2 { 2 } else { 1 },
+                            format: "v1|delta.1".into(),
                         })
                     );
                 }
@@ -113,6 +117,7 @@ async fn stress_snapshot_cas_losers_roll_back_distinct_events() {
                         payload: json!([10]).to_string(),
                         last_sequence: 1,
                         revision: 1,
+                        format: "v1|delta.1".into(),
                     }),
                 )
                 .await
@@ -133,6 +138,7 @@ async fn stress_snapshot_cas_losers_roll_back_distinct_events() {
                             payload: json!([10, writer]).to_string(),
                             last_sequence: writer + 2,
                             revision: 2,
+                            format: "v1|delta.1".into(),
                         });
                         let result = if outbox {
                             PostgresEventRepositoryWithOutbox::new(pool)
@@ -187,6 +193,7 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
                 payload: json!([10]).to_string(),
                 last_sequence: 1,
                 revision: 1,
+                format: "v1|delta.1".into(),
             }),
         )
         .await
@@ -208,6 +215,7 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
                     payload: json!([10, 20]).to_string(),
                     last_sequence: 2,
                     revision: 2,
+                    format: "v1|delta.1".into(),
                 }),
             )
             .await
@@ -222,6 +230,7 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
                 payload: json!([10, 30]).to_string(),
                 last_sequence: 2,
                 revision: 2,
+                format: "v1|delta.1".into(),
             }),
         ),
     )
@@ -237,6 +246,7 @@ async fn row_lock_on_one_aggregate_does_not_block_independent_id_or_type() {
                 payload: json!([99]).to_string(),
                 last_sequence: 1,
                 revision: 1,
+                format: "v1|delta.1".into(),
             }),
         ),
     )

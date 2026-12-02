@@ -69,12 +69,13 @@ async fn stored_rows_keep_their_formats_load_from_snapshot_and_tail_and_continue
     }
     for snapshot in fixture["snapshots"].as_array().unwrap() {
         sqlx::query(
-            "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, payload) VALUES ($1,$2,$3,$4,$5)",
+            "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, format, payload) VALUES ($1,$2,$3,$4,$5,$6)",
         )
         .bind(snapshot["aggregate_type"].as_str().unwrap())
         .bind(snapshot["aggregate_id"].as_str().unwrap())
         .bind(snapshot["last_sequence"].as_i64().unwrap())
         .bind(snapshot["revision"].as_i64().unwrap())
+        .bind(snapshot["format"].as_str().unwrap())
         .bind(&snapshot["payload"])
         .execute(&db.pool)
         .await

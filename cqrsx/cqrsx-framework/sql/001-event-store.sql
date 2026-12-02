@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS snapshots
     aggregate_id     text                                 NOT NULL,
     last_sequence    bigint CHECK (last_sequence >= 0)    NOT NULL,
     revision         bigint CHECK (revision >= 0)         NOT NULL,
+    format           text                                 NOT NULL,
     payload          json                                 NOT NULL,
     PRIMARY KEY (aggregate_type, aggregate_id, last_sequence)
 );

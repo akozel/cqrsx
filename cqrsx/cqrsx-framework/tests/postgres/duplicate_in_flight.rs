@@ -75,9 +75,10 @@ async fn rival_event(tx: &mut Transaction<'_, Postgres>, id: &str, sequence: usi
 async fn rival_snapshot(tx: &mut Transaction<'_, Postgres>, id: &str, (last_sequence, revision): (usize, usize), values: &[i32]) {
     let payload = serde_json::to_value(Ledger(values.to_vec())).unwrap().to_string();
     let statement = if revision == 1 {
-        "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, payload) VALUES ($1, $2, $3, $4, $5::json)"
+        "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, format, payload) \
+         VALUES ($1, $2, $3, $4, 'v1|delta.1', $5::json)"
     } else {
-        "UPDATE snapshots SET last_sequence = $3, revision = $4, payload = $5::json \
+        "UPDATE snapshots SET last_sequence = $3, revision = $4, format = 'v1|delta.1', payload = $5::json \
          WHERE aggregate_type = $1 AND aggregate_id = $2 AND revision = $4 - 1"
     };
     let written = sqlx::query(statement)

@@ -1,5 +1,9 @@
 use crate::{
-    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
+    domain::{
+        aggregate::Aggregate,
+        command::CommandId,
+        event::{EventEnvelope, EventFormat, Events},
+    },
     journal::{
         AggregateContext, AggregateStore, EventStamp, PersistenceError, decode_stored,
         repository::EventRepository,
@@ -8,7 +12,12 @@ use crate::{
     },
     task::NewTask,
 };
-use std::{fmt, marker::PhantomData, num::NonZeroUsize};
+use std::{
+    fmt::{self, Write},
+    marker::PhantomData,
+    num::NonZeroUsize,
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum SnapshotPolicy {
@@ -41,6 +50,10 @@ impl SnapshotPolicy {
 /// ones. [`with_snapshots`](Self::with_snapshots) adds a snapshot of the state every so many events, from which a load
 /// starts. An event of an older version reads as the current one: that is the decoding of the event type. A clone
 /// clones the repository.
+///
+/// A snapshot carries a format: the version of the aggregate's state and the stored formats of its events. The store
+/// uses a snapshot only of its own format and otherwise replays the history, and the first commit after such a load
+/// writes a snapshot at once.
 ///
 /// ```
 /// # mod example {
@@ -88,7 +101,47 @@ where
 {
     repository: R,
     snapshot_policy: SnapshotPolicy,
+    /// The first half of the format of every snapshot the store writes, and the one a snapshot it uses must have.
+    snapshot_versions: Arc<str>,
     _phantom: PhantomData<A>,
+}
+
+/// The first half of the format of a snapshot, the same for every snapshot a build writes: the version of the
+/// aggregate's state and every stored format of its events above version 1, in the order of the names.
+fn snapshot_versions<A: Aggregate>() -> String {
+    let mut versions: Vec<&EventFormat<'static>> = A::Event::FORMATS.iter().filter(|format| format.event_version > 1).collect();
+    versions.sort_unstable_by_key(|format| (format.event_type, format.event_version));
+    let mut text = format!("v{}", A::STATE_VERSION);
+    for format in versions {
+        // Writing to a `String` does not fail.
+        let _ = write!(text, ";{}.{}", format.event_type, format.event_version);
+    }
+    text
+}
+
+/// Whether `part` of the second half of a snapshot's format names the stored format.
+fn is_part(part: &str, format: EventFormat<'_>) -> bool {
+    part.strip_prefix(format.event_type)
+        .and_then(|rest| rest.strip_prefix('.'))
+        .is_some_and(|version| version.parse() == Ok(format.event_version))
+}
+
+/// Adds a stored format to the second half of a snapshot's format: the formats of the events the state folds, each
+/// once, in the order they were met. Nothing is allocated for a format already there. `Err` is the name of an event
+/// type the format cannot carry, because it holds one of its separators.
+fn fold<'a>(folded: &mut String, format: EventFormat<'a>) -> Result<(), &'a str> {
+    if folded.split(';').any(|part| is_part(part, format)) {
+        return Ok(());
+    }
+    if format.event_type.contains([';', '|']) {
+        return Err(format.event_type);
+    }
+    if !folded.is_empty() {
+        folded.push(';');
+    }
+    // Writing to a `String` does not fail.
+    let _ = write!(folded, "{}.{}", format.event_type, format.event_version);
+    Ok(())
 }
 
 // By hand: the repository need not be `Debug`.
@@ -101,6 +154,7 @@ where
         f.debug_struct("EventSourcedStore")
             .field("aggregate_type", &A::TYPE)
             .field("snapshot_policy", &self.snapshot_policy)
+            .field("snapshot_versions", &self.snapshot_versions)
             .finish_non_exhaustive()
     }
 }
@@ -114,6 +168,7 @@ where
         Self {
             repository: self.repository.clone(),
             snapshot_policy: self.snapshot_policy,
+            snapshot_versions: self.snapshot_versions.clone(),
             _phantom: PhantomData,
         }
     }
@@ -129,12 +184,27 @@ where
         Self {
             repository: repo,
             snapshot_policy: SnapshotPolicy::Disabled,
+            snapshot_versions: snapshot_versions::<A>().into(),
             _phantom: PhantomData,
         }
     }
 
+    /// The formats a snapshot of the format `stored` folds, when this store uses such a snapshot: its first half is
+    /// the store's own and the store reads every format of the second. `None` is a snapshot of other code. An
+    /// `Events` that lists no formats cannot tell what it reads: its second half is not checked.
+    fn folded_of<'a>(&self, stored: &'a str) -> Option<&'a str> {
+        let (versions, folded) = stored.split_once('|')?;
+        if versions != &*self.snapshot_versions {
+            return None;
+        }
+        let formats = A::Event::FORMATS;
+        let reads = |part: &str| formats.iter().any(|format| is_part(part, *format));
+        (formats.is_empty() || folded.split(';').filter(|part| !part.is_empty()).all(reads)).then_some(folded)
+    }
+
     /// Keeps a snapshot of the aggregate every `snapshot_interval` events, which is never zero: a load reads the
-    /// snapshot and the events after it instead of the whole history.
+    /// snapshot and the events after it instead of the whole history. A snapshot of another format is not used: the
+    /// load replays the history, and the first commit after it writes a snapshot at once.
     pub fn with_snapshots(mut self, snapshot_interval: NonZeroUsize) -> Self {
         self.snapshot_policy = SnapshotPolicy::Every(snapshot_interval);
         self
@@ -159,19 +229,24 @@ where
         } else {
             let snapshot = self.repository.snapshot::<A>(aggregate_id).await?;
             match snapshot {
-                Some(snapshot) => {
-                    let revision = snapshot.revision;
-                    match snapshot.try_into() {
-                        Err(PersistenceError::Deserialization(_)) => {
-                            // A snapshot of an older shape of the aggregate does not decode: the load replays the
-                            // whole history, and the next snapshot replaces this one under the following revision.
-                            let mut context = CommittedAggregate::empty(aggregate_id);
-                            context.snapshot_revision = Some(revision);
-                            context
+                Some(snapshot) => match self.folded_of(&snapshot.format) {
+                    // Another version of the state or of an event, or a format this code does not read: the snapshot
+                    // of other code is never decoded. The load replays the whole history, and the next snapshot
+                    // replaces this one under the following revision.
+                    None => CommittedAggregate::unused(aggregate_id, snapshot.revision),
+                    Some(folded) => {
+                        let (revision, folded) = (snapshot.revision, folded.to_owned());
+                        match CommittedAggregate::try_from(snapshot) {
+                            Ok(mut context) => {
+                                context.folded = folded;
+                                context
+                            }
+                            // A snapshot is a cache: one that does not decode into the type of the state is handled
+                            // as the snapshot of other code.
+                            Err(_) => CommittedAggregate::unused(aggregate_id, revision),
                         }
-                        r => r?,
                     }
-                }
+                },
                 None => CommittedAggregate::empty(aggregate_id),
             }
         };
@@ -182,7 +257,11 @@ where
         context.applied_commands.reserve_exact(events_to_apply.len());
         // Decoded and applied one by one, never collected: an event that does not decode fails the load, and the
         // state the events before it built is dropped with the context.
+        let snapshots = self.snapshot_policy != SnapshotPolicy::Disabled;
         for event in events_to_apply {
+            if snapshots && let Err(name) = fold(&mut context.folded, event.format()) {
+                context.unnamed.get_or_insert_with(|| name.to_owned());
+            }
             let envelope: EventEnvelope<A> = event.decode()?;
             context.applied_commands.push((envelope.command_id, envelope.sequence));
             context.last_sequence = envelope.sequence;
@@ -206,7 +285,13 @@ where
         let last_sequence = context.last_sequence;
         crate::journal::checked_counter_add(last_sequence, events.len())?;
 
-        let snapshot_prefix_len = self.snapshot_policy.snapshot_prefix_len(context.last_sequence, events.len());
+        let snapshot_prefix_len = if context.snapshot_unused {
+            // The load replayed the whole history: this commit writes the snapshot at once, and the next load does
+            // not replay it again. The later snapshots follow the interval.
+            events.len()
+        } else {
+            self.snapshot_policy.snapshot_prefix_len(context.last_sequence, events.len())
+        };
         let snapshot_update = if snapshot_prefix_len == 0 {
             None
         } else {
@@ -216,6 +301,7 @@ where
                 context,
                 snapshot_prefix_len,
                 revision,
+                &self.snapshot_versions,
             )?)
         };
         let wrapped_events = Self::wrap_events(&aggregate_id, last_sequence, events, &stamp);
@@ -237,15 +323,28 @@ where
         mut context: CommittedAggregate<A>,
         prefix: usize,
         revision: usize,
+        versions: &str,
     ) -> Result<SerializedSnapshot, PersistenceError> {
         for event in events.iter().take(prefix).cloned() {
+            let format = EventFormat {
+                event_type: event.event_type(),
+                event_version: event.event_version(),
+            };
+            if let Err(name) = fold(&mut context.folded, format) {
+                context.unnamed.get_or_insert_with(|| name.to_owned());
+            }
             context.aggregate.apply(event);
+        }
+        if let Some(name) = context.unnamed {
+            let refusal = format!("the event type `{name}` holds `;` or `|` and cannot be named in the format of a snapshot");
+            return Err(PersistenceError::Unexpected(refusal.into()));
         }
         Ok(SerializedSnapshot {
             aggregate_id: context.aggregate_id,
             payload: serde_json::to_string(&context.aggregate)?,
             last_sequence: context.last_sequence + prefix,
             revision,
+            format: format!("{versions}|{}", context.folded),
         })
     }
 
@@ -279,6 +378,12 @@ pub struct CommittedAggregate<A: Aggregate> {
     pub snapshot_revision: Option<usize>,
     /// The command id and the sequence of every event the load applied (those after the snapshot), in order.
     applied_commands: Vec<(CommandId, usize)>,
+    /// The stored formats of the events the state folds: the second half of the format of its next snapshot.
+    folded: String,
+    /// A snapshot is stored and the load did not use it: the commit writes the next one at once.
+    snapshot_unused: bool,
+    /// An event type the format of a snapshot cannot name: a commit with a snapshot is refused.
+    unnamed: Option<String>,
 }
 
 // By hand: the aggregate need not be `Debug`.
@@ -300,6 +405,19 @@ impl<A: Aggregate> CommittedAggregate<A> {
             last_sequence: 0,
             snapshot_revision: None,
             applied_commands: Vec::new(),
+            folded: String::new(),
+            snapshot_unused: false,
+            unnamed: None,
+        }
+    }
+
+    /// The start of a load that does not use the stored snapshot of `revision`: the whole history is replayed, and
+    /// the next snapshot replaces the stored one under the following revision.
+    fn unused(aggregate_id: &str, revision: usize) -> Self {
+        Self {
+            snapshot_revision: Some(revision),
+            snapshot_unused: true,
+            ..Self::empty(aggregate_id)
         }
     }
 }
@@ -327,6 +445,9 @@ impl<A: Aggregate> TryFrom<SerializedSnapshot> for CommittedAggregate<A> {
             last_sequence: snapshot.last_sequence,
             snapshot_revision: Some(snapshot.revision),
             applied_commands: Vec::new(),
+            folded: String::new(),
+            snapshot_unused: false,
+            unnamed: None,
         })
     }
 }
@@ -554,6 +675,7 @@ pub(crate) mod tests {
             payload: serde_json::to_string(&state).unwrap(),
             last_sequence,
             revision,
+            format: "v1|incremented.1".to_owned(),
         }
     }
 
@@ -721,7 +843,7 @@ pub(crate) mod tests {
             let store = EventSourcedStore::<_, Counter>::new(ScriptedRepository::default()).with_snapshots(every(3));
             assert_eq!(
                 format!("{store:?}"),
-                r#"EventSourcedStore { aggregate_type: "counter", snapshot_policy: Every(3), .. }"#
+                r#"EventSourcedStore { aggregate_type: "counter", snapshot_policy: Every(3), snapshot_versions: "v1", .. }"#
             );
         }
 
@@ -769,13 +891,427 @@ pub(crate) mod tests {
                 payload: serde_json::json!({ "total": "two" }).to_string(),
                 ..snapshot_of(&Counter::default(), 2, 4)
             };
-            let repository = ScriptedRepository::default().snapshot(Ok(Some(unreadable))).tail(Ok(vec![
-                stored(1, CounterEvent::Incremented),
-                stored(2, CounterEvent::Incremented),
-            ]));
-            let context = store(repository, true).load_aggregate(COUNTER_ID).await.unwrap();
+            // The first commit after it writes the snapshot at once, though sequence 3 is no multiple of the interval.
+            let repository = ScriptedRepository::default()
+                .snapshot(Ok(Some(unreadable)))
+                .tail(Ok(vec![
+                    stored(1, CounterEvent::Incremented),
+                    stored(2, CounterEvent::Incremented),
+                ]))
+                .on_write(|_, snapshot| assert_eq!(snapshot, Some(snapshot_of(&Counter { count: 3 }, 3, 5))));
+            let store = store(repository, true);
+            let context = store.load_aggregate(COUNTER_ID).await.unwrap();
             assert_eq!(context.aggregate, Counter { count: 2 });
             assert_eq!((context.last_sequence, context.snapshot_revision), (2, Some(4)));
+            store
+                .commit(vec![CounterEvent::Incremented], context, test_stamp(HashMap::new()), &[])
+                .await
+                .unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_snapshot_of_another_format_keeps_its_revision_and_is_never_decoded() {
+            // Not JSON: the load would fail if it decoded the snapshot; the format is checked before.
+            let of_other_code = SerializedSnapshot {
+                payload: "not json".to_owned(),
+                format: "v9|incremented.1".to_owned(),
+                ..snapshot_of(&Counter::default(), 2, 4)
+            };
+            let repository = ScriptedRepository::default()
+                .snapshot(Ok(Some(of_other_code)))
+                .tail(Ok(vec![
+                    stored(1, CounterEvent::Incremented),
+                    stored(2, CounterEvent::Incremented),
+                ]))
+                .on_write(|_, snapshot| assert_eq!(snapshot, Some(snapshot_of(&Counter { count: 3 }, 3, 5))));
+            let store = store(repository, true);
+            let context = store.load_aggregate(COUNTER_ID).await.unwrap();
+            assert_eq!(context.aggregate, Counter { count: 2 });
+            assert_eq!((context.last_sequence, context.snapshot_revision), (2, Some(4)));
+            // The commit writes a snapshot under the next revision.
+            store
+                .commit(vec![CounterEvent::Incremented], context, test_stamp(HashMap::new()), &[])
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The format of a snapshot: its two halves, the rule of its use, and what a load and a commit do with it.
+    mod snapshot_format {
+        use super::*;
+        use crate::{
+            domain::event::EventFormat,
+            journal::{
+                AggregateStore,
+                feed::{FeedEntry, Position},
+                store::CommittedAggregate,
+            },
+            memory::event_repository::MemoryEventRepository,
+        };
+        use std::sync::Arc;
+
+        const fn format(event_type: &'static str, event_version: i32) -> EventFormat<'static> {
+            EventFormat {
+                event_type,
+                event_version,
+            }
+        }
+
+        /// An event kind written by hand: stored as `$event_type` at `$version`, reading the formats `$formats`.
+        macro_rules! events {
+            ($name:ident, $event_type:literal, $version:literal, $formats:expr) => {
+                #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+                struct $name;
+                impl Events for $name {
+                    const FORMATS: &'static [EventFormat<'static>] = $formats;
+                    fn event_type(&self) -> &'static str {
+                        $event_type
+                    }
+                    fn event_version(&self) -> i32 {
+                        $version
+                    }
+                }
+            };
+        }
+
+        /// An aggregate of the type `booking` whose state counts its events, at the version `$state_version`.
+        macro_rules! aggregate {
+            ($name:ident, $event:ident, $state_version:literal) => {
+                #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+                struct $name {
+                    count: usize,
+                }
+                impl Aggregate for $name {
+                    const TYPE: &'static str = "booking";
+                    const STATE_VERSION: i32 = $state_version;
+                    type Id = String;
+                    type Command = ();
+                    type Event = $event;
+                    type Rejection = Infallible;
+                    type Rules = ();
+                    fn apply(&mut self, _: $event) {
+                        self.count += 1;
+                    }
+                }
+                impl Decide<$name> for () {
+                    fn decide(self, _: &$name, _: &()) -> Result<$event, Infallible> {
+                        Ok($event)
+                    }
+                }
+            };
+        }
+
+        events!(
+            SeatBooked,
+            "SeatBooked",
+            3,
+            &[
+                format("TicketSold", 1),
+                format("SeatBooked", 3),
+                format("SeatBooked", 1),
+                format("SeatBooked", 2)
+            ]
+        );
+        events!(
+            SeatBookedOrCancelled,
+            "SeatBooked",
+            3,
+            &[
+                format("TicketSold", 1),
+                format("SeatBooked", 3),
+                format("SeatBooked", 1),
+                format("SeatBooked", 2),
+                format("Cancelled", 1)
+            ]
+        );
+        events!(
+            PaidOrBooked,
+            "SeatBooked",
+            2,
+            &[
+                format("SeatBooked", 2),
+                format("Paid", 3),
+                format("Paid", 2),
+                format("Paid", 1)
+            ]
+        );
+        events!(Read, "read", 2, &[format("read", 1), format("read", 2)]);
+        aggregate!(Booking, SeatBooked, 1);
+        aggregate!(BookingOfStateTwo, SeatBooked, 2);
+        aggregate!(BookingWithCancellation, SeatBookedOrCancelled, 1);
+        aggregate!(Payments, PaidOrBooked, 1);
+        aggregate!(Reading, Read, 1);
+
+        /// A store over a repository that has no script: only its own rules are asked.
+        fn bare<A: Aggregate + Send + Sync>() -> EventSourcedStore<ScriptedRepository, A> {
+            EventSourcedStore::new(ScriptedRepository::default())
+        }
+
+        #[test]
+        fn the_first_half_of_a_snapshot_format_names_the_version_of_the_state_and_the_event_versions_above_one() {
+            // No version above 1, and no list at all.
+            assert_eq!(snapshot_versions::<Counter>(), "v1");
+            // Versions above 1 in the order of the names, whatever the order of the list; version 1 is not named.
+            assert_eq!(snapshot_versions::<Booking>(), "v1;SeatBooked.2;SeatBooked.3");
+            assert_eq!(snapshot_versions::<Payments>(), "v1;Paid.2;Paid.3;SeatBooked.2");
+            // The version of the state leads it.
+            assert_eq!(snapshot_versions::<BookingOfStateTwo>(), "v2;SeatBooked.2;SeatBooked.3");
+            // A new event type of the first version does not change it.
+            assert_eq!(snapshot_versions::<BookingWithCancellation>(), snapshot_versions::<Booking>());
+            // The list of an `Events` written by hand reaches it.
+            assert_eq!(snapshot_versions::<Reading>(), "v1;read.2");
+        }
+
+        #[test]
+        fn the_second_half_names_each_folded_format_once_in_the_order_met() {
+            let mut folded = String::new();
+            for (event_type, version) in [
+                ("TicketSold", 1),
+                ("SeatBooked", 3),
+                ("TicketSold", 1),
+                ("SeatBooked", 3),
+                ("SeatBooked", 2),
+            ] {
+                assert_eq!(fold(&mut folded, format(event_type, version)), Ok(()));
+            }
+            assert_eq!(folded, "TicketSold.1;SeatBooked.3;SeatBooked.2");
+            // A name that holds a separator is refused and leaves the text as it was.
+            for name in ["seat;booked", "seat|booked"] {
+                assert_eq!(fold(&mut folded, format(name, 1)), Err(name));
+            }
+            assert_eq!(folded, "TicketSold.1;SeatBooked.3;SeatBooked.2");
+        }
+
+        #[test]
+        fn a_store_uses_a_snapshot_whose_first_half_is_its_own_and_whose_formats_it_reads() {
+            let store = bare::<Booking>();
+            let first_half = "v1;SeatBooked.2;SeatBooked.3";
+            fn uses<'a>(store: &EventSourcedStore<ScriptedRepository, Booking>, stored: &'a str) -> Option<&'a str> {
+                store.folded_of(stored)
+            }
+            assert_eq!(
+                uses(&store, &format!("{first_half}|TicketSold.1;SeatBooked.3")),
+                Some("TicketSold.1;SeatBooked.3")
+            );
+            // Nothing folded yet.
+            assert_eq!(uses(&store, &format!("{first_half}|")), Some(""));
+            // Another first half: another version of the state or of an event.
+            assert_eq!(uses(&store, "v1;SeatBooked.3|TicketSold.1"), None);
+            assert_eq!(uses(&store, "v2;SeatBooked.2;SeatBooked.3|TicketSold.1"), None);
+            // A format this build does not read.
+            assert_eq!(uses(&store, &format!("{first_half}|TicketSold.1;Cancelled.1")), None);
+            assert_eq!(uses(&store, &format!("{first_half}|TicketSold.1;SeatBooked.4")), None);
+            // Names that only start as a format it reads.
+            assert_eq!(uses(&store, &format!("{first_half}|SeatBooked.30")), None);
+            assert_eq!(uses(&store, &format!("{first_half}|SeatBookedTwice.1")), None);
+            // No second half at all.
+            assert_eq!(uses(&store, first_half), None);
+        }
+
+        #[tokio::test]
+        async fn a_raised_version_of_the_state_is_another_first_half() {
+            #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+            struct CounterByTen {
+                count: usize,
+            }
+            impl Aggregate for CounterByTen {
+                const TYPE: &'static str = "counter";
+                const STATE_VERSION: i32 = 2;
+                type Id = String;
+                type Command = CounterCommand;
+                type Event = CounterEvent;
+                type Rejection = Infallible;
+                type Rules = CounterRules;
+                fn apply(&mut self, event: CounterEvent) {
+                    if event == CounterEvent::Incremented {
+                        self.count += 10;
+                    }
+                }
+            }
+            impl Decide<CounterByTen> for CounterCommand {
+                fn decide(self, _: &CounterByTen, _: &CounterRules) -> Result<CounterEvent, Infallible> {
+                    Ok(CounterEvent::Incremented)
+                }
+            }
+            // The snapshot of version 1 stands at event 6; the store of version 2 does not use it and counts the two
+            // events of the history by its own `apply`.
+            let repository = ScriptedRepository::default()
+                .snapshot(Ok(Some(snapshot_of(&Counter { count: 5 }, 6, 3))))
+                .tail(Ok(vec![
+                    stored(1, CounterEvent::Incremented),
+                    stored(2, CounterEvent::Incremented),
+                ]));
+            let store = EventSourcedStore::<_, CounterByTen>::new(repository).with_snapshots(every(2));
+            let context = store.load_aggregate(COUNTER_ID).await.unwrap();
+            assert_eq!(context.aggregate, CounterByTen { count: 20 });
+            assert_eq!((context.last_sequence, context.snapshot_revision), (2, Some(3)));
+        }
+
+        #[tokio::test]
+        async fn events_that_list_no_formats_check_the_first_half_alone() {
+            // The counter lists no formats: a snapshot that folds formats it never heard of is used.
+            let repository = ScriptedRepository::default()
+                .snapshot(Ok(Some(SerializedSnapshot {
+                    format: "v1|unheard.1;of.7".to_owned(),
+                    ..snapshot_of(&Counter { count: 5 }, 6, 3)
+                })))
+                .tail(Ok(Vec::new()));
+            let context = store(repository, true).load_aggregate(COUNTER_ID).await.unwrap();
+            assert_eq!(context.aggregate, Counter { count: 5 });
+            assert_eq!((context.last_sequence, context.snapshot_revision), (6, Some(3)));
+        }
+
+        events!(Unnameable, "seat;booked", 1, &[]);
+        aggregate!(Unnamed, Unnameable, 1);
+
+        fn unnameable(sequence: usize) -> SerializedEvent {
+            SerializedEvent {
+                aggregate_type: Unnamed::TYPE.to_owned(),
+                event_type: "seat;booked".to_owned(),
+                payload: "null".to_owned(),
+                ..stored(sequence, CounterEvent::Opened)
+            }
+        }
+
+        #[tokio::test]
+        async fn an_event_type_the_format_cannot_name_refuses_the_commit_that_writes_a_snapshot() {
+            let stamp = || test_stamp(HashMap::new());
+            // A commit without a snapshot due goes through, the name notwithstanding.
+            let repository = ScriptedRepository::default().on_write(|_, snapshot| assert_eq!(snapshot, None));
+            let store = EventSourcedStore::<_, Unnamed>::new(repository).with_snapshots(every(2));
+            store
+                .commit(vec![Unnameable], CommittedAggregate::empty(COUNTER_ID), stamp(), &[])
+                .await
+                .unwrap();
+
+            // A commit that writes one is refused, and the script holds no write: nothing reaches the repository.
+            let message = "the event type `seat;booked` holds `;` or `|` and cannot be named in the format of a snapshot";
+            let refusal = |error: PersistenceError| match error {
+                PersistenceError::Unexpected(text) => text.to_string(),
+                other => panic!("{other:?}"),
+            };
+            // The name is in the event the commit folds into the snapshot ...
+            let context = CommittedAggregate {
+                last_sequence: 1,
+                ..CommittedAggregate::empty(COUNTER_ID)
+            };
+            let store = EventSourcedStore::<_, Unnamed>::new(ScriptedRepository::default()).with_snapshots(every(2));
+            let error = store.commit(vec![Unnameable], context, stamp(), &[]).await.unwrap_err();
+            assert_eq!(refusal(error), message);
+            // ... or in an event the load folded, and the commit's own events are fine.
+            let repository = ScriptedRepository::default().snapshot(Ok(None)).tail(Ok(vec![unnameable(1)]));
+            let store = EventSourcedStore::<_, Unnamed>::new(repository).with_snapshots(every(2));
+            let context = store.load_aggregate(COUNTER_ID).await.unwrap();
+            let error = store.commit(vec![Unnameable], context, stamp(), &[]).await.unwrap_err();
+            assert_eq!(refusal(error), message);
+        }
+
+        /// The journal in memory that records how many events every load read after its snapshot and every snapshot
+        /// written: the last event, the revision and the format of each.
+        #[derive(Clone, Default)]
+        struct Counting {
+            inner: MemoryEventRepository,
+            loads: Arc<Mutex<Vec<usize>>>,
+            snapshots: Arc<Mutex<Vec<(usize, usize, String)>>>,
+        }
+
+        impl Counting {
+            fn loads(&self) -> Vec<usize> {
+                self.loads.lock().unwrap().clone()
+            }
+            fn snapshots(&self) -> Vec<(usize, usize, String)> {
+                self.snapshots.lock().unwrap().clone()
+            }
+        }
+
+        impl EventRepository for Counting {
+            async fn events<A: Aggregate>(&self, id: &str) -> Result<Vec<SerializedEvent>, PersistenceError> {
+                self.inner.events::<A>(id).await
+            }
+            async fn events_after<A: Aggregate>(&self, id: &str, after: usize) -> Result<Vec<SerializedEvent>, PersistenceError> {
+                let events = self.inner.events_after::<A>(id, after).await?;
+                self.loads.lock().unwrap().push(events.len());
+                Ok(events)
+            }
+            async fn snapshot<A: Aggregate>(&self, id: &str) -> Result<Option<SerializedSnapshot>, PersistenceError> {
+                self.inner.snapshot::<A>(id).await
+            }
+            async fn sequence_of_command<A: Aggregate>(
+                &self,
+                id: &str,
+                command: CommandId,
+            ) -> Result<Option<usize>, PersistenceError> {
+                self.inner.sequence_of_command::<A>(id, command).await
+            }
+            async fn persist<A: Aggregate>(
+                &self,
+                events: &[SerializedEvent],
+                snapshot: Option<SerializedSnapshot>,
+            ) -> Result<(), PersistenceError> {
+                if let Some(snapshot) = &snapshot {
+                    let written = (snapshot.last_sequence, snapshot.revision, snapshot.format.clone());
+                    self.snapshots.lock().unwrap().push(written);
+                }
+                self.inner.persist::<A>(events, snapshot).await
+            }
+            async fn feed_after<A: Aggregate>(&self, _: Position, _: usize) -> Result<Vec<FeedEntry>, PersistenceError> {
+                panic!("the aggregate store never reads the feed")
+            }
+            async fn head<A: Aggregate>(&self) -> Result<Position, PersistenceError> {
+                panic!("the aggregate store never reads the head of the feed")
+            }
+            async fn aggregate_ids_after<A: Aggregate>(&self, _: &str, _: usize) -> Result<Vec<String>, PersistenceError> {
+                panic!("the aggregate store never lists aggregates")
+            }
+        }
+
+        /// 21 events of the counter and, at event 20, a snapshot of other code; a snapshot every 10 events.
+        async fn counter_with_a_snapshot_of_other_code() -> (Counting, EventSourcedStore<Counting, Counter>) {
+            let journal = Counting::default();
+            let events: Vec<SerializedEvent> = (1..=21).map(|sequence| stored(sequence, CounterEvent::Incremented)).collect();
+            let of_other_code = SerializedSnapshot {
+                format: "v9|incremented.1".to_owned(),
+                ..snapshot_of(&Counter { count: 20 }, 20, 1)
+            };
+            journal.inner.persist::<Counter>(&events, Some(of_other_code)).await.unwrap();
+            let store = EventSourcedStore::<_, Counter>::new(journal.clone()).with_snapshots(every(10));
+            (journal, store)
+        }
+
+        /// Commands of one counter, each a load and a commit of one event.
+        async fn commands(store: &EventSourcedStore<Counting, Counter>, count: usize) {
+            for _ in 0..count {
+                let context = store.load_aggregate(COUNTER_ID).await.unwrap();
+                store
+                    .commit(vec![CounterEvent::Incremented], context, test_stamp(HashMap::new()), &[])
+                    .await
+                    .unwrap();
+            }
+        }
+
+        /// Without the rule the loads of twelve commands read 21, 22, ... 29, 0, 1, 2 events: nine whole histories.
+        /// Now the first commit writes the snapshot, at event 22, and the next one follows the interval, at event 30.
+        #[tokio::test]
+        async fn after_a_snapshot_it_does_not_use_the_store_reads_the_history_once() {
+            let (journal, store) = counter_with_a_snapshot_of_other_code().await;
+            commands(&store, 12).await;
+            assert_eq!(journal.loads(), [21, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2]);
+            let written = journal.snapshots();
+            let revisions: Vec<(usize, usize)> = written.iter().map(|(last, revision, _)| (*last, *revision)).collect();
+            assert_eq!(revisions, [(22, 2), (30, 3)]);
+            assert!(written.iter().all(|(_, _, format)| format == "v1|incremented.1"));
+        }
+
+        /// A load that no commit follows (a command the rules refuse, a command without events) writes no snapshot:
+        /// the next load reads the history again.
+        #[tokio::test]
+        async fn a_load_without_a_commit_reads_the_history_again() {
+            let (journal, store) = counter_with_a_snapshot_of_other_code().await;
+            for _ in 0..3 {
+                store.load_aggregate(COUNTER_ID).await.unwrap();
+            }
+            assert_eq!(journal.loads(), [21, 21, 21]);
+            assert!(journal.snapshots().is_empty());
         }
     }
 
@@ -829,7 +1365,10 @@ pub(crate) mod tests {
                     last_sequence: 0,
                     revision: Some(0),
                     events: vec![Opened, Incremented, Incremented],
-                    snapshot: Some(snapshot_of(&Counter { count: 1 }, 2, 1)),
+                    snapshot: Some(SerializedSnapshot {
+                        format: "v1|opened.1;incremented.1".to_owned(),
+                        ..snapshot_of(&Counter { count: 1 }, 2, 1)
+                    }),
                 },
                 Case {
                     name: "sequence 2 reached by the first event, the second waits for sequence 4",
@@ -845,7 +1384,10 @@ pub(crate) mod tests {
                     last_sequence: 0,
                     revision: Some(0),
                     events: vec![Opened, Incremented, Incremented, Incremented, Incremented],
-                    snapshot: Some(snapshot_of(&Counter { count: 3 }, 4, 1)),
+                    snapshot: Some(SerializedSnapshot {
+                        format: "v1|opened.1;incremented.1".to_owned(),
+                        ..snapshot_of(&Counter { count: 3 }, 4, 1)
+                    }),
                 },
             ];
             for case in cases {

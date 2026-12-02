@@ -18,6 +18,7 @@ import { useSessionStore } from '../stores/session'
 import { avatarOf, nameOf, DEFAULT_PERSONAS } from '../lib/personas'
 import OutboxPanel from '../components/xray/OutboxPanel.vue'
 import EventStorePanel from '../components/xray/EventStorePanel.vue'
+import SnapshotsPanel from '../components/xray/SnapshotsPanel.vue'
 import { useXrayStore } from '../stores/xray'
 import { useCommandsStore } from '../stores/commands'
 import { useConcertsStore } from '../stores/concerts'
@@ -199,6 +200,41 @@ describe('X-ray panels', () => {
     expect(outbox.find('pre.xray-json').exists()).toBe(false)
     await outbox.find('li').trigger('click')
     expect(outbox.find('pre.xray-json').text()).toContain('"payload"')
+  })
+})
+
+describe('snapshots panel', () => {
+  it('shows the format of a snapshot in its row', () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const xray = useXrayStore()
+    xray.state = {
+      events: null,
+      snapshots: {
+        source: 'postgres',
+        table: 'snapshots',
+        query: 'SELECT 3',
+        total: 1,
+        rows: [
+          {
+            aggregate_type: 'Concert',
+            aggregate_id: 'radiohead-2026-11-21',
+            last_sequence: 10,
+            revision: 1,
+            format: 'v1;SeatBooked.2|SeatBooked.1;SeatBooked.2',
+            payload: { seats: {} },
+          },
+        ],
+      },
+      outbox: null,
+      mongo: {},
+      stats: {},
+      db_time: null,
+      polled_at: '2026-10-17T09:12:03.000Z',
+      errors: [],
+    }
+    const panel = mount(SnapshotsPanel, { global: { plugins: [i18n(), pinia] } })
+    expect(panel.find('.snapshot-format').text()).toBe('v1;SeatBooked.2|SeatBooked.1;SeatBooked.2')
   })
 })
 

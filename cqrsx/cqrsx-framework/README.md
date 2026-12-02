@@ -474,7 +474,8 @@ start. Pools and a client the application hands over (`postgres_pools`, `mongodb
 (`correlation_id`) and the time of the write (`recorded_at`) in columns of their own; its `metadata` is the
 application's map alone. The `payload` and `metadata` of `events` and the `payload` of `snapshots` are `json`: the
 framework writes the text serde makes of the event, the map and the state (keys in the order of the fields), and reads
-it back as it is. `events` has two unique keys: its primary key `(aggregate_type, aggregate_id, sequence)`,
+it back as it is. A row of `snapshots` also holds the `format` of the snapshot: what the state was computed with, by which a
+store decides whether to use it. `events` has two unique keys: its primary key `(aggregate_type, aggregate_id, sequence)`,
 which two writers of one aggregate race for (the second finds its sequence taken), and the unique index
 `events_command_idx` over `(aggregate_type, aggregate_id, command_id)`, which keeps one event of an aggregate per
 command. A write that breaks either key (or a unique key of `snapshots`) writes nothing; the attempt then looks the

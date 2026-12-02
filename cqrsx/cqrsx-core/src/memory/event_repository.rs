@@ -32,6 +32,7 @@ struct Snapshot {
     payload: String,
     last_sequence: usize,
     revision: usize,
+    format: String,
 }
 
 /// A task in the in-memory outbox and the event it was published with.
@@ -246,6 +247,7 @@ impl EventRepository for MemoryEventRepository {
                 payload: snapshot.payload.clone(),
                 last_sequence: snapshot.last_sequence,
                 revision: snapshot.revision,
+                format: snapshot.format.clone(),
             }))
     }
 
@@ -350,6 +352,7 @@ impl EventRepository for MemoryEventRepository {
                     payload: snapshot.payload,
                     last_sequence: snapshot.last_sequence,
                     revision: snapshot.revision,
+                    format: snapshot.format,
                 },
             );
         }
@@ -506,6 +509,7 @@ mod tests {
             payload: serde_json::json!({ "last": last_sequence }).to_string(),
             last_sequence,
             revision,
+            format: "v1|delta.1".into(),
         }
     }
 

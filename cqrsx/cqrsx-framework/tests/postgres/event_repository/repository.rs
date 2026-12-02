@@ -139,6 +139,7 @@ async fn a_snapshot_revision_replaces_only_its_predecessor() {
         payload: serde_json::to_string(&state).unwrap(),
         last_sequence: 0,
         revision,
+        format: "v1|delta.1".into(),
     };
 
     let created = snapshot(1, Ledger(vec![2, 3]));

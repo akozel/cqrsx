@@ -80,6 +80,10 @@ pub trait Aggregate: Default + Serialize + DeserializeOwned + Sync + Send {
     /// The name of the aggregate type, stored with its events and snapshots and part of every key of an instance:
     /// a published name never changes. Distinct from the id of an instance.
     const TYPE: &'static str;
+    /// The version of the state's meaning, 1 unless the aggregate says otherwise. A snapshot is used only by the code of
+    /// the same version: raise it when the type of the state or `apply` changes, or a step of a chain of event versions
+    /// is corrected.
+    const STATE_VERSION: i32 = 1;
     /// The id of an instance, e.g. a validated newtype. Its [`Display`](fmt::Display) is the instance's text: the
     /// key of its lock, of its events, snapshots and tasks in the store, and of the ids of its
     /// tasks ([`Causation::task_id`](crate::command::causation::Causation::task_id)); the command executor
