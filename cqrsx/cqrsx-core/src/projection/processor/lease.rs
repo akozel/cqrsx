@@ -119,6 +119,7 @@ async fn keep<C: CheckpointStore>(store: Arc<C>, key: CheckpointKey, token: Leas
                     key.aggregate_type(),
                     Operation::Lease,
                     error.category(),
+                    None,
                     0,
                 );
                 if shared.is_lost() {

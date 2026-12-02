@@ -5,6 +5,7 @@ use crate::{
         event::{DecodeError, EventEnvelope, EventFormat, Events, Stored},
     },
     journal::{PersistenceError, decode_stored},
+    unwinding::{self, Panicked},
 };
 use chrono::{DateTime, Utc};
 use std::{collections::HashMap, convert::TryFrom};
@@ -142,7 +143,12 @@ impl<A: Aggregate> TryFrom<SerializedEvent> for EventEnvelope<A> {
 /// The event stored as `format`, in the form of the code. A decoding written by hand that reads a format which is
 /// neither the event's own nor listed in `FORMATS` is refused: a snapshot would not know of the format.
 fn decode_event<E: Events>(format: EventFormat<'_>, payload: &str, stored: &Stored<'_>) -> Result<E, DecodeError> {
-    let event = E::decode(format, payload, stored)?;
+    let event = unwinding::catch_unwind_sync(|| E::decode(format, payload, stored)).unwrap_or_else(|Panicked| {
+        Err(DecodeError::Panicked {
+            event_type: format.event_type.to_owned(),
+            event_version: format.event_version,
+        })
+    })?;
     let own = EventFormat {
         event_type: event.event_type(),
         event_version: event.event_version(),
@@ -585,6 +591,39 @@ pub(crate) mod tests {
         }
     }
     test_aggregate!(DialAggregate, "dial", Dial, Dial { degrees: 0 });
+
+    /// An `Events` written by hand whose `decode` panics on a marked payload.
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Fuse {
+        amps: u64,
+    }
+    impl Events for Fuse {
+        fn event_type(&self) -> &'static str {
+            "fuse"
+        }
+        fn event_version(&self) -> i32 {
+            1
+        }
+        fn decode(_: EventFormat<'_>, payload: &str, _: &Stored<'_>) -> Result<Self, DecodeError> {
+            assert!(payload != "boom", "a defect of the decoding: it panics on this payload");
+            Ok(Self {
+                amps: payload.len() as u64,
+            })
+        }
+    }
+    test_aggregate!(FuseAggregate, "fuse", Fuse, Fuse { amps: 0 });
+
+    #[test]
+    fn a_panic_of_the_decoding_is_the_failure_of_its_event() {
+        let error = EventEnvelope::<FuseAggregate>::try_from(serialized("fuse", "fuse", 1, "boom")).unwrap_err();
+        assert!(matches!(error, PersistenceError::Deserialization(_)));
+        assert_eq!(error.to_string(), "the decoding of fuse v1 panicked");
+        let source = std::error::Error::source(&error).and_then(|source| source.downcast_ref::<DecodeError>());
+        assert!(matches!(source, Some(DecodeError::Panicked { event_type, event_version: 1 }) if event_type == "fuse"));
+        // The next event of the same type decodes.
+        let next = EventEnvelope::<FuseAggregate>::try_from(serialized("fuse", "fuse", 1, "ok")).unwrap();
+        assert_eq!(next.payload, Fuse { amps: 2 });
+    }
 
     fn serialized(aggregate_type: &str, event_type: &str, event_version: i32, payload: &str) -> SerializedEvent {
         SerializedEvent {

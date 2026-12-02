@@ -22,6 +22,7 @@ pub(crate) struct DeltaV1 {
 pub(crate) struct Delta(pub i32);
 impl From<DeltaV1> for Delta {
     fn from(v1: DeltaV1) -> Self {
+        assert!(v1.amount != i32::MIN, "a defect of the step: it panics on this amount");
         Self(v1.amount)
     }
 }

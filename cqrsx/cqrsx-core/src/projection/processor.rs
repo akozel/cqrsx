@@ -326,9 +326,14 @@ where
                     }
                 }
                 Ok(None) => {}
-                Err(error) => {
-                    diagnostics::log_projection_failure(projection, aggregate_type, Operation::Checkpoints, error.category(), 0)
-                }
+                Err(error) => diagnostics::log_projection_failure(
+                    projection,
+                    aggregate_type,
+                    Operation::Checkpoints,
+                    error.category(),
+                    None,
+                    0,
+                ),
             }
             tokio::select! {
                 _ = self.shutdown.cancelled() => return,

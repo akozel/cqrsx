@@ -1,8 +1,10 @@
 //! Rebuilds: the whole journal by cursor, one key on request, a document healed after a gap, next to live delivery.
-use crate::projection::support::{Harness, POLL, RETRY_BASE, config_builder, delta, key, old_delta};
+use crate::projection::support::{
+    Harness, Logged, POLL, RETRY_BASE, config_builder, delta, key, old_delta, panicking_delta, unread_delta,
+};
 use crate::support::ledger::Ledger;
 use cqrsx_core::{
-    journal::repository::EventRepository,
+    journal::{feed::Position, repository::EventRepository},
     projection::{
         checkpoint::{CheckpointStore, RebuildReply},
         processor::config::{DeliveryLimits, ProcessorConfig},
@@ -427,6 +429,49 @@ async fn a_failed_history_read_is_retried_and_the_rebuild_finishes() {
     h.commit("a", 3).await;
     assert_eq!(h.caught_up(&["a"]).await.failures, 0);
     node.stop().await;
+}
+
+/// The history of the key holds an event the journal cannot decode, past what the checkpoint has read: the failure is
+/// of the rebuild of the key and names the format and the word of the failure, as the failure of the feed does.
+#[tokio::test(start_paused = true)]
+async fn a_rebuild_of_a_key_names_the_format_it_could_not_decode() {
+    for (unreadable, format, kind) in [
+        (unread_delta("a", 2), "delta v3", "unknown_format"),
+        (panicking_delta("a", 2), "delta v1", "panic"),
+    ] {
+        let logged = Logged::capture();
+        let h = Harness::new();
+        h.commit("a", 1).await;
+        h.journal.inner.persist::<Ledger>(&[unreadable], None).await.unwrap();
+        h.checkpoint_at(Position::new(2)).await;
+        let node = h.node("n1");
+        h.checkpoints.request_rebuild_key(&key(), "a").await.unwrap();
+        h.until(async || h.observer.count("failed:") >= 1).await;
+        let expected = format!("failed:balances:deserialization:a:1:unread={format} {kind}");
+        assert_eq!(
+            h.observer.events().iter().find(|event| event.starts_with("failed:")),
+            Some(&expected)
+        );
+        assert_eq!(
+            h.status().await.last_error,
+            Some(format!("balances: deserialization: {format} {kind}"))
+        );
+        node.stop().await;
+        let lines = logged.lines();
+        let batch = lines
+            .iter()
+            .find(|line| line.contains("projection batch failed"))
+            .unwrap_or_else(|| panic!("no line of the batch failure: {lines:?}"));
+        let (event_type, version) = format.split_once(" v").unwrap();
+        for field in [
+            "operation=\"rebuild\"".to_owned(),
+            format!("decode=\"{kind}\""),
+            format!("event_type=\"{event_type}\""),
+            format!("event_version={version}"),
+        ] {
+            assert!(batch.contains(&field), "missing {field}: {batch}");
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -15,8 +15,11 @@ use super::{
     observer::{Advanced, Applied, Failed, FailureCategory, RebuildPhase, RebuildReason, Rebuilt, Waiting},
 };
 use crate::{
-    diagnostics,
-    domain::{aggregate::Aggregate, event::EventEnvelope},
+    diagnostics::{self, safe_type},
+    domain::{
+        aggregate::Aggregate,
+        event::{EventEnvelope, EventFormat},
+    },
     journal::{PersistenceError, feed::Position, repository::EventRepository},
     projection::checkpoint::{CheckpointStore, Claimed, LeaseToken},
 };
@@ -66,12 +69,53 @@ struct Failure {
     handler: String,
     operation: Operation,
     category: FailureCategory,
+    unread: Option<Unread>,
     position: Position,
 }
 
 impl Failure {
     fn text(&self) -> String {
-        format!("{}: {}", self.handler, self.category)
+        match &self.unread {
+            None => format!("{}: {}", self.handler, self.category),
+            Some(unread) => format!(
+                "{}: {}: {} v{} {}",
+                self.handler,
+                self.category,
+                safe_type(&unread.event_type),
+                unread.event_version,
+                unread.kind
+            ),
+        }
+    }
+}
+
+/// The stored format the journal could not decode and the word of the failure, owned until the failure is reported.
+#[derive(Clone)]
+struct Unread {
+    event_type: String,
+    event_version: i32,
+    kind: &'static str,
+}
+
+impl Unread {
+    /// The format named by the `DecodeError` in the chain of `error`, if there is one.
+    fn find(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let error = diagnostics::find_decode_error(error)?;
+        let format = error.format();
+        Some(Self {
+            event_type: format.event_type.to_owned(),
+            event_version: format.event_version,
+            kind: error.kind(),
+        })
+    }
+
+    /// The format and the word as the log and the observer take them.
+    fn report(&self) -> (EventFormat<'_>, &'static str) {
+        let format = EventFormat {
+            event_type: &self.event_type,
+            event_version: self.event_version,
+        };
+        (format, self.kind)
     }
 }
 
@@ -120,7 +164,7 @@ struct CursorPage {
     last_key: String,
     keys: u64,
     pending: usize,
-    failed: Option<FailureCategory>,
+    failed: Option<(FailureCategory, Option<Unread>)>,
 }
 
 /// A live job that waits for the rebuild of its key as for its own answer.
@@ -194,6 +238,14 @@ fn delivery_category(error: &DeliveryError) -> FailureCategory {
         DeliveryError::Failed(error) => persistence_category(error),
         DeliveryError::Panicked => FailureCategory::Panic,
         DeliveryError::Stopped => FailureCategory::Stopped,
+    }
+}
+
+/// The format a delivery failed on, when the journal could not decode an event of it.
+fn delivery_unread(error: &DeliveryError) -> Option<Unread> {
+    match error {
+        DeliveryError::Failed(error) => Unread::find(error.as_ref()),
+        DeliveryError::Panicked | DeliveryError::Stopped => None,
     }
 }
 
@@ -277,12 +329,13 @@ where
         diagnostics::log_projection_change(self.ctx.key.projection(), self.ctx.key.aggregate_type(), change);
     }
 
-    fn log_failure(&self, operation: Operation, category: FailureCategory, failures: u32) {
+    fn log_failure(&self, operation: Operation, category: FailureCategory, unread: Option<&Unread>, failures: u32) {
         diagnostics::log_projection_failure(
             self.ctx.key.projection(),
             self.ctx.key.aggregate_type(),
             operation,
             category,
+            unread.map(Unread::report),
             failures,
         );
     }
@@ -304,6 +357,7 @@ where
             handler: handler.to_owned(),
             operation,
             category,
+            unread: None,
             position: self.checkpoint,
         });
         self.reading = false;
@@ -412,16 +466,17 @@ where
         {
             Ok(true) => {}
             Ok(false) => return Err(Interrupt::Lost),
-            Err(error) => self.log_failure(Operation::Checkpoints, error.category(), failures),
+            Err(error) => self.log_failure(Operation::Checkpoints, error.category(), None, failures),
         }
         self.ctx.observer.failed(&Failed {
             aggregate_id: failure.key.as_deref(),
             handler: &failure.handler,
             category: failure.category,
+            unread: failure.unread.as_ref().map(Unread::report),
             position: failure.position,
             failures,
         });
-        self.log_failure(failure.operation, failure.category, failures);
+        self.log_failure(failure.operation, failure.category, failure.unread.as_ref(), failures);
         self.pages.clear();
         self.read_position = self.checkpoint;
         self.failed_keys.clear();
@@ -554,12 +609,13 @@ where
             _ => None,
         });
         let Some(page) = done else { return Ok(()) };
-        if let Some(category) = page.failed {
+        if let Some((category, unread)) = page.failed {
             self.pending_failure.get_or_insert(Failure {
                 key: None,
                 handler: self.ctx.handler_name.clone(),
                 operation: Operation::Rebuild,
                 category,
+                unread,
                 position: self.checkpoint,
             });
             self.reading = false;
@@ -675,13 +731,13 @@ where
             let (position, key) = (entry.position, entry.event.aggregate_id.clone());
             match entry.event.decode::<A>() {
                 Ok(event) => decoded.push((position, event)),
-                Err(_) => {
-                    poison = Some((position, key));
+                Err(error) => {
+                    poison = Some((position, key, Unread::find(&error)));
                     break;
                 }
             }
         }
-        if let Some((position, _)) = &poison {
+        if let Some((position, _, _)) = &poison {
             decoded.retain(|(p, _)| p < position);
         }
         if !decoded.is_empty() {
@@ -689,13 +745,14 @@ where
             self.page_was_full = full;
             self.read_due = full;
         }
-        if let Some((position, key)) = poison {
+        if let Some((position, key, unread)) = poison {
             let number = self.next_page_number();
             let failure = Failure {
                 key: Some(key),
                 handler: "journal".to_owned(),
                 operation: Operation::Page,
                 category: FailureCategory::Deserialization,
+                unread,
                 position,
             };
             self.pages.push_back(Page {
@@ -791,7 +848,7 @@ where
                 Ok(head) if head > self.read_position => Waiting::Horizon,
                 Ok(_) => Waiting::Idle,
                 Err(error) => {
-                    self.log_failure(Operation::Head, persistence_category(&error), 0);
+                    self.log_failure(Operation::Head, persistence_category(&error), None, 0);
                     Waiting::Idle
                 }
             };
@@ -904,6 +961,7 @@ where
                     handler: self.ctx.handler_name.clone(),
                     operation: Operation::Page,
                     category: delivery_category(&error),
+                    unread: delivery_unread(&error),
                     position,
                 };
                 page.pending -= 1;
@@ -961,6 +1019,7 @@ where
             }
             Err(error) => {
                 let category = delivery_category(&error);
+                let unread = delivery_unread(&error);
                 for waiter in entry.waiting {
                     if let Some(page) = self.pages.iter_mut().find(|page| page.number == waiter.page) {
                         page.pending -= 1;
@@ -972,6 +1031,7 @@ where
                                 handler: self.ctx.handler_name.clone(),
                                 operation: Operation::Page,
                                 category,
+                                unread: unread.clone(),
                                 position,
                             },
                         ));
@@ -983,7 +1043,7 @@ where
                 if entry.cursor_member {
                     if let Some(page) = self.rebuild.as_mut().and_then(|run| run.page.as_mut()) {
                         page.pending -= 1;
-                        page.failed.get_or_insert(category);
+                        page.failed.get_or_insert((category, unread));
                     }
                 } else if !had_waiters {
                     if entry.reason == RebuildReason::Requested {
@@ -994,6 +1054,7 @@ where
                         handler: self.ctx.handler_name.clone(),
                         operation: Operation::Rebuild,
                         category,
+                        unread,
                         position: self.checkpoint,
                     });
                 }
@@ -1037,7 +1098,7 @@ where
             self.log_change("rebuild interrupted");
         }
         if let Err(error) = self.ctx.checkpoints.release(&self.ctx.key, self.token).await {
-            self.log_failure(Operation::Checkpoints, error.category(), 0);
+            self.log_failure(Operation::Checkpoints, error.category(), None, 0);
         }
         Exit::Stopped
     }

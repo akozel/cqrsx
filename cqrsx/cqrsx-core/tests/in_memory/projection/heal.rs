@@ -87,10 +87,13 @@ impl ProjectionObserver for Seen {
             .push(format!("applied {}#{}", report.aggregate_id, report.last_sequence));
     }
     fn failed(&self, report: &Failed<'_>) {
+        let unread = report.unread.map_or(String::new(), |(format, kind)| {
+            format!(" unread={} v{} {kind}", format.event_type, format.event_version)
+        });
         self.log
             .lock()
             .unwrap()
-            .push(format!("FAILED {:?} {}", report.aggregate_id, report.category));
+            .push(format!("FAILED {:?} {}{unread}", report.aggregate_id, report.category));
     }
     fn rebuilt(&self, report: &Rebuilt<'_>) {
         let why = if report.reason == RebuildReason::Healed {
@@ -241,6 +244,25 @@ async fn outside_a_rebuild_a_document_of_another_shape_is_a_failure_of_the_view(
         stand.documents.load("z").await.is_err(),
         "the document is as the old release left it"
     );
+    stand.stop().await;
+}
+
+/// A document that does not decode is no event of the journal that the journal could not read: the failure names no
+/// format, in the report of the observer and in the row of the checkpoint.
+#[tokio::test(start_paused = true)]
+async fn a_document_that_does_not_decode_is_a_failure_without_a_format() {
+    let stand = two_ledgers_with_documents_of_the_old_release().await;
+    stand.event("z", 2, 10).await;
+    tokio::time::sleep(POLL * 20).await;
+
+    let failures = stand.seen.lines("FAILED");
+    assert_eq!(
+        failures.first().map(String::as_str),
+        Some("FAILED Some(\"z\") deserialization")
+    );
+    assert!(failures.iter().all(|line| !line.contains("unread")), "{failures:?}");
+    let status = stand.status().await;
+    assert_eq!(status.last_error.as_deref(), Some("balances: deserialization"));
     stand.stop().await;
 }
 

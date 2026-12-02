@@ -1,5 +1,7 @@
 //! Live delivery: pages, the window, failures of one key, poison events, concurrency.
-use crate::projection::support::{Balance, Harness, POLL, RETRY_BASE, config, config_builder, delta, old_delta, unread_delta};
+use crate::projection::support::{
+    Balance, Harness, Logged, POLL, RETRY_BASE, config, config_builder, delta, old_delta, panicking_delta, unread_delta,
+};
 use crate::support::ledger::{Command, Ledger};
 use cqrsx_core::{
     domain::event::EventEnvelope,
@@ -187,6 +189,7 @@ async fn the_live_feed_applies_an_event_of_an_older_version_as_the_current_one()
 
 #[tokio::test(start_paused = true)]
 async fn an_event_of_a_format_the_type_does_not_read_stalls_its_projection_at_its_position() {
+    let logged = Logged::capture();
     let h = Harness::new();
     h.commit("a", 1).await;
     let unread = unread_delta("p", 1);
@@ -200,12 +203,55 @@ async fn an_event_of_a_format_the_type_does_not_read_stalls_its_projection_at_it
     h.until(async || h.observer.count("failed:") >= 1).await;
     let status = h.status().await;
     assert_eq!(status.position, Position::new(1), "stops before the transaction of the event");
-    assert_eq!(status.last_error.as_deref(), Some("journal: deserialization"));
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some("journal: deserialization: delta v3 unknown_format")
+    );
     assert_eq!(
         h.observer.events().iter().find(|event| event.starts_with("failed:")).unwrap(),
-        "failed:journal:deserialization:p:1"
+        "failed:journal:deserialization:p:1:unread=delta v3 unknown_format"
     );
     assert!(h.view("a").await.is_some() && h.view("b").await.is_none());
+    node.stop().await;
+    let line = logged
+        .lines()
+        .into_iter()
+        .find(|line| line.contains("projection processor operation failed"))
+        .expect("the failure is logged");
+    for field in [
+        "category=\"deserialization\"",
+        "decode=\"unknown_format\"",
+        "event_type=\"delta\"",
+        "event_version=3",
+    ] {
+        assert!(line.contains(field), "missing {field}: {line}");
+    }
+    assert!(!line.contains("true"), "no payload in the line: {line}");
+}
+
+/// The step of the ledger panics on one payload. On the live feed that is the failure of the event, as an unknown
+/// format is: the processor stalls before it and tries again, and the events before it are applied.
+#[tokio::test(start_paused = true)]
+async fn a_panic_of_a_step_on_the_live_feed_is_a_failure_of_the_view_and_the_processor_lives() {
+    let h = Harness::new();
+    h.commit("a", 1).await;
+    h.journal
+        .inner
+        .persist::<Ledger>(&[panicking_delta("p", 1)], None)
+        .await
+        .unwrap();
+    h.commit("b", 1).await;
+    let node = h.node("n1");
+    h.until(async || h.observer.count("failed:") >= 2).await;
+    assert!(!node.is_finished(), "the panic did not end the task of the processor");
+    let status = h.status().await;
+    assert_eq!(status.position, Position::new(1), "stops before the event");
+    assert_eq!(status.last_error.as_deref(), Some("journal: deserialization: delta v1 panic"));
+    assert!(status.failures >= 2, "the processor tries again: {status:?}");
+    assert!(h.view("a").await.is_some() && h.view("b").await.is_none());
+    for event in h.observer.events().iter().filter(|event| event.starts_with("failed:")) {
+        assert!(event.ends_with(":unread=delta v1 panic"), "{event}");
+    }
     node.stop().await;
 }
 

@@ -213,6 +213,7 @@ mod tests {
             aggregate_id: Some("c-1"),
             handler: "concert_halls",
             category: FailureCategory::Connection,
+            unread: None,
             position: Position::new(9),
             failures: 3,
         });
@@ -220,6 +221,7 @@ mod tests {
             aggregate_id: None,
             handler: "journal",
             category: FailureCategory::Storage,
+            unread: None,
             position: Position::START,
             failures: 1,
         });

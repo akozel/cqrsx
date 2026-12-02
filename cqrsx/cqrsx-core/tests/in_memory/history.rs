@@ -105,8 +105,8 @@ mod memory {
 
 mod chain {
     use super::*;
-    use crate::projection::support::{delta, old_delta};
-    use crate::support::ledger::{Delta, Ledger, LedgerEvent};
+    use crate::projection::support::{Logged, delta, old_delta, panicking_delta};
+    use crate::support::ledger::{Command, Delta, Ledger, LedgerEvent, Services};
     use std::num::NonZeroUsize;
 
     async fn journal() -> MemoryEventRepository {
@@ -133,6 +133,39 @@ mod chain {
             (context.aggregate.balance, context.aggregate.history.clone()),
             (5, vec![0, 5])
         );
+    }
+
+    #[tokio::test]
+    async fn a_panic_of_a_step_fails_the_command_of_its_aggregate_and_no_other() {
+        let logged = Logged::capture();
+        let repo = MemoryEventRepository::default();
+        repo.persist::<Ledger>(&[panicking_delta("broken", 1), delta("sound", 1, 5)], None)
+            .await
+            .unwrap();
+        let executor = StoreCommandExecutor::new(
+            EventSourcedStore::<_, Ledger>::new(repo.clone()),
+            Services::default(),
+            AggregateConflictRetryPolicy::default(),
+            LockLimits::default(),
+        );
+        let result = executor
+            .execute(&"broken".to_owned(), CommandId::generate(), Command::Adjust(1))
+            .await;
+        assert_eq!(result, Err(CommandError::Unavailable));
+        executor
+            .execute(&"sound".to_owned(), CommandId::generate(), Command::Adjust(1))
+            .await
+            .unwrap();
+        let lines = logged.lines();
+        let failed: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("command execution failed"))
+            .collect();
+        assert_eq!(failed.len(), 1, "{lines:?}");
+        for field in ["decode=\"panic\"", "event_type=\"delta\"", "event_version=1"] {
+            assert!(failed[0].contains(field), "missing {field}: {failed:?}");
+        }
+        assert_eq!(repo.events::<Ledger>("sound").await.unwrap().len(), 2);
     }
 
     #[tokio::test]

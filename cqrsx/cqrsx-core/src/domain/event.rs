@@ -94,9 +94,50 @@ pub enum DecodeError {
     /// An `Events` written by hand decoded a format it does not list: the format of a snapshot would not know of it.
     #[error("the events decode the format {event_type} v{event_version} and do not list it in `FORMATS`")]
     Unlisted { event_type: String, event_version: i32 },
+    /// The application's code (a step, a `Deserialize`, a `decode` written by hand) panicked while the event was
+    /// decoded.
+    #[error("the decoding of {event_type} v{event_version} panicked")]
+    Panicked { event_type: String, event_version: i32 },
 }
 
 impl DecodeError {
+    /// The word of the failure in a log line: `unknown_format`, `payload`, `unlisted_format` or `panic`. A fixed
+    /// set, never the text of the cause.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::UnknownFormat { .. } => "unknown_format",
+            Self::Payload { .. } => "payload",
+            Self::Unlisted { .. } => "unlisted_format",
+            Self::Panicked { .. } => "panic",
+        }
+    }
+
+    /// The stored format the failure is about.
+    pub fn format(&self) -> EventFormat<'_> {
+        match self {
+            Self::UnknownFormat {
+                event_type,
+                event_version,
+            }
+            | Self::Payload {
+                event_type,
+                event_version,
+                ..
+            }
+            | Self::Unlisted {
+                event_type,
+                event_version,
+            }
+            | Self::Panicked {
+                event_type,
+                event_version,
+            } => EventFormat {
+                event_type,
+                event_version: *event_version,
+            },
+        }
+    }
+
     /// The refusal of a format no event type reads.
     pub fn unknown(format: EventFormat<'_>) -> Self {
         Self::UnknownFormat {
@@ -663,5 +704,61 @@ impl<A: Aggregate> PartialEq for EventEnvelope<A> {
             &other.payload,
             &other.metadata,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_decode_error_names_its_kind_and_its_format() {
+        let bad_json = || serde_json::from_str::<u8>("x").unwrap_err();
+        let failures = [
+            (
+                DecodeError::UnknownFormat {
+                    event_type: "seat".into(),
+                    event_version: 3,
+                },
+                "unknown_format",
+                "no event type reads the format seat v3".to_owned(),
+            ),
+            (
+                DecodeError::Payload {
+                    event_type: "seat".into(),
+                    event_version: 3,
+                    source: bad_json(),
+                },
+                "payload",
+                format!("the payload of seat v3 does not decode: {}", bad_json()),
+            ),
+            (
+                DecodeError::Unlisted {
+                    event_type: "seat".into(),
+                    event_version: 3,
+                },
+                "unlisted_format",
+                "the events decode the format seat v3 and do not list it in `FORMATS`".to_owned(),
+            ),
+            (
+                DecodeError::Panicked {
+                    event_type: "seat".into(),
+                    event_version: 3,
+                },
+                "panic",
+                "the decoding of seat v3 panicked".to_owned(),
+            ),
+        ];
+        for (error, kind, text) in failures {
+            assert_eq!(error.kind(), kind);
+            assert_eq!(
+                error.format(),
+                EventFormat {
+                    event_type: "seat",
+                    event_version: 3
+                }
+            );
+            assert_eq!(error.to_string(), text);
+        }
     }
 }

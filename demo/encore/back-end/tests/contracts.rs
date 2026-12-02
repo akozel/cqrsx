@@ -510,6 +510,7 @@ async fn the_activity_feed_has_fourteen_kinds_with_the_golden_fields() {
             aggregate_id,
             handler: "concert_halls",
             category: FailureCategory::Connection,
+            unread: None,
             position: Position::new(9),
             failures: 1,
         });

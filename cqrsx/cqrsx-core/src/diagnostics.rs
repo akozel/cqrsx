@@ -8,13 +8,21 @@
 //!   `storage_category` and `storage_code` fields, without knowing the driver.
 //!
 //! The log lines of the core are private: their fields are fixed, and no id, payload or error text reaches them.
-use crate::projection::processor::{Operation, observer::FailureCategory};
+use crate::{
+    domain::event::{DecodeError, EventFormat},
+    projection::processor::{Operation, observer::FailureCategory},
+};
 use std::{error::Error, fmt};
 
-/// An application-chosen name (an aggregate or task type) as a log field: itself when it is a plain identifier of
-/// ASCII letters, digits and `_`, else `unknown`. The name is never trusted into a log as it is.
+/// An application-chosen name (an aggregate, task or event type, a projection) as a log field: itself when it is a
+/// plain identifier of ASCII letters, digits, `_`, `.`, `-` and `:`, else `unknown`. The name is never trusted into a
+/// log as it is.
 pub fn safe_type(value: &str) -> &str {
-    if !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | ':'))
+    {
         value
     } else {
         "unknown"
@@ -93,12 +101,38 @@ fn find_storage_failure<'e>(source: &'e (dyn Error + 'static)) -> Option<&'e Sto
     None
 }
 
+/// The first [`DecodeError`] in `source`'s chain: the stored format the journal could not read.
+pub(crate) fn find_decode_error<'e>(source: &'e (dyn Error + 'static)) -> Option<&'e DecodeError> {
+    let mut current = Some(source);
+    while let Some(error) = current {
+        if let Some(failure) = error.downcast_ref::<DecodeError>() {
+            return Some(failure);
+        }
+        current = error.source();
+    }
+    None
+}
+
 pub(crate) fn log_command_failure(aggregate_type: &str, category: &'static str, source: &(dyn std::error::Error + 'static)) {
     // These details are inspected before CommandError intentionally discards
     // technical sources. They never change the outward error or retry policy.
     if let Some(failure) = find_storage_failure(source) {
         tracing::error!(component = "command", operation = "execute", aggregate_type = safe_type(aggregate_type), category,
             storage_category = failure.category(), storage_code = ?failure.code(), "command execution failed");
+        return;
+    }
+    if let Some(error) = find_decode_error(source) {
+        let format = error.format();
+        tracing::error!(
+            component = "command",
+            operation = "execute",
+            aggregate_type = safe_type(aggregate_type),
+            category,
+            decode = error.kind(),
+            event_type = safe_type(format.event_type),
+            event_version = format.event_version,
+            "command execution failed"
+        );
         return;
     }
     tracing::error!(
@@ -146,6 +180,21 @@ pub(crate) fn log_projection_batch_failure(
         tracing::error!(component = "projection", operation, projection = safe_type(projection),
             aggregate_type = safe_type(aggregate_type), jobs, storage_category = failure.category(),
             storage_code = ?failure.code(), "projection batch failed");
+        return;
+    }
+    if let Some(error) = find_decode_error(source) {
+        let format = error.format();
+        tracing::error!(
+            component = "projection",
+            operation,
+            projection = safe_type(projection),
+            aggregate_type = safe_type(aggregate_type),
+            jobs,
+            decode = error.kind(),
+            event_type = safe_type(format.event_type),
+            event_version = format.event_version,
+            "projection batch failed"
+        );
         return;
     }
     tracing::error!(
@@ -200,14 +249,31 @@ pub(crate) fn log_projection_change(projection: &str, aggregate_type: &str, chan
 
 /// An operation of a projection processor failed: `operation` names it (`page`, `rebuild`, `feed`,
 /// `checkpoints`, `lease`, `head`), `category` the kind of error, `failures` the failed rounds in a row
-/// (0 when the failure does not make the processor back off).
+/// (0 when the failure does not make the processor back off). `unread` is the stored format the journal could not
+/// decode and the word of the failure; the line then names both.
 pub(crate) fn log_projection_failure(
     projection: &str,
     aggregate_type: &str,
     operation: Operation,
     category: FailureCategory,
+    unread: Option<(EventFormat<'_>, &'static str)>,
     failures: u32,
 ) {
+    if let Some((format, decode)) = unread {
+        tracing::warn!(
+            component = "projection",
+            projection = safe_type(projection),
+            aggregate_type = safe_type(aggregate_type),
+            operation = operation.as_str(),
+            category = category.as_str(),
+            decode,
+            event_type = safe_type(format.event_type),
+            event_version = format.event_version,
+            failures,
+            "projection processor operation failed"
+        );
+        return;
+    }
     tracing::warn!(
         component = "projection",
         projection = safe_type(projection),
@@ -284,7 +350,22 @@ pub(crate) mod test_support {
         log_projection_change("prime", "prime", "prime");
         log_poisoned_lock("prime");
         log_broken_invariant("prime", "prime");
-        log_projection_failure("prime", "prime", Operation::Page, FailureCategory::Unexpected, 1);
+        log_projection_failure("prime", "prime", Operation::Page, FailureCategory::Unexpected, None, 1);
+        let unread = EventFormat {
+            event_type: "prime",
+            event_version: 1,
+        };
+        log_projection_failure(
+            "prime",
+            "prime",
+            Operation::Page,
+            FailureCategory::Unexpected,
+            Some((unread, "prime")),
+            1,
+        );
+        let decode = DecodeError::unknown(unread);
+        log_command_failure("prime", "unexpected", &decode);
+        log_projection_batch_failure("prime", "prime", "prime", 1, &decode);
     }
 }
 
@@ -299,6 +380,9 @@ mod tests {
             "account_1",
             "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_",
             "_",
+            "seat.booked",
+            "seat-booked",
+            "ns:seat",
         ] {
             assert_eq!(safe_type(name), name);
         }
@@ -306,8 +390,10 @@ mod tests {
             "",
             " ",
             "Account Name",
-            "account-name",
-            "account.name",
+            "account name",
+            "account\"name",
+            "account;name",
+            "account|name",
             "a/b",
             "a\nb",
             "a\rb",
@@ -343,6 +429,83 @@ mod tests {
         assert!(log.contains("operation=\"execute\""));
         assert!(!log.contains("private_"));
         assert_eq!(safe_type(""), "unknown");
+    }
+
+    fn unreadable(event_type: &str) -> crate::journal::PersistenceError {
+        crate::journal::PersistenceError::Deserialization(Box::new(DecodeError::UnknownFormat {
+            event_type: event_type.into(),
+            event_version: 3,
+        }))
+    }
+
+    #[test]
+    fn a_decode_error_is_found_at_the_first_level_and_deep_in_the_chain() {
+        let first = DecodeError::unknown(EventFormat {
+            event_type: "seat",
+            event_version: 3,
+        });
+        assert_eq!(find_decode_error(&first).map(DecodeError::kind), Some("unknown_format"));
+        let deep = Wrapper(Box::new(Wrapper(Box::new(unreadable("seat")))));
+        assert_eq!(find_decode_error(&deep).map(DecodeError::kind), Some("unknown_format"));
+        let without = Wrapper(Box::new(std::io::Error::other("private_source")));
+        assert!(find_decode_error(&without).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_command_failure_with_an_unread_format_names_the_format_and_nothing_else() {
+        let source = Wrapper(Box::new(unreadable("seat.booked")));
+        let (_, log) = test_support::capture(async {
+            log_command_failure("Concert", "deserialization", &source);
+            log_command_failure("Concert", "deserialization", &unreadable("bad\nname"));
+        })
+        .await;
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        for field in [
+            "category=\"deserialization\"",
+            "decode=\"unknown_format\"",
+            "event_type=\"seat.booked\"",
+            "event_version=3",
+        ] {
+            assert!(lines[0].contains(field), "missing {field}: {log}");
+        }
+        assert!(lines[1].contains("event_type=\"unknown\""), "{log}");
+        assert!(!log.contains("private_") && !log.contains("bad"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_projection_batch_failure_names_the_unread_format_the_storage_failure_or_nothing() {
+        let storage = crate::journal::PersistenceError::Connection(Box::new(StorageFailure::new(
+            "database",
+            None,
+            std::io::Error::other("private_driver"),
+        )));
+        let (_, log) = test_support::capture(async {
+            log_projection_batch_failure("halls", "Concert", "rebuild", 1, &unreadable("seat"));
+            log_projection_batch_failure("halls", "Concert", "rebuild", 1, &storage);
+            log_projection_batch_failure("halls", "Concert", "rebuild", 1, &std::io::Error::other("private_source"));
+        })
+        .await;
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 3, "{log}");
+        for field in [
+            "projection batch failed",
+            "decode=\"unknown_format\"",
+            "event_type=\"seat\"",
+            "event_version=3",
+        ] {
+            assert!(lines[0].contains(field), "missing {field}: {log}");
+        }
+        assert!(!lines[0].contains("storage_category"), "{log}");
+        assert!(
+            lines[1].contains("storage_category=\"database\"") && !lines[1].contains("decode"),
+            "{log}"
+        );
+        assert!(
+            !lines[2].contains("decode") && !lines[2].contains("storage_category"),
+            "{log}"
+        );
+        assert!(!log.contains("private_"), "{log}");
     }
 
     #[derive(Debug, thiserror::Error)]
@@ -486,14 +649,21 @@ mod tests {
 
 #[cfg(test)]
 mod projection_tests {
-    use super::{FailureCategory, Operation, log_projection_change, log_projection_failure, test_support};
+    use super::{EventFormat, FailureCategory, Operation, log_projection_change, log_projection_failure, test_support};
 
     #[tokio::test]
     async fn projection_diagnostics_name_the_projection_safely_and_carry_fixed_fields_only() {
         let (_, log) = test_support::capture_at(tracing::Level::INFO, async {
             log_projection_change("concert_halls", "Concert", "lease acquired");
             log_projection_change("private\nmail@example.com", "Concert", "rebuild finished");
-            log_projection_failure("concert_halls", "Concert", Operation::Page, FailureCategory::Connection, 3);
+            log_projection_failure(
+                "concert_halls",
+                "Concert",
+                Operation::Page,
+                FailureCategory::Connection,
+                None,
+                3,
+            );
         })
         .await;
         let lines: Vec<&str> = log.lines().collect();
@@ -516,6 +686,34 @@ mod projection_tests {
             "{log}"
         );
         assert!(!log.contains("private") && !log.contains("mail@example.com"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_projection_failure_with_an_unread_format_carries_three_more_fields() {
+        let unread = EventFormat {
+            event_type: "seat.booked",
+            event_version: 3,
+        };
+        let (_, log) = test_support::capture_at(tracing::Level::INFO, async {
+            log_projection_failure(
+                "halls",
+                "Concert",
+                Operation::Page,
+                FailureCategory::Deserialization,
+                Some((unread, "unknown_format")),
+                1,
+            );
+        })
+        .await;
+        for field in [
+            "category=\"deserialization\"",
+            "decode=\"unknown_format\"",
+            "event_type=\"seat.booked\"",
+            "event_version=3",
+            "failures=1",
+        ] {
+            assert!(log.contains(field), "missing {field}: {log}");
+        }
     }
 }
 

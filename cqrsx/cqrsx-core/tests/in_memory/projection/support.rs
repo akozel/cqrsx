@@ -49,6 +49,56 @@ use std::{
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+/// The events the current thread logs while the value lives, one text per event: its fields as `name=value`, the
+/// message first. The tests of the processor run on one thread (`current_thread`), so the tasks the processor spawns
+/// log into it too, and parallel tests do not see each other's lines.
+pub(crate) struct Logged {
+    lines: Arc<Mutex<Vec<String>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+impl Logged {
+    pub(crate) fn capture() -> Self {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let guard = tracing::subscriber::set_default(Collector(lines.clone()));
+        tracing::callsite::rebuild_interest_cache();
+        Self { lines, _guard: guard }
+    }
+
+    pub(crate) fn lines(&self) -> Vec<String> {
+        self.lines.lock().unwrap().clone()
+    }
+}
+
+struct Collector(Arc<Mutex<Vec<String>>>);
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let separator = if self.0.is_empty() { "" } else { " " };
+        self.0.push_str(&format!("{separator}{}={value:?}", field.name()));
+    }
+}
+
+impl tracing::Subscriber for Collector {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut fields = Fields(String::new());
+        event.record(&mut fields);
+        self.0.lock().unwrap().push(fields.0);
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
 pub(crate) const NAME: &str = "balances";
 pub(crate) const LEASE: Duration = Duration::from_secs(1);
 pub(crate) const POLL: Duration = Duration::from_millis(250);
@@ -598,8 +648,11 @@ impl ProjectionObserver for Recording {
         self.push(format!("advanced:{}:{}", report.position, report.delivered));
     }
     fn failed(&self, report: &Failed<'_>) {
+        let unread = report.unread.map_or(String::new(), |(format, kind)| {
+            format!(":unread={} v{} {kind}", format.event_type, format.event_version)
+        });
         self.push(format!(
-            "failed:{}:{}:{}:{}",
+            "failed:{}:{}:{}:{}{unread}",
             report.handler,
             report.category,
             report.aggregate_id.unwrap_or("-"),
@@ -698,6 +751,19 @@ impl Harness {
             config,
             executor,
         }
+    }
+
+    /// Moves the checkpoint to `position`, as a node that read the journal up to it did, and releases the row: the
+    /// next node starts there and never reads the events before it.
+    pub(crate) async fn checkpoint_at(&self, position: Position) {
+        self.checkpoints.inner.register(&key()).await.unwrap();
+        let claimed = self.checkpoints.inner.claim(&key(), "earlier", LEASE).await.unwrap().unwrap();
+        self.checkpoints
+            .inner
+            .advance(&key(), claimed.token, position, 0)
+            .await
+            .unwrap();
+        self.checkpoints.inner.release(&key(), claimed.token).await.unwrap();
     }
 
     /// Starts a processor named [`NAME`] owned by `owner`.
@@ -874,6 +940,13 @@ pub(crate) fn old_delta(key: &str, sequence: usize) -> SerializedEvent {
     let mut event = delta(key, sequence, 0);
     event.event_version = 1;
     event.payload = serde_json::json!({"amount": 0}).to_string();
+    event
+}
+
+/// A delta of `key` at `sequence` as version 1 stored it, with the amount on which the step to version 2 panics.
+pub(crate) fn panicking_delta(key: &str, sequence: usize) -> SerializedEvent {
+    let mut event = old_delta(key, sequence);
+    event.payload = serde_json::json!({"amount": i32::MIN}).to_string();
     event
 }
 

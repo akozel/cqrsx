@@ -459,7 +459,7 @@ read, and with `CatchUpError::TimedOut { view, lag, timeout }` when a view is st
 `Builder::serve` installs the process logger: `RUST_LOG` is one level (`error`, `warn`, `info`, `debug`, `trace` or `off`,
 default `info`; blank counts as absent), not a list of directives. An application that does not call `Builder::serve` installs a `tracing` subscriber of
 its own. A log line names the failure by category and code (`storage_category`, `storage_code`), never by the message of a
-driver or the data of a command. The logger of `serve` also logs every panic of the process as `panicked` with its place
+driver or the data of a command; when an event cannot be read the line adds the stored format (`decode`, `event_type`, `event_version`). The logger of `serve` also logs every panic of the process as `panicked` with its place
 and thread, without its text (the standard hook still prints it to stderr).
 
 ### Applying the schemas

@@ -419,6 +419,55 @@ mod tests {
         assert!(log.contains("stopped with an error"), "{log}");
     }
 
+    /// The decoding of an event is code of the application: its panic on the live feed is the failure of the view, the
+    /// processor goes on trying, and `run` ends only by the signal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panic_of_the_decoding_is_not_the_answer_of_run() {
+        let cqrsx = Arc::new(memory_builder().module(shows).build().await.unwrap());
+        cqrsx
+            .execute::<Show>(&"s1".into(), CommandId::generate(), book("A1", UNDECODABLE))
+            .await
+            .unwrap();
+        let checkpoints = cqrsx.checkpoints().unwrap().clone();
+        let stop = CancellationToken::new();
+        let signal = {
+            let stop = stop.clone();
+            async move {
+                stop.cancelled().await;
+                Ok(())
+            }
+        };
+        let run = tokio::spawn({
+            let cqrsx = cqrsx.clone();
+            async move { cqrsx.run(cqrsx.no_server(), signal).await }
+        });
+        let failed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let rows = checkpoints.status(None).await.unwrap();
+                if rows.iter().any(|row| row.failures >= 2) {
+                    return rows;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the processor records the failure and tries again");
+        assert!(
+            failed.iter().any(|row| row
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.ends_with("deserialization: booked v1 panic"))),
+            "{failed:?}"
+        );
+        assert!(!run.is_finished(), "the panic of the decoding did not end the process");
+        stop.cancel();
+        let answer = tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .expect("the signal stops the process")
+            .unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+
     /// A URL or URI of a store that does not parse is an invalid configuration too.
     #[test]
     fn an_unparsable_store_address_is_an_invalid_configuration() {
