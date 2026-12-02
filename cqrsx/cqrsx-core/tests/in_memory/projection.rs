@@ -1,4 +1,6 @@
 //! The projection processor over in-memory stores: the fault model of epic 03, ticket 03.
+#[path = "projection/handover.rs"]
+mod handover;
 #[path = "projection/heal.rs"]
 mod heal;
 #[path = "projection/lease.rs"]

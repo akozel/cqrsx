@@ -1,11 +1,18 @@
 //! The projection processor over PostgreSQL: the journal, the checkpoint rows and the views in one database.
 use crate::{
     CommandId, ConnectionPingPolicy, StatementTimeout, connect_pool_with,
-    support::{Database, ledger::Ledger},
+    support::{
+        Database,
+        ledger::{Ledger, Rejected, event_for},
+    },
 };
 use cqrsx_core::{
     command::{executor::StoreCommandExecutor, locks::LockLimits, retry::AggregateConflictRetryPolicy},
-    domain::{aggregate::Aggregate, event::EventEnvelope},
+    domain::{
+        aggregate::Aggregate,
+        command::Decide,
+        event::{Event, EventEnvelope, Events},
+    },
     journal::{AggregateStore, repository::EventRepository, store::EventSourcedStore, wakeup::CommitWakeup},
     projection::{
         checkpoint::{CheckpointKey, CheckpointStatus, CheckpointStore, RebuildReply},
@@ -437,5 +444,146 @@ async fn two_processors_share_one_checkpoint_one_works_the_other_waits() {
             .owner
             .is_none()
     );
+    db.close().await;
+}
+
+/// The delta of the next release of the code: version 2, `{"value": n}`; it reads the version before.
+#[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+#[event(name = "delta", version = 1)]
+struct DeltaV1(i32);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+#[event(name = "delta", version = 2, previous = DeltaV1)]
+struct DeltaV2 {
+    value: i32,
+}
+
+impl From<DeltaV1> for DeltaV2 {
+    fn from(delta: DeltaV1) -> Self {
+        Self { value: delta.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Events)]
+enum LedgerNextEvent {
+    Delta(DeltaV2),
+}
+
+/// The ledger of the next release: the type of the previous one with the events of the next.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct LedgerNext;
+
+impl Aggregate for LedgerNext {
+    const TYPE: &'static str = Ledger::TYPE;
+    type Id = String;
+    type Command = ();
+    type Event = LedgerNextEvent;
+    type Rejection = Rejected;
+    type Rules = ();
+    fn apply(&mut self, _: LedgerNextEvent) {}
+}
+
+impl Decide<LedgerNext> for () {
+    fn decide(self, _: &LedgerNext, _: &()) -> Result<LedgerNextEvent, Rejected> {
+        Err(Rejected)
+    }
+}
+
+/// The view of the next release: the name and the documents of the previous one, over the events of the next.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct BalanceNext {
+    total: i64,
+    history: Vec<(usize, i32)>,
+}
+
+impl View<LedgerNext> for BalanceNext {
+    const NAME: &'static str = NAME;
+    fn apply(&mut self, event: &EventEnvelope<LedgerNext>) {
+        let LedgerNextEvent::Delta(DeltaV2 { value }) = &event.payload;
+        self.total += i64::from(*value);
+        self.history.push((event.sequence, *value));
+    }
+}
+
+fn next_processor(
+    pool: &PgPool,
+    owner: &str,
+    observer: &Arc<Recording>,
+    wakeup: &CommitWakeup,
+) -> ProjectionProcessor<LedgerNext, PostgresEventRepository, PostgresCheckpointStore> {
+    let views = Arc::new(PostgresViewRepository::<BalanceNext, LedgerNext>::new(pool.clone()));
+    ProjectionProcessor::new(
+        NAME,
+        Arc::new(PostgresEventRepository::new(pool.clone())),
+        Arc::new(PostgresCheckpointStore::new(pool.clone())),
+        Arc::new(ViewProjection::new(views)),
+        config(),
+    )
+    .with_owner(owner)
+    .with_observer(observer.clone())
+    .with_commit_wakeup(wakeup.clone())
+}
+
+/// A node whose code cannot read the events of the next release gives the row back; a node of the next release takes it,
+/// reads the event and moves the checkpoint. The row after: the next release owns it, at the head, without failures.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_view_passes_to_the_node_that_reads_the_event_on_postgres() {
+    let db = Database::new().await;
+    create_views(&db.pool).await;
+    let (previous, next) = (Arc::new(Recording::default()), Arc::new(Recording::default()));
+    let (wakeup, stop_previous, stop_next) = (CommitWakeup::new(), CancellationToken::new(), CancellationToken::new());
+    let previous_node = tokio::spawn(processor(&db.pool, "previous", &previous, &wakeup).run(stop_previous.clone()));
+    commit_all(&db.pool, &wakeup, &["l1", "l2"], 3).await;
+    caught_up(&db.pool, &["l1", "l2"]).await;
+
+    // The next release writes an event the previous one cannot read.
+    let mut event = event_for("l3", 1, 7);
+    event.event_version = 2;
+    event.payload = serde_json::json!({ "value": 7 }).to_string();
+    PostgresEventRepository::new(db.pool.clone())
+        .persist::<Ledger>(&[event], None)
+        .await
+        .unwrap();
+    wakeup.wake();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while previous.count("lease:Released") == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the previous node gives the row back");
+    assert_eq!(
+        previous.count("failed:journal:deserialization"),
+        previous.count("lease:Released")
+    );
+
+    let next_node = tokio::spawn(next_processor(&db.pool, "next", &next, &wakeup).run(stop_next.clone()));
+    let store = PostgresCheckpointStore::new(db.pool.clone());
+    let head = PostgresEventRepository::new(db.pool.clone()).head::<Ledger>().await.unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let status = store.status(Some(NAME)).await.unwrap().remove(0);
+            if status.owner.as_deref() == Some("next") && status.position == head {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the next release takes the row and reads the event");
+    assert_eq!((status.failures, status.last_error), (0, None));
+    let views = PostgresViewRepository::<BalanceNext, LedgerNext>::new(db.pool.clone());
+    assert_eq!(views.load("l3").await.unwrap().unwrap().history, [(1, 7)]);
+
+    // The previous node goes on asking for the row, finds it taken and does not stop.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(store.status(Some(NAME)).await.unwrap()[0].owner.as_deref(), Some("next"));
+    assert!(!previous_node.is_finished());
+    stop_previous.cancel();
+    previous_node.await.unwrap();
+    stop_next.cancel();
+    next_node.await.unwrap();
+    assert_eq!(next.count("lease:Acquired"), 1);
+    assert_eq!(next.count("failed:"), 0);
     db.close().await;
 }

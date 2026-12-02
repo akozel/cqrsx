@@ -146,7 +146,7 @@ impl ProjectionObserver for Recording {
     }
 }
 
-fn config() -> ProcessorConfig {
+pub(crate) fn config() -> ProcessorConfig {
     ProcessorConfig::builder()
         .poll_interval(Duration::from_millis(50))
         .page_size(100)

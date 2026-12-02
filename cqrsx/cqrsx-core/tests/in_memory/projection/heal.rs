@@ -5,7 +5,7 @@ use crate::support::ledger::{Delta, Ledger, LedgerEvent};
 use chrono::DateTime;
 use cqrsx_core::{
     domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
-    journal::{repository::EventRepository, serialized_event::SerializedEvent},
+    journal::{feed::Position, repository::EventRepository, serialized_event::SerializedEvent},
     memory::{
         checkpoint_store::MemoryCheckpointStore, event_repository::MemoryEventRepository, view_repository::MemoryViewRepository,
     },
@@ -14,7 +14,7 @@ use cqrsx_core::{
         processor::{
             ProjectionProcessor,
             config::ProcessorConfig,
-            observer::{Applied, Failed, ProjectionObserver, RebuildPhase, RebuildReason, Rebuilt},
+            observer::{Applied, Failed, LeaseChange, ProjectionObserver, RebuildPhase, RebuildReason, Rebuilt},
         },
     },
     view::{View, projection::ViewProjection, repository::ViewRepository},
@@ -114,6 +114,14 @@ impl ProjectionObserver for Seen {
             RebuildPhase::Interrupted => "interrupted",
         };
         self.log.lock().unwrap().push(format!("rebuild {phase}"));
+    }
+    fn lease(&self, change: LeaseChange) {
+        let change = match change {
+            LeaseChange::Acquired => "acquired",
+            LeaseChange::Lost => "lost",
+            LeaseChange::Released => "released",
+        };
+        self.log.lock().unwrap().push(format!("lease {change}"));
     }
 }
 
@@ -238,11 +246,37 @@ async fn outside_a_rebuild_a_document_of_another_shape_is_a_failure_of_the_view(
     let status = stand.status().await;
     assert!(stand.seen.lines("rebuilt").is_empty(), "nothing is healed outside a rebuild");
     assert!(!stand.seen.lines("FAILED").is_empty());
+    assert!(
+        !stand.seen.lines("lease released").is_empty(),
+        "a document that does not decode gives the row back"
+    );
     assert!(status.failures > 0);
     assert_eq!(status.last_error.as_deref(), Some("balances: deserialization"));
     assert!(
         stand.documents.load("z").await.is_err(),
         "the document is as the old release left it"
+    );
+    stand.stop().await;
+}
+
+/// A document the code of this release does not read is a failure that another code may not have: the owner records it
+/// and gives the row back for the pause, outside a rebuild of the view, and takes it again after.
+#[tokio::test(start_paused = true)]
+async fn a_document_that_does_not_decode_gives_the_row_back() {
+    let stand = two_ledgers_with_documents_of_the_old_release().await;
+    stand.event("z", 2, 10).await;
+    tokio::time::sleep(POLL * 20).await;
+
+    let lines = stand.seen.lines("");
+    let at = |prefix: &str| lines.iter().position(|line| line.starts_with(prefix)).unwrap();
+    assert!(
+        at("FAILED") < at("lease released") && at("lease released") < at("lease acquired"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        stand.status().await.position,
+        Position::new(4),
+        "stands before the event of `z`"
     );
     stand.stop().await;
 }
@@ -339,6 +373,10 @@ async fn a_view_that_does_not_read_back_its_document_fails_its_rebuild_and_is_no
     );
     assert!(stand.seen.lines("rebuild finished").is_empty());
     assert!(status.failures > 1);
+    assert!(
+        !stand.seen.lines("lease released").is_empty(),
+        "every failure to decode gives the row back"
+    );
     assert!(status.last_error.is_some_and(|error| error.ends_with("deserialization")));
     stand.stop().await;
 }

@@ -1,6 +1,10 @@
 //! Ownership: one owner, hand-over on a stop, a crash or a lost lease, stale owners, store outages.
-use crate::projection::support::{Harness, LEASE, POLL, key};
-use cqrsx_core::journal::feed::Position;
+use crate::projection::support::{Harness, LEASE, POLL, RETRY_BASE, config_builder, key, unread_delta};
+use crate::support::ledger::Ledger;
+use cqrsx_core::{
+    journal::{feed::Position, repository::EventRepository},
+    projection::checkpoint::CheckpointStore,
+};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -293,4 +297,179 @@ async fn a_wiped_checkpoint_row_is_registered_again_and_the_journal_is_read_from
     assert_eq!(h.views.writes(), writes + 1, "only the new event was written");
     assert_eq!(h.observer.count("failed:"), 0);
     node.stop().await;
+}
+
+/// Events `a:1`, `b:1`, then one of `p` in a format the code does not read.
+async fn with_an_unread_event(h: &Harness) {
+    h.commit("a", 1).await;
+    h.commit("b", 1).await;
+    h.journal
+        .inner
+        .persist::<Ledger>(&[unread_delta("p", 1)], None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn one_node_that_cannot_read_gives_the_row_back_and_takes_it_again_with_a_growing_pause() {
+    let h = Harness::new();
+    with_an_unread_event(&h).await;
+    let node = h.node("n1");
+    h.until(async || h.observer.count("lease:Released") == 5).await;
+    node.stop().await; // it sleeps out the pause: the stop is not a release
+    let status = h.status().await;
+    assert_eq!(status.position, Position::new(2), "stands before the event, as before");
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some("journal: deserialization: delta v3 unknown_format")
+    );
+    assert_eq!(status.failures, 5, "the count of failures lives in the row and grows");
+    assert_eq!(status.owner, None);
+    let events = h.observer.events();
+    let round = ["lease:Acquired", "failed:", "lease:Released"];
+    for (at, line) in events
+        .iter()
+        .filter(|line| !line.starts_with("applied:") && !line.starts_with("advanced:"))
+        .enumerate()
+    {
+        assert!(line.starts_with(round[at % 3]), "round {}: {line}; all: {events:#?}", at / 3);
+    }
+    let acquired = h.observer.timed("lease:Acquired");
+    assert_eq!(acquired.len(), 5);
+    for (round, pair) in acquired.windows(2).enumerate() {
+        let pause = RETRY_BASE * 2u32.pow(round as u32);
+        let gap = pair[1] - pair[0];
+        assert!(
+            gap >= pause && gap <= pause + POLL,
+            "round {round}: {gap:?} for a pause of {pause:?}"
+        );
+    }
+    assert_eq!(
+        h.journal.feed_reads(),
+        5,
+        "the journal is read once a round and not while the row is given back"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_nodes_that_cannot_read_take_turns_no_faster_than_the_pause_grows() {
+    let h = Harness::new();
+    with_an_unread_event(&h).await;
+    let (a, b) = (h.node("A"), h.node("B"));
+    h.run_for(Duration::from_secs(60)).await;
+    a.stop().await;
+    b.stop().await;
+    let status = h.status().await;
+    let acquired = h.observer.timed("lease:Acquired");
+    assert_eq!(status.position, Position::new(2));
+    assert_eq!(
+        (h.observer.count("lease:Released"), acquired.len()),
+        (acquired.len(), acquired.len()),
+        "every ownership is given back"
+    );
+    // The count of failures lives in the row, so the pause grows with the ownerships of both nodes. Once it stands at
+    // `retry_max` (10 s), each of the two nodes takes the row once per pause: no two ownerships are closer than half of it.
+    for (round, pair) in acquired.windows(2).enumerate().skip(6) {
+        let gap = pair[1] - pair[0];
+        assert!(gap >= Duration::from_secs(5) - POLL, "round {round}: {gap:?}");
+    }
+    assert!(
+        acquired.len() <= 16,
+        "{} ownerships in a minute: {:#?}",
+        acquired.len(),
+        h.observer.events()
+    );
+    assert_eq!(u64::from(status.failures), acquired.len() as u64);
+    assert_eq!(
+        h.journal.feed_reads(),
+        acquired.len(),
+        "the journal is read once an ownership, never in a pause"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failure_of_the_store_keeps_the_lease() {
+    let h = Harness::new();
+    h.commit("a", 1).await;
+    let node = h.node("n1");
+    h.caught_up(&["a"]).await;
+    // The journal is down: a failure of another category keeps the row, the node pauses with its lease.
+    h.journal.fail("feed", usize::MAX);
+    h.commit("b", 1).await;
+    h.until(async || h.observer.count("failed:journal:connection") >= 2).await;
+    assert_eq!(h.status().await.owner.as_deref(), Some("n1"));
+    h.journal.fail("feed", 0);
+    h.caught_up(&["a", "b"]).await;
+    // The store of the views is down: the same.
+    h.views.fail_next("c", 2);
+    h.commit("c", 1).await;
+    h.until(async || h.observer.count("failed:balances:connection") >= 2).await;
+    assert_eq!(h.status().await.owner.as_deref(), Some("n1"));
+    h.caught_up(&["a", "b", "c"]).await;
+    assert_eq!(
+        (h.observer.count("lease:Acquired"), h.observer.count("lease:Released")),
+        (1, 0),
+        "the row was never given back"
+    );
+    node.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_during_the_pause_does_not_wait_for_its_end() {
+    let h = Harness::with_config(
+        config_builder()
+            .retry(Duration::from_secs(30), Duration::from_secs(60))
+            .build()
+            .unwrap(),
+    );
+    with_an_unread_event(&h).await;
+    let node = h.node("n1");
+    h.until(async || h.observer.count("lease:Released") == 1).await;
+    let stopped_at = Instant::now();
+    node.stop().await;
+    assert!(Instant::now() - stopped_at < POLL, "the pause is 30 s long");
+    let status = h.status().await;
+    assert_eq!((status.owner, status.failures), (None, 1));
+    assert_eq!(
+        (h.observer.count("lease:Acquired"), h.observer.count("lease:Released")),
+        (1, 1),
+        "the stop in the pause gives nothing back again"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stop_while_the_owner_waits_for_a_paced_key_ends_it_as_a_stop_does() {
+    let h = Harness::with_config(config_builder().rebuild_keys(1).build().unwrap());
+    for delta in 1..=4 {
+        h.commit("a", delta).await;
+    }
+    let node = h.node("n1");
+    h.caught_up(&["a"]).await;
+    h.journal
+        .inner
+        .persist::<Ledger>(&[unread_delta("p", 1)], None)
+        .await
+        .unwrap();
+    h.checkpoints.request_rebuild(&key(), Duration::from_secs(1)).await.unwrap();
+    // The paced rebuild of `a` takes three seconds; the failure of `p` came, and the owner waits for the key.
+    h.until(async || h.observer.count("failed:") == 1).await;
+    h.run_for(POLL).await;
+    assert_eq!((h.observer.count("rebuilt:"), h.observer.count("lease:Released")), (0, 0));
+    assert!(h.status().await.owner.is_some(), "the lease is kept meanwhile");
+
+    node.stop().await;
+    let events = h.observer.events();
+    assert_eq!(
+        h.observer.count("rebuilt:"),
+        0,
+        "the rebuild of the key was interrupted: {events:#?}"
+    );
+    assert_eq!(h.observer.count("rebuild:Interrupted"), 1);
+    assert_eq!(
+        (h.observer.count("lease:Acquired"), h.observer.count("lease:Released")),
+        (1, 1),
+        "the row is released once, as a stop does"
+    );
+    let status = h.status().await;
+    assert_eq!((status.owner, status.rebuild_cursor.is_some()), (None, true));
 }

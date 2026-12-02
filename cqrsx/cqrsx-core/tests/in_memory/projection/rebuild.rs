@@ -1,6 +1,6 @@
 //! Rebuilds: the whole journal by cursor, one key on request, a document healed after a gap, next to live delivery.
 use crate::projection::support::{
-    Harness, Logged, POLL, RETRY_BASE, config_builder, delta, key, old_delta, panicking_delta, unread_delta,
+    Harness, LEASE, Logged, Node, POLL, RETRY_BASE, config_builder, delta, key, old_delta, panicking_delta, unread_delta,
 };
 use crate::support::ledger::Ledger;
 use cqrsx_core::{
@@ -595,4 +595,154 @@ async fn a_failing_checkpoint_statement_of_a_rebuild_is_retried_and_the_rebuild_
         assert_eq!(h.view("a").await.unwrap().view.history, [(1, 1)], "{statement}");
         node.stop().await;
     }
+}
+
+/// The ledgers `a` (four events) and `b` (two) are fed, then an event of `p` that the code does not read comes. A paced
+/// rebuild is asked for; the owner is busy with `a` when the failure of `p` arrives.
+async fn paced_rebuild_under_an_event_that_is_not_read(h: &Harness) -> Node {
+    for delta in 1..=4 {
+        h.commit("a", delta).await;
+    }
+    for delta in 1..=2 {
+        h.commit("b", delta).await;
+    }
+    let node = h.node("n1");
+    h.caught_up(&["a", "b"]).await;
+    h.journal
+        .inner
+        .persist::<Ledger>(&[unread_delta("p", 1)], None)
+        .await
+        .unwrap();
+    h.checkpoints.request_rebuild(&key(), PACE).await.unwrap();
+    node
+}
+
+/// The pause between the events of a key of a paced rebuild.
+const PACE: Duration = Duration::from_millis(400);
+
+/// Every failure of `p` gives the row back; the rebuild is not interrupted for it: the keys in flight are finished, a page
+/// is recorded, and the rebuild goes on page by page. The page of `p` cannot be rebuilt by this code, so the rebuild
+/// does not end there and the documents before it are whole.
+#[tokio::test(start_paused = true)]
+async fn with_the_keys_in_flight_finished_first_the_paced_rebuild_goes_on_page_by_page() {
+    let h = Harness::with_config(config_builder().rebuild_keys(1).retry(POLL, POLL * 4).build().unwrap());
+    let node = paced_rebuild_under_an_event_that_is_not_read(&h).await;
+    h.run_for(Duration::from_secs(30)).await;
+
+    let events = h.observer.events();
+    assert_eq!(h.observer.count("rebuilt:a:Requested:4"), 1, "{events:#?}");
+    assert_eq!(h.observer.count("rebuilt:b:Requested:2"), 1, "{events:#?}");
+    assert_eq!(
+        (h.view("a").await.unwrap().view.total, h.view("b").await.unwrap().view.total),
+        (10, 3)
+    );
+    assert_eq!(
+        h.view("a").await.unwrap().view.history,
+        [(1, 1), (2, 2), (3, 3), (4, 4)],
+        "whole, not the fold of the first event"
+    );
+    assert!(h.observer.count("lease:Released") >= 5, "the row is given back every round");
+    assert_eq!(
+        h.observer.count("rebuild:Finished"),
+        0,
+        "the key of the event it does not read stops the rebuild"
+    );
+    assert!(h.observer.count("rebuild:Interrupted") >= 5);
+    assert_eq!(
+        h.status().await.rebuild_cursor.as_deref(),
+        Some("b"),
+        "the pages before `p` are recorded"
+    );
+    node.stop().await;
+}
+
+/// The rebuild of a page fails on the event: the failure is of the rebuild and names the format and the word, as the
+/// failure of the feed does, and the row is given back.
+#[tokio::test(start_paused = true)]
+async fn a_rebuild_page_that_cannot_decode_names_the_format_and_gives_the_row_back() {
+    let h = Harness::with_config(config_builder().rebuild_keys(1).build().unwrap());
+    h.commit("a", 1).await;
+    h.journal
+        .inner
+        .persist::<Ledger>(&[unread_delta("p", 1)], None)
+        .await
+        .unwrap();
+    h.checkpoint_at(Position::new(2)).await; // the feed has nothing left to read: only the rebuild meets the event
+    let node = h.node("n1");
+    h.checkpoints.request_rebuild(&key(), Duration::ZERO).await.unwrap();
+    h.until(async || h.observer.count("lease:Released") >= 1).await;
+    let expected = "failed:balances:deserialization:-:1:unread=delta v3 unknown_format";
+    assert_eq!(
+        h.observer
+            .events()
+            .iter()
+            .find(|event| event.starts_with("failed:"))
+            .map(String::as_str),
+        Some(expected)
+    );
+    assert_eq!(
+        h.status().await.last_error.as_deref(),
+        Some("balances: deserialization: delta v3 unknown_format")
+    );
+    assert_eq!(h.observer.count("rebuilt:a:Requested:1"), 1);
+    node.stop().await;
+}
+
+/// A key requested on its own is rebuilt before the row is given back, however long its rebuild takes; a request whose
+/// rebuild did not succeed is in the row again for the next owner.
+#[tokio::test(start_paused = true)]
+async fn a_requested_key_is_rebuilt_before_the_row_is_given_back_and_a_failed_one_returns_to_the_row() {
+    // The owner meets a failure of the feed while the rebuild of the key `a` waits for its history.
+    let h = Harness::new();
+    h.commit("a", 1).await;
+    h.commit("a", 2).await;
+    let node = h.node("n1");
+    h.caught_up(&["a"]).await;
+    let read = h.journal.gate_after_history();
+    h.checkpoints.request_rebuild_key(&key(), "a").await.unwrap();
+    read.reached().await;
+    h.journal
+        .inner
+        .persist::<Ledger>(&[unread_delta("p", 1)], None)
+        .await
+        .unwrap();
+    h.until(async || h.observer.count("failed:") == 1).await;
+    h.run_for(POLL * 2).await;
+    assert_eq!(h.observer.count("lease:Released"), 0, "the owner waits for the key");
+    read.release();
+    h.until(async || h.observer.count("lease:Released") == 1).await;
+    let events = h.observer.events();
+    let at = |prefix: &str| events.iter().position(|event| event.starts_with(prefix)).unwrap();
+    assert!(at("rebuilt:a:Requested:2") < at("lease:Released"), "{events:#?}");
+    node.stop().await;
+
+    // The rebuild of the requested key fails on an event the code does not read: the request goes back to the row.
+    let h = Harness::new();
+    h.commit("a", 1).await;
+    h.journal
+        .inner
+        .persist::<Ledger>(&[unread_delta("a", 2)], None)
+        .await
+        .unwrap();
+    h.checkpoint_at(Position::new(2)).await;
+    let node = h.node("n1");
+    h.checkpoints.request_rebuild_key(&key(), "a").await.unwrap();
+    h.until(async || h.observer.count("lease:Released") == 1).await;
+    node.crash(); // the pause is not over: the row is free, nobody else claims it
+    let probe = h
+        .checkpoints
+        .inner
+        .claim(&key(), "probe", LEASE)
+        .await
+        .unwrap()
+        .expect("the row is free");
+    let pending = h
+        .checkpoints
+        .inner
+        .take_rebuild_requests(&key(), probe.token, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.keys, ["a"], "the request is in the row");
+    assert_eq!(h.observer.count("rebuilt:"), 0);
 }

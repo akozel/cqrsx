@@ -212,6 +212,10 @@ async fn an_event_of_a_format_the_type_does_not_read_stalls_its_projection_at_it
         "failed:journal:deserialization:p:1:unread=delta v3 unknown_format"
     );
     assert!(h.view("a").await.is_some() && h.view("b").await.is_none());
+    assert!(
+        h.observer.count("lease:Released") >= 1,
+        "the code will not read it later: the row is given back"
+    );
     node.stop().await;
     let line = logged
         .lines()
@@ -244,6 +248,10 @@ async fn a_panic_of_a_step_on_the_live_feed_is_a_failure_of_the_view_and_the_pro
     let node = h.node("n1");
     h.until(async || h.observer.count("failed:") >= 2).await;
     assert!(!node.is_finished(), "the panic did not end the task of the processor");
+    assert!(
+        h.observer.count("lease:Released") >= 1,
+        "a refused decoding gives the row back, as an unknown format does"
+    );
     let status = h.status().await;
     assert_eq!(status.position, Position::new(1), "stops before the event");
     assert_eq!(status.last_error.as_deref(), Some("journal: deserialization: delta v1 panic"));
@@ -547,4 +555,48 @@ async fn the_metadata_of_an_event_reaches_the_projection() {
     assert_eq!(sources.load("a").await.unwrap().unwrap().0, ["box office", "box office", ""]);
     shutdown.cancel();
     running.await.unwrap();
+}
+
+/// The window holds work of other keys when an event fails to decode: the owner waits for it, moves the checkpoint to
+/// the failed event, records the failure, and only then gives the row back.
+#[tokio::test(start_paused = true)]
+async fn the_checkpoint_stands_at_the_failed_event_before_the_row_is_given_back() {
+    let h = Harness::new();
+    let gate = h.views.gate("b");
+    h.commit("a", 1).await;
+    h.commit("b", 1).await;
+    h.commit("c", 1).await;
+    h.journal
+        .inner
+        .persist::<Ledger>(&[unread_delta("p", 1)], None)
+        .await
+        .unwrap();
+    let node = h.node("n1");
+    gate.reached().await; // the job of `b` is in flight, the jobs of the others are done
+    h.run_for(POLL).await;
+    assert_eq!(
+        (h.observer.count("failed:"), h.observer.count("lease:Released")),
+        (0, 0),
+        "the owner waits for the work of the window"
+    );
+    gate.release();
+    h.until(async || h.observer.count("lease:Released") == 1).await;
+    let events = h.observer.events();
+    let at = |prefix: &str| events.iter().position(|event| event.starts_with(prefix)).unwrap();
+    assert!(
+        at("advanced:3:") < at("failed:") && at("failed:") < at("lease:Released"),
+        "{events:#?}"
+    );
+    let status = h.status().await;
+    assert_eq!(status.position, Position::new(3), "before the event of `p`");
+    assert_eq!(status.owner, None, "the row is free");
+    assert_eq!(
+        status.last_error.as_deref(),
+        Some("journal: deserialization: delta v3 unknown_format")
+    );
+    assert_eq!(
+        (status.failures, h.view("a").await.is_some(), h.view("c").await.is_some()),
+        (1, true, true)
+    );
+    node.stop().await;
 }

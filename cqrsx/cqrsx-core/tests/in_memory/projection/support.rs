@@ -39,9 +39,10 @@ use cqrsx_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Once,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -52,25 +53,41 @@ use tokio_util::sync::CancellationToken;
 /// The events the current thread logs while the value lives, one text per event: its fields as `name=value`, the
 /// message first. The tests of the processor run on one thread (`current_thread`), so the tasks the processor spawns
 /// log into it too, and parallel tests do not see each other's lines.
-pub(crate) struct Logged {
-    lines: Arc<Mutex<Vec<String>>>,
-    _guard: tracing::subscriber::DefaultGuard,
+///
+/// The subscriber is the global one of the test binary, set by the first capture, and it writes into a buffer of the
+/// thread. A subscriber of one thread would lose lines: a test on another thread that is the first to reach a log
+/// line registers its callsite without a subscriber, and `tracing` then holds the line as one nobody reads.
+pub(crate) struct Logged(());
+
+thread_local! {
+    /// The lines of the capture of this thread; `None` while no test of the thread captures.
+    static LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
 impl Logged {
     pub(crate) fn capture() -> Self {
-        let lines = Arc::new(Mutex::new(Vec::new()));
-        let guard = tracing::subscriber::set_default(Collector(lines.clone()));
-        tracing::callsite::rebuild_interest_cache();
-        Self { lines, _guard: guard }
+        static INSTALLED: Once = Once::new();
+        INSTALLED.call_once(|| {
+            tracing::subscriber::set_global_default(Collector).expect("no other global subscriber in this test binary");
+            // The callsites registered before the subscriber was the global one are asked again.
+            tracing::callsite::rebuild_interest_cache();
+        });
+        LINES.with(|lines| *lines.borrow_mut() = Some(Vec::new()));
+        Self(())
     }
 
     pub(crate) fn lines(&self) -> Vec<String> {
-        self.lines.lock().unwrap().clone()
+        LINES.with(|lines| lines.borrow().clone().unwrap_or_default())
     }
 }
 
-struct Collector(Arc<Mutex<Vec<String>>>);
+impl Drop for Logged {
+    fn drop(&mut self) {
+        LINES.with(|lines| *lines.borrow_mut() = None);
+    }
+}
+
+struct Collector;
 
 struct Fields(String);
 
@@ -91,9 +108,13 @@ impl tracing::Subscriber for Collector {
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
-        let mut fields = Fields(String::new());
-        event.record(&mut fields);
-        self.0.lock().unwrap().push(fields.0);
+        LINES.with(|lines| {
+            if let Some(lines) = lines.borrow_mut().as_mut() {
+                let mut fields = Fields(String::new());
+                event.record(&mut fields);
+                lines.push(fields.0);
+            }
+        });
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
@@ -171,6 +192,8 @@ impl Gate {
 struct Faults {
     gates: HashMap<String, Arc<Gate>>,
     failures: HashMap<String, usize>,
+    /// Failures that read as a document the code does not decode.
+    unreadable: HashMap<String, usize>,
     lost_replies: HashMap<String, usize>,
 }
 
@@ -249,6 +272,11 @@ impl Views {
         self.faults.lock().unwrap().failures.insert(key.to_owned(), times);
     }
 
+    /// The next `times` writes of `key` fail as a document the code does not decode: the failure that gives the row back.
+    pub(crate) fn fail_next_unreadable(&self, key: &str, times: usize) {
+        self.faults.lock().unwrap().unreadable.insert(key.to_owned(), times);
+    }
+
     /// The next write of `key` panics.
     pub(crate) fn panic_once(&self, key: &str) {
         self.panics.lock().unwrap().insert(key.to_owned());
@@ -300,13 +328,19 @@ impl ViewRepository<Balance, Ledger> for Views {
         if self.panics.lock().unwrap().remove(&key) {
             panic!("the test asked the view store to panic");
         }
-        let (gate, fail) = {
+        let (gate, fail, unreadable) = {
             let mut faults = self.faults.lock().unwrap();
             let fail = Faults::take(&mut faults.failures, &key);
-            (faults.gate_for(&key), fail)
+            let unreadable = Faults::take(&mut faults.unreadable, &key);
+            (faults.gate_for(&key), fail, unreadable)
         };
         if fail {
             return Err(connection_error());
+        }
+        if unreadable {
+            return Err(PersistenceError::Deserialization(
+                "the test asked the view store to fail as a document that does not decode".into(),
+            ));
         }
         // Counted from the gate on: the processor's concurrency bounds the writes that get this far at once.
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;

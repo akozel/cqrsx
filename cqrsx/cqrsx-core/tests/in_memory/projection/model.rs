@@ -1,7 +1,8 @@
 //! The processor against a plain model under random faults: commits, crashes at the dangerous points, lost
-//! leases, failing keys, wiped documents and rebuilds, in any order. After every step the documents are
-//! folds of contiguous prefixes and the checkpoint never passes an event its document has not applied; at
-//! the end, without faults, everything converges on the journal.
+//! leases, failing keys, documents that do not decode (the owner gives the row back), wiped documents and
+//! rebuilds, in any order. After every step the documents are folds of contiguous prefixes and the checkpoint
+//! never passes an event its document has not applied; at the end, without faults, everything converges on the
+//! journal.
 use crate::projection::support::{Harness, Node, key};
 use crate::support::ledger::Ledger;
 use crate::support::property_config;
@@ -28,6 +29,7 @@ enum Op {
     Commit(usize, u8),
     Tick(u16),
     FailKey(usize, u8),
+    UnreadableDoc(usize, u8),
     DeleteDoc(usize),
     RequestKey(usize),
     RequestRebuild,
@@ -40,6 +42,7 @@ fn op() -> impl Strategy<Value = Op> {
         10 => (0..KEYS.len(), 1u8..=3).prop_map(|(k, n)| Op::Commit(k, n)),
         6 => (20u16..=1500).prop_map(Op::Tick),
         2 => (0..KEYS.len(), 1u8..=2).prop_map(|(k, n)| Op::FailKey(k, n)),
+        2 => (0..KEYS.len(), 1u8..=2).prop_map(|(k, n)| Op::UnreadableDoc(k, n)),
         2 => (0..KEYS.len()).prop_map(Op::DeleteDoc),
         2 => (0..KEYS.len()).prop_map(Op::RequestKey),
         1 => Just(Op::RequestRebuild),
@@ -132,6 +135,7 @@ async fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
             }
             Op::Tick(millis) => h.run_for(Duration::from_millis(u64::from(millis))).await,
             Op::FailKey(k, times) => h.views.fail_next(KEYS[k], usize::from(times)),
+            Op::UnreadableDoc(k, times) => h.views.fail_next_unreadable(KEYS[k], usize::from(times)),
             Op::DeleteDoc(k) => {
                 h.views.delete(KEYS[k]).await;
                 wiped.insert(KEYS[k], h.head().await);
@@ -172,6 +176,9 @@ async fn check(ops: Vec<Op>) -> Result<(), TestCaseError> {
         h.views.fail_next(key, 0);
     }
     h.views.fail_next("*", 0);
+    for key in KEYS {
+        h.views.fail_next_unreadable(key, 0);
+    }
     if cluster.nodes.is_empty() {
         cluster.spawn(&h);
     }

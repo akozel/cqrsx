@@ -323,6 +323,15 @@ where
                             self.observer.lease(LeaseChange::Lost);
                             continue; // the row may be free again at once
                         }
+                        Exit::Yielded { pause } => {
+                            diagnostics::log_projection_change(projection, aggregate_type, "lease released");
+                            self.observer.lease(LeaseChange::Released);
+                            tokio::select! {
+                                _ = self.shutdown.cancelled() => return,
+                                _ = tokio::time::sleep(pause) => {}
+                            }
+                            continue;
+                        }
                     }
                 }
                 Ok(None) => {}
