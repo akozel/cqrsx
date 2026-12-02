@@ -26,6 +26,10 @@ where
     /// none when `lower >= upper`. A key prefix followed by a separator makes a group of ids one range, e.g. the
     /// ledgers `fox:<concert>` of one fan are `range("fox:", "fox;")`.
     fn range(&self, lower: &str, upper: &str) -> impl Future<Output = Result<Vec<StoredView<V>>, PersistenceError>> + Send;
+
+    /// The id, the revision and the last applied event of the document `view_id`, without the document: what a
+    /// rebuild needs of the document it replaces. A document that no longer decodes still has them.
+    fn load_meta(&self, view_id: &str) -> impl Future<Output = Result<Option<ViewMeta>, PersistenceError>> + Send;
 }
 
 /// One stored document as the queries return it: its id, its optimistic revision, the last event of its aggregate it

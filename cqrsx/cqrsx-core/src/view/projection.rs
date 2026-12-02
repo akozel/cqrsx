@@ -10,6 +10,7 @@ use crate::{
     projection::{EventHandler, RebuildableProjection},
 };
 use async_trait::async_trait;
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     cmp::Ordering,
     fmt::{self, Debug},
@@ -294,7 +295,8 @@ where
 
     /// Replaces the stored document with the fold of `history[..prefix]`, written with the version of the
     /// document as loaded; a conflict reloads and runs again, up to `max_attempts` times. A document that is
-    /// ahead of the history is newer than the read and is refused (see [`RebuildableProjection::rebuild`]).
+    /// ahead of the history is newer than the read and is refused (see [`RebuildableProjection::rebuild`]). The
+    /// document is replaced without being decoded; a document the view does not read back is not written.
     pub(crate) async fn replace(
         &self,
         view_id: &str,
@@ -312,13 +314,16 @@ where
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let (_, stored) = self.load_or_default(view_id).await?;
+            // The document is replaced, so it is not decoded: one of another shape still has a revision.
+            let stored = self.view_repository.load_meta(view_id).await?;
+            let stored = stored.unwrap_or_else(|| ViewMeta::new(view_id.to_owned(), 0, 0));
             if stored.last_sequence > last.sequence {
                 return Err(PersistenceError::Conflict);
             }
             let mut view = V::default();
             let mut context = ViewMeta::new(view_id.to_string(), stored.revision, 0);
             apply_contiguous(&mut view, &mut context, events)?;
+            reads_back(&view)?;
             match self.view_repository.update_view(view, context).await {
                 Err(PersistenceError::Conflict) if attempt < self.max_attempts.get() => tokio::task::yield_now().await,
                 result => return result,
@@ -331,6 +336,14 @@ where
             (handler)(error);
         }
     }
+}
+
+/// A document the view does not read back would refuse its next event and every query: a rebuild does not write it.
+fn reads_back<V: Serialize + DeserializeOwned>(view: &V) -> Result<(), PersistenceError> {
+    let written = serde_json::to_string(view)?;
+    serde_json::from_str::<V>(&written).map(drop).map_err(|error| {
+        PersistenceError::Deserialization(format!("the view does not read back the document it writes: {error}").into())
+    })
 }
 
 /// The contiguity rule: a document takes only the next event of its aggregate.
@@ -403,10 +416,11 @@ mod tests {
     use crate::domain::command::CommandId;
     use crate::{
         journal::store::tests::{Counter, CounterEvent},
+        memory::view_repository::MemoryViewRepository,
         view::repository::StoredView,
     };
     use chrono::{SubsecRound, Utc};
-    use serde::{Deserialize, Serialize};
+    use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
     use std::{ops::RangeInclusive, sync::Mutex};
 
     /// The sequences applied, in order: equal to `1..=n` exactly when the document is a contiguous prefix.
@@ -502,6 +516,13 @@ mod tests {
         }
         async fn range(&self, _: &str, _: &str) -> Result<Vec<StoredView<Projection>>, PersistenceError> {
             panic!("ViewProjection never lists the documents")
+        }
+        async fn load_meta(&self, id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+            self.calls.lock().unwrap().push(format!("load:{id}"));
+            if *self.failure.lock().unwrap() == Some(Failure::Load) {
+                return Err(PersistenceError::Connection("load failed".into()));
+            }
+            Ok(self.saved.lock().unwrap().clone().map(|(_, context)| context))
         }
     }
     fn event(sequence: usize) -> EventEnvelope<Counter> {
@@ -734,6 +755,100 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(repo.saved(), (prefix(1..=2), context(1, 2)));
+        }
+
+        /// The view of the present release reads `items`; one marked `old` is written as the previous release wrote
+        /// it, `{"sum": …}`: a document of another shape.
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        struct Shaped {
+            items: Vec<usize>,
+            #[serde(skip)]
+            old: bool,
+        }
+        impl Serialize for Shaped {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut document = serializer.serialize_struct("Shaped", 1)?;
+                document.serialize_field(if self.old { "sum" } else { "items" }, &self.items)?;
+                document.end()
+            }
+        }
+        impl View<Counter> for Shaped {
+            const NAME: &'static str = "shaped";
+            fn apply(&mut self, event: &EventEnvelope<Counter>) {
+                self.items.push(event.sequence);
+            }
+        }
+
+        /// A view with a defect: it writes `sum` and reads `items`, so no document it writes reads back.
+        #[derive(Debug, Default, Serialize, Deserialize)]
+        struct Unreadable {
+            #[serde(rename(serialize = "sum", deserialize = "items"))]
+            items: Vec<usize>,
+        }
+        impl View<Counter> for Unreadable {
+            const NAME: &'static str = "unreadable";
+            fn apply(&mut self, event: &EventEnvelope<Counter>) {
+                self.items.push(event.sequence);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_rebuild_replaces_a_document_it_cannot_decode() {
+            let repository = Arc::new(MemoryViewRepository::<Shaped, Counter>::default());
+            repository
+                .put(
+                    "view",
+                    7,
+                    3,
+                    &Shaped {
+                        items: vec![1, 2, 3],
+                        old: true,
+                    },
+                )
+                .unwrap();
+            assert!(matches!(
+                repository.load("view").await,
+                Err(PersistenceError::Deserialization(_))
+            ));
+            ViewProjection::new(repository.clone())
+                .rebuild("view", &events(1..=5), 5)
+                .await
+                .unwrap();
+            assert_eq!(
+                repository.load_stored("view").await.unwrap(),
+                Some(StoredView {
+                    id: "view".into(),
+                    revision: 8,
+                    last_sequence: 5,
+                    view: Shaped {
+                        items: vec![1, 2, 3, 4, 5],
+                        old: false
+                    },
+                })
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rebuild_does_not_write_a_document_the_view_does_not_read_back() {
+            let repository = Arc::new(MemoryViewRepository::<Unreadable, Counter>::default());
+            let projection = ViewProjection::new(repository.clone());
+            let refused = projection.rebuild("view", &events(1..=2), 2).await;
+            assert!(matches!(
+                refused,
+                Err(PersistenceError::Deserialization(ref error))
+                    if error.to_string().starts_with("the view does not read back the document it writes")
+            ));
+            assert_eq!(repository.load_meta("view").await.unwrap(), None, "no document was written");
+            repository.put("view", 4, 1, &Unreadable { items: vec![1] }).unwrap();
+            assert!(matches!(
+                projection.rebuild("view", &events(1..=2), 2).await,
+                Err(PersistenceError::Deserialization(_))
+            ));
+            assert_eq!(
+                repository.load_meta("view").await.unwrap(),
+                Some(ViewMeta::new("view".into(), 4, 1)),
+                "the document and its revision are as they were"
+            );
         }
 
         #[tokio::test]

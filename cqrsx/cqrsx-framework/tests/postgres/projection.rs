@@ -277,6 +277,7 @@ async fn missing_and_corrupt_views_and_sql_failures_are_explicit() {
     let missing = PostgresViewRepository::<Unprovisioned, Ledger>::new(db.pool.clone());
     assert!(matches!(missing.load("a").await, Err(PersistenceError::Unexpected(_))));
     assert!(matches!(missing.load_stored("a").await, Err(PersistenceError::Unexpected(_))));
+    assert!(matches!(missing.load_meta("a").await, Err(PersistenceError::Unexpected(_))));
     assert!(matches!(
         missing.update_view(Unprovisioned, ViewMeta::new("a".into(), 0, 0)).await,
         Err(PersistenceError::Unexpected(_))
@@ -291,6 +292,24 @@ async fn missing_and_corrupt_views_and_sql_failures_are_explicit() {
         ));
         assert!(repo.load("too-far").await.unwrap().is_none());
     }
+    db.close().await;
+}
+
+/// A document of another shape (what an earlier release of the view wrote) cannot be decoded, but its row still has
+/// its revision and its last event: what a rebuild needs of the document it replaces.
+#[tokio::test]
+async fn the_meta_of_a_document_that_does_not_decode_is_read_from_its_row() {
+    use cqrsx_core::journal::PersistenceError;
+    let db = Database::new().await;
+    create_view(&db.pool).await;
+    let repo = PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone());
+    assert_eq!(repo.load_meta("a").await.unwrap(), None);
+    sqlx::query("INSERT INTO ledger_deltas VALUES ('a', 7, 3, '{\"sum\": 3}')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(repo.load_meta("a").await.unwrap(), Some(ViewMeta::new("a".into(), 7, 3)));
+    assert!(matches!(repo.load("a").await, Err(PersistenceError::Deserialization(_))));
     db.close().await;
 }
 
@@ -313,6 +332,7 @@ async fn columns_of_other_types_are_deserialization_errors_not_panics() {
         repo.load_stored("a").await,
         Err(PersistenceError::Deserialization(_))
     ));
+    assert!(matches!(repo.load_meta("a").await, Err(PersistenceError::Deserialization(_))));
     assert!(matches!(repo.list().await, Err(PersistenceError::Deserialization(_))));
     assert!(matches!(
         repo.range("a", "b").await,

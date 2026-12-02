@@ -107,6 +107,13 @@ struct Stored {
     payload: Bson,
 }
 
+/// The envelope of a stored view without its payload: what a projection of `revision` and `last_sequence` returns.
+#[derive(Debug, Deserialize)]
+struct StoredMeta {
+    revision: i64,
+    last_sequence: i64,
+}
+
 fn stored_sequence(last_sequence: usize) -> Result<i64, PersistenceError> {
     i64::try_from(last_sequence).map_err(|error| PersistenceError::Unexpected(Box::new(error)))
 }
@@ -177,6 +184,25 @@ where
         self.stored(view_id).await
     }
 
+    /// The payload is not requested, so a document that does not decode still answers.
+    async fn load_meta(&self, view_id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+        let Some(document) = self
+            .collection
+            .find_one(doc! { "_id": view_id })
+            .projection(doc! { "revision": 1, "last_sequence": 1 })
+            .await
+            .map_err(persistence_error)?
+        else {
+            return Ok(None);
+        };
+        let stored: StoredMeta = bson::from_document(document).map_err(unreadable)?;
+        Ok(Some(ViewMeta::new(
+            view_id.to_owned(),
+            stored.revision,
+            applied_sequence(stored.last_sequence)?,
+        )))
+    }
+
     async fn update_view(&self, view: V, context: ViewMeta) -> Result<(), PersistenceError> {
         let view = bson::to_bson(&view).map_err(|error| PersistenceError::Unexpected(Box::new(error)))?;
         let revision = context
@@ -240,6 +266,7 @@ mod tests {
         assert_eq!(format!("{views:?}"), r#"MongoDbViewRepository { collection: "huge", .. }"#);
         assert!(matches!(views.load("a").await, Err(PersistenceError::Connection(_))));
         assert!(matches!(views.load_stored("a").await, Err(PersistenceError::Connection(_))));
+        assert!(matches!(views.load_meta("a").await, Err(PersistenceError::Connection(_))));
         for version in [0, 1] {
             assert!(matches!(
                 views

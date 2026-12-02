@@ -65,7 +65,8 @@ pub trait RebuildableProjection<A: Aggregate>: EventHandler<A> {
     /// event by event through `handle`. A document that is ahead of `history` (its `last_sequence` is above
     /// the last event) is newer than the read and is refused with `Conflict`, so that a reader
     /// whose history is stale never rolls a document back: the caller re-reads the history. An empty
-    /// history writes nothing.
+    /// history writes nothing. The document is replaced without being decoded; a document the view does not read
+    /// back is not written.
     async fn rebuild(&self, aggregate_id: &str, history: &[EventEnvelope<A>], prefix: usize) -> Result<(), PersistenceError>;
 }
 

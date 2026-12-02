@@ -239,6 +239,67 @@ async fn redeliver_the_step(cqrsx: &Cqrsx, database: &Database) {
     );
 }
 
+/// A document of the halls in another shape than the view reads, as a release that changed the view leaves it. `corrupt`
+/// replaces the stored document of `s-heal` by one of another shape. The next booking of the show fails the view: it is
+/// seen in the state of the view, and the document is not rewritten. A rebuild replaces the document without reading
+/// it, ends the failure, and both bookings show.
+#[cfg(feature = "operation-utils")]
+async fn a_view_of_another_shape_fails_until_its_rebuild(cqrsx: &Cqrsx, corrupt: impl AsyncFn()) {
+    async fn book(cqrsx: &Cqrsx, seat: &str) {
+        let booking_id = Uuid::now_v7();
+        cqrsx
+            .execute::<Show>(
+                &"s-heal".into(),
+                booking_id.into(),
+                BookSeat {
+                    seat: seat.into(),
+                    fan: "fox".into(),
+                    booking_id,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    async fn until(what: &str, ready: impl AsyncFn() -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !ready().await {
+            assert!(tokio::time::Instant::now() < deadline, "{what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let views = cqrsx.views();
+    book(cqrsx, "A1").await;
+    cqrsx.catch_up().await.unwrap();
+    corrupt().await;
+    book(cqrsx, "A2").await;
+    until("the view does not fail on a document of another shape", async || {
+        views.status().await.unwrap()[0].failures > 0
+    })
+    .await;
+    let failed = views.status().await.unwrap().remove(0);
+    assert!(
+        failed
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("deserialization")),
+        "{:?}",
+        failed.last_error
+    );
+
+    views.request_rebuild("halls", Duration::ZERO).await.unwrap();
+    until("the rebuild does not end the failure", async || {
+        let status = views.status().await.unwrap().remove(0);
+        status.failures == 0 && status.last_error.is_none() && !status.rebuild_requested && status.rebuild_cursor.is_none()
+    })
+    .await;
+    cqrsx.catch_up().await.unwrap();
+    let hall = cqrsx.view::<Hall>().get(&"s-heal").await.unwrap().unwrap();
+    assert_eq!(
+        hall.view.seats,
+        BTreeMap::from([("A1".to_owned(), "fox".to_owned()), ("A2".to_owned(), "fox".to_owned())])
+    );
+}
+
 fn framework(url: String, read_db: String, outbox: &Arc<Outbox>) -> cqrsx_framework::build::Builder {
     let mail: Arc<Mailer> = outbox.clone();
     Cqrsx::from_lookup("SHOP", move |name| match name {
@@ -292,6 +353,19 @@ async fn the_modules_run_on_postgres_with_their_views_in_mongodb() {
     .await;
     store_an_older_booking(&database, "s-old-mongodb").await;
     a_booking_of_an_older_version_is_read_as_the_current_one(&cqrsx, "s-old-mongodb").await;
+    #[cfg(feature = "operation-utils")]
+    a_view_of_another_shape_fails_until_its_rebuild(&cqrsx, async || {
+        mongo
+            .database
+            .collection::<mongodb::bson::Document>("halls")
+            .update_one(
+                mongodb::bson::doc! { "_id": "s-heal" },
+                mongodb::bson::doc! { "$set": { "payload": { "places": {} } } },
+            )
+            .await
+            .unwrap();
+    })
+    .await;
     drop(cqrsx);
     mongo.close().await;
     database.close().await;
@@ -323,6 +397,14 @@ async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
     .await;
     store_an_older_booking(&database, "s-old-postgres").await;
     a_booking_of_an_older_version_is_read_as_the_current_one(&cqrsx, "s-old-postgres").await;
+    #[cfg(feature = "operation-utils")]
+    a_view_of_another_shape_fails_until_its_rebuild(&cqrsx, async || {
+        sqlx::query("UPDATE halls SET payload = '{\"places\": {}}' WHERE view_id = 's-heal'")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+    })
+    .await;
     drop(cqrsx);
     database.close().await;
 }

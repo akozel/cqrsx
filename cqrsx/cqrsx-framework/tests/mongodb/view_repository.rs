@@ -154,6 +154,34 @@ async fn missing_and_corrupt_documents_are_explicit() {
     mongo.close().await;
 }
 
+/// A document of another shape cannot be decoded, but it still has its revision and its last event: what a rebuild
+/// needs of the document it replaces. A document without them, or with a negative event number, is explicit.
+#[tokio::test]
+async fn the_meta_of_a_document_that_does_not_decode_is_read_from_the_collection() {
+    let mongo = Mongo::start().await;
+    let views = views(&mongo.database);
+    assert_eq!(views.load_meta("none").await.unwrap(), None);
+    mongo
+        .database
+        .collection::<Document>(NAME)
+        .insert_many([
+            doc! { "_id": "old", "revision": 7_i64, "last_sequence": 3_i64, "payload": { "sum": 3_i64 } },
+            doc! { "_id": "negative", "revision": 1_i64, "last_sequence": -1_i64, "payload": {} },
+            doc! { "_id": "no-revision", "last_sequence": 1_i64, "payload": {} },
+        ])
+        .await
+        .unwrap();
+    assert_eq!(views.load_meta("old").await.unwrap(), Some(ViewMeta::new("old".into(), 7, 3)));
+    assert!(matches!(views.load("old").await, Err(PersistenceError::Deserialization(_))));
+    for id in ["negative", "no-revision"] {
+        assert!(
+            matches!(views.load_meta(id).await, Err(PersistenceError::Deserialization(_))),
+            "{id}"
+        );
+    }
+    mongo.close().await;
+}
+
 /// The ids of every repository's ordering test: in the order of their bytes (`F` < `f`; `-` < `:` < `;` < `_` < `y`).
 const IDS: [&str; 8] = [
     "Fox:muse-2027-01-16",

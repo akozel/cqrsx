@@ -404,6 +404,9 @@ mod tests {
         async fn range(&self, lower: &str, upper: &str) -> Result<Vec<StoredView<Total>>, PersistenceError> {
             self.documents.range(lower, upper).await
         }
+        async fn load_meta(&self, id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+            self.documents.load_meta(id).await
+        }
     }
 
     #[tokio::test]

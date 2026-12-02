@@ -277,6 +277,10 @@ impl ViewRepository<Balance, Ledger> for Views {
     async fn range(&self, lower: &str, upper: &str) -> Result<Vec<StoredView<Balance>>, PersistenceError> {
         self.inner.range(lower, upper).await
     }
+
+    async fn load_meta(&self, view_id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+        self.inner.load_meta(view_id).await
+    }
 }
 
 /// The checkpoint store with gates before and after an operation, failures that count down, replies that

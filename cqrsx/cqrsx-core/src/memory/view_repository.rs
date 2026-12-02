@@ -169,6 +169,12 @@ where
     async fn range(&self, lower: &str, upper: &str) -> Result<Vec<StoredView<V>>, PersistenceError> {
         self.stored(|id| lower <= id && id < upper)
     }
+
+    async fn load_meta(&self, view_id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+        let documents = self.documents();
+        let document = documents.get(view_id);
+        Ok(document.map(|document| ViewMeta::new(view_id.to_owned(), document.revision, document.last_sequence)))
+    }
 }
 
 #[cfg(test)]
@@ -327,6 +333,33 @@ mod tests {
                 view: Sequences(vec![1, 2, 3]),
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn the_meta_of_a_document_is_read_without_decoding_it() {
+        let repository = Repository::default();
+        assert_eq!(repository.load_meta("a").await.unwrap(), None);
+        repository.put("a", 3, 2, &Sequences(vec![1, 2])).unwrap();
+        assert_eq!(
+            repository.load_meta("a").await.unwrap(),
+            Some(ViewMeta::new("a".into(), 3, 2))
+        );
+        repository.documents().insert(
+            "other".into(),
+            Document {
+                revision: 5,
+                last_sequence: 4,
+                payload: serde_json::json!({ "sum": 4 }),
+            },
+        );
+        assert_eq!(
+            repository.load_meta("other").await.unwrap(),
+            Some(ViewMeta::new("other".into(), 5, 4))
+        );
+        assert!(matches!(
+            repository.load("other").await,
+            Err(PersistenceError::Deserialization(_))
+        ));
     }
 
     #[tokio::test]

@@ -19,6 +19,7 @@ pub struct PostgresViewRepository<V, A> {
     insert_sql: String,
     update_sql: String,
     select_sql: String,
+    select_meta_sql: String,
     list_sql: String,
     range_sql: String,
     pool: Pool<Postgres>,
@@ -33,6 +34,7 @@ impl<V, A> fmt::Debug for PostgresViewRepository<V, A> {
             .field("insert_sql", &self.insert_sql)
             .field("update_sql", &self.update_sql)
             .field("select_sql", &self.select_sql)
+            .field("select_meta_sql", &self.select_meta_sql)
             .field("list_sql", &self.list_sql)
             .field("range_sql", &self.range_sql)
             .field("pool", &self.pool)
@@ -120,6 +122,7 @@ where
                 "UPDATE {table} SET revision = $2, last_sequence = $3, payload = $4::json WHERE view_id = $1 AND revision = $5"
             ),
             select_sql: format!("SELECT revision, last_sequence, payload FROM {table} WHERE view_id = $1"),
+            select_meta_sql: format!("SELECT revision, last_sequence FROM {table} WHERE view_id = $1"),
             list_sql: format!(r#"SELECT view_id, revision, last_sequence, payload FROM {table} ORDER BY view_id COLLATE "C""#),
             range_sql: format!(
                 r#"SELECT view_id, revision, last_sequence, payload FROM {table} WHERE view_id COLLATE "C" >= $1 AND view_id COLLATE "C" < $2 ORDER BY view_id COLLATE "C""#
@@ -159,6 +162,23 @@ where
             last_sequence: decode_usize(row.try_get("last_sequence").map_err(row_decode_error)?)?,
             view: document(&row)?,
         }))
+    }
+
+    /// The two columns of the row: the payload is not selected, so a document that does not decode still answers.
+    async fn load_meta(&self, view_id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+        let row = sqlx::query(&self.select_meta_sql)
+            .bind(view_id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(PostgresRepositoryError::from)?;
+        row.map(|row| {
+            Ok(ViewMeta::new(
+                view_id.to_owned(),
+                row.try_get("revision").map_err(row_decode_error)?,
+                decode_usize(row.try_get("last_sequence").map_err(row_decode_error)?)?,
+            ))
+        })
+        .transpose()
     }
 
     /// Revision 0 is a document not written yet: it is inserted, and a document another writer created first leaves

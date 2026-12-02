@@ -201,6 +201,11 @@ fn is_gap(error: &DeliveryError) -> bool {
     matches!(error, DeliveryError::Failed(error) if matches!(**error, PersistenceError::SequenceGap { .. }))
 }
 
+/// The handler could not decode what the store holds: the events it got were decoded before, so it is its document.
+fn is_unread_document(error: &DeliveryError) -> bool {
+    matches!(error, DeliveryError::Failed(error) if matches!(**error, PersistenceError::Deserialization(_)))
+}
+
 impl<'a, A, R, C> Owner<'a, A, R, C>
 where
     A: Aggregate + 'static,
@@ -872,7 +877,13 @@ where
                     position,
                 });
             }
-            Err(ref error) if is_gap(error) && !self.failed_keys.contains(&key) && !self.draining => {
+            // A gap heals at any time. A document that does not decode heals only while the view is rebuilt: then it
+            // is one the rebuild has not replaced yet. At any other time it is a failure, and it is seen.
+            Err(ref error)
+                if (is_gap(error) || (self.rebuild.is_some() && is_unread_document(error)))
+                    && !self.failed_keys.contains(&key)
+                    && !self.draining =>
+            {
                 // Healed in place: the page waits for the rebuild's receipt as for the job's.
                 let waiter = Waiter {
                     page: outcome.page,
