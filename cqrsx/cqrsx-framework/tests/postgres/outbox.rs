@@ -24,8 +24,8 @@ impl Events for TestEvent {
         "recorded"
     }
 
-    fn event_version(&self) -> &'static str {
-        "1.0"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -54,7 +54,7 @@ fn serialized_event(sequence: usize, value: &str) -> SerializedEvent {
         sequence,
         aggregate_type: StreamAggregate::TYPE.to_owned(),
         event_type: event.event_type().to_owned(),
-        event_version: event.event_version().to_owned(),
+        event_version: event.event_version(),
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),

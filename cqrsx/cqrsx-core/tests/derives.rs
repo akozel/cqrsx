@@ -37,13 +37,13 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-#[event(name = "SeatBooked", version = "1.0")]
+#[event(name = "SeatBooked", version = 1)]
 struct SeatBooked {
     seat: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-#[event(name = "Noted", version = "3")]
+#[event(name = "Noted", version = 3)]
 struct Noted<T>
 where
     T: Clone,
@@ -63,19 +63,19 @@ enum NoEvent {}
 
 #[test]
 fn derived_events_store_the_name_and_the_version_of_each_payload() {
-    assert_eq!((SeatBooked::TYPE, SeatBooked::VERSION), ("SeatBooked", "1.0"));
-    assert_eq!((Noted::<u8>::TYPE, Noted::<u8>::VERSION), ("Noted", "3"));
+    assert_eq!((SeatBooked::TYPE, SeatBooked::VERSION), ("SeatBooked", 1));
+    assert_eq!((Noted::<u8>::TYPE, Noted::<u8>::VERSION), ("Noted", 3));
     let booked = ConcertEvent::<String>::SeatBooked(SeatBooked { seat: "B4".into() });
     let noted = ConcertEvent::Noted(Noted { note: "late".to_owned() });
-    assert_eq!((booked.event_type(), booked.event_version()), ("SeatBooked", "1.0"));
-    assert_eq!((noted.event_type(), noted.event_version()), ("Noted", "3"));
+    assert_eq!((booked.event_type(), booked.event_version()), ("SeatBooked", 1));
+    assert_eq!((noted.event_type(), noted.event_version()), ("Noted", 3));
     // The derive leaves serde's attributes alone: the stored payload is still tagged by the variant.
     assert_eq!(
         serde_json::to_value(&noted).unwrap(),
         serde_json::json!({ "type": "Noted", "note": "late" })
     );
     // An enum without events dispatches nothing; it only has to compile.
-    let _: fn(&NoEvent) -> (&'static str, &'static str) = |never| (never.event_type(), never.event_version());
+    let _: fn(&NoEvent) -> (&'static str, i32) = |never| (never.event_type(), never.event_version());
 }
 
 #[derive(Serialize, Task)]
@@ -276,8 +276,8 @@ impl Events for Counted {
     fn event_type(&self) -> &'static str {
         "counted"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 

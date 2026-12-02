@@ -121,7 +121,7 @@ mod upcasting {
     async fn the_upcasters_of_a_store_reshape_old_events_on_load_in_the_aggregate_and_the_event_list() {
         let repo = journal().await;
         let plain = EventSourcedStore::<_, Ledger>::new(repo.clone());
-        assert!(plain.load_events("k").await.is_err(), "nobody reads the version-0 event");
+        assert!(plain.load_events("k").await.is_err(), "nobody reads the version-2 event");
 
         let store = EventSourcedStore::<_, Ledger>::new(repo).with_upcasters(vec![Box::new(Heal)]);
         let events = store.load_events("k").await.unwrap();
@@ -155,5 +155,56 @@ mod upcasting {
             .await
             .unwrap();
         assert_eq!(store.load_aggregate("k").await.unwrap().aggregate.history, [0, 5, 2]);
+    }
+}
+
+mod versions {
+    use super::*;
+    use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::Events};
+    use cqrsx_core::journal::PersistenceError;
+
+    /// An event written by hand whose version is zero, which no store keeps.
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Unversioned;
+    impl Events for Unversioned {
+        fn event_type(&self) -> &'static str {
+            "unversioned"
+        }
+        fn event_version(&self) -> i32 {
+            0
+        }
+    }
+
+    #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+    struct Shelf;
+    struct Shelve;
+    #[derive(Debug, thiserror::Error)]
+    #[error("never rejected")]
+    struct NeverRejected;
+    impl Aggregate for Shelf {
+        const TYPE: &'static str = "shelf";
+        type Id = String;
+        type Command = Shelve;
+        type Event = Unversioned;
+        type Rejection = NeverRejected;
+        type Rules = ();
+        fn apply(&mut self, _: Unversioned) {}
+    }
+    impl Decide<Shelf> for Shelve {
+        fn decide(self, _: &Shelf, _: &()) -> Result<Unversioned, NeverRejected> {
+            Ok(Unversioned)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_commit_of_an_event_whose_version_is_not_positive_is_refused_and_writes_nothing() {
+        let repo = MemoryEventRepository::default();
+        let store = EventSourcedStore::<_, Shelf>::new(repo.clone());
+        let context = store.load_aggregate("s").await.unwrap();
+        let result = store
+            .commit(vec![Unversioned], context, crate::support::stamp(HashMap::new()), &[])
+            .await;
+        assert!(matches!(result, Err(PersistenceError::Unexpected(_))));
+        assert!(repo.events::<Shelf>("s").await.unwrap().is_empty());
     }
 }

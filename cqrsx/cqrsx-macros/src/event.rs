@@ -1,34 +1,38 @@
 //! `#[derive(Event)]`: the stored name and version of one event type; `#[derive(Events)]`: an aggregate's enum of
 //! events, dispatched to the event type of each variant.
 use crate::attribute::{Pairs, not_empty};
-use proc_macro2::TokenStream;
+use proc_macro2::{Literal, TokenStream};
 use quote::{format_ident, quote};
 use syn::{Data, DeriveInput, Error, Fields};
 
-/// `impl ::cqrsx_core::domain::event::Event` with the `name` and the `version` of `#[event(name = "…", version = "…")]`.
+/// `impl ::cqrsx_core::domain::event::Event` with the `name` and the `version` of `#[event(name = "…", version = N)]`.
 pub(crate) fn expand_event(input: &DeriveInput) -> syn::Result<TokenStream> {
     let attribute = Pairs::parse(&input.attrs, "event", &["name", "version"])?;
     let Some(span) = attribute.span else {
         return Err(Error::new_spanned(
             &input.ident,
-            "`#[derive(Event)]` needs `#[event(name = \"…\", version = \"…\")]`",
+            "`#[derive(Event)]` needs `#[event(name = \"…\", version = N)]`",
         ));
     };
     let name = attribute
         .string("name")?
         .ok_or_else(|| Error::new(span, "`#[event]` needs `name`"))?;
     let version = attribute
-        .string("version")?
+        .integer("version")?
         .ok_or_else(|| Error::new(span, "`#[event]` needs `version`"))?;
     let name = not_empty(name, "the event name must not be empty")?;
-    let version = not_empty(version, "the event version must not be empty")?;
+    let number: i32 = version.base10_parse()?;
+    if number <= 0 {
+        return Err(Error::new(version.span(), "the event version must be positive"));
+    }
+    let number = Literal::i32_unsuffixed(number);
     let ident = &input.ident;
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::cqrsx_core::domain::event::Event for #ident #type_generics #where_clause {
             const TYPE: &'static str = #name;
-            const VERSION: &'static str = #version;
+            const VERSION: i32 = #number;
         }
     })
 }
@@ -71,7 +75,7 @@ pub(crate) fn expand_events(input: &DeriveInput) -> syn::Result<TokenStream> {
             fn event_type(&self) -> &'static str {
                 match *self { #(#names)* }
             }
-            fn event_version(&self) -> &'static str {
+            fn event_version(&self) -> i32 {
                 match *self { #(#versions)* }
             }
         }
@@ -91,7 +95,7 @@ mod tests {
     fn an_event_type_gets_the_name_and_the_version_of_its_attribute() {
         let expanded = expand_event(&parse_quote! {
             #[derive(Clone)]
-            #[event(name = "BookingCancelled", version = "1.0")]
+            #[event(name = "BookingCancelled", version = 2)]
             pub struct BookingCancelled { pub seat: String }
         })
         .unwrap();
@@ -99,7 +103,7 @@ mod tests {
             #[automatically_derived]
             impl ::cqrsx_core::domain::event::Event for BookingCancelled {
                 const TYPE: &'static str = "BookingCancelled";
-                const VERSION: &'static str = "1.0";
+                const VERSION: i32 = 2;
             }
         };
         assert_eq!(expanded.to_string(), expected.to_string());
@@ -108,7 +112,7 @@ mod tests {
     #[test]
     fn a_generic_event_type_keeps_its_parameters_and_bounds() {
         let expanded = expand_event(&parse_quote! {
-            #[event(version = "2", name = "Wrapped")]
+            #[event(version = 2, name = "Wrapped")]
             enum Wrapped<'a, T: Clone> where T: Send { One(&'a T) }
         })
         .unwrap();
@@ -116,7 +120,7 @@ mod tests {
             #[automatically_derived]
             impl<'a, T: Clone> ::cqrsx_core::domain::event::Event for Wrapped<'a, T> where T: Send {
                 const TYPE: &'static str = "Wrapped";
-                const VERSION: &'static str = "2";
+                const VERSION: i32 = 2;
             }
         };
         assert_eq!(expanded.to_string(), expected.to_string());
@@ -126,14 +130,14 @@ mod tests {
     fn an_event_type_without_its_attribute_is_refused() {
         assert_eq!(
             refusal(expand_event(&parse_quote! { #[serde(tag = "type")] struct Booked; })),
-            "`#[derive(Event)]` needs `#[event(name = \"…\", version = \"…\")]`"
+            "`#[derive(Event)]` needs `#[event(name = \"…\", version = N)]`"
         );
     }
 
     #[test]
-    fn the_event_attribute_needs_a_name_and_a_version_that_are_not_empty() {
+    fn the_event_attribute_needs_a_name_that_is_not_empty_and_a_version() {
         assert_eq!(
-            refusal(expand_event(&parse_quote! { #[event(version = "1.0")] struct Booked; })),
+            refusal(expand_event(&parse_quote! { #[event(version = 1)] struct Booked; })),
             "`#[event]` needs `name`"
         );
         assert_eq!(
@@ -142,15 +146,9 @@ mod tests {
         );
         assert_eq!(
             refusal(expand_event(
-                &parse_quote! { #[event(name = "", version = "1.0")] struct Booked; }
+                &parse_quote! { #[event(name = "", version = 1)] struct Booked; }
             )),
             "the event name must not be empty"
-        );
-        assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = "Booked", version = "")] struct Booked; }
-            )),
-            "the event version must not be empty"
         );
     }
 
@@ -164,21 +162,34 @@ mod tests {
         );
         assert_eq!(
             refusal(expand_event(
-                &parse_quote! { #[event(name = "Booked", version = "1.0", version = "2.0")] struct Booked; }
+                &parse_quote! { #[event(name = "Booked", version = 1, version = 2)] struct Booked; }
             )),
             "`version` is given twice"
         );
         assert_eq!(
             refusal(expand_event(
-                &parse_quote! { #[event(name = "Booked", version = 1)] struct Booked; }
+                &parse_quote! { #[event(name = "Booked", version = "1.0")] struct Booked; }
             )),
-            "`version` takes a string literal"
+            "`version` takes an integer literal"
         );
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = 7, version = "1.0")] struct Booked; }
-            )),
+            refusal(expand_event(&parse_quote! { #[event(name = 7, version = 1)] struct Booked; })),
             "`name` takes a string literal"
+        );
+    }
+
+    #[test]
+    fn the_event_version_is_a_positive_number_that_fits_i32() {
+        for version in ["0", "-1"] {
+            let input: DeriveInput =
+                syn::parse_str(&format!("#[event(name = \"Booked\", version = {version})] struct Booked;")).unwrap();
+            assert_eq!(refusal(expand_event(&input)), "the event version must be positive");
+        }
+        assert_eq!(
+            refusal(expand_event(
+                &parse_quote! { #[event(name = "Booked", version = 3_000_000_000)] struct Booked; }
+            )),
+            "number too large to fit in target type"
         );
     }
 
@@ -202,7 +213,7 @@ mod tests {
                             <events::BookingCancelled as ::cqrsx_core::domain::event::Event>::TYPE,
                     }
                 }
-                fn event_version(&self) -> &'static str {
+                fn event_version(&self) -> i32 {
                     match *self {
                         Self::SeatBooked(_) => <SeatBooked as ::cqrsx_core::domain::event::Event>::VERSION,
                         Self::BookingCancelled(_) =>
@@ -223,7 +234,7 @@ mod tests {
                 fn event_type(&self) -> &'static str {
                     match *self { Self::One(_) => <T as ::cqrsx_core::domain::event::Event>::TYPE, }
                 }
-                fn event_version(&self) -> &'static str {
+                fn event_version(&self) -> i32 {
                     match *self { Self::One(_) => <T as ::cqrsx_core::domain::event::Event>::VERSION, }
                 }
             }
@@ -238,7 +249,7 @@ mod tests {
             #[automatically_derived]
             impl ::cqrsx_core::domain::event::Events for Never {
                 fn event_type(&self) -> &'static str { match *self {} }
-                fn event_version(&self) -> &'static str { match *self {} }
+                fn event_version(&self) -> i32 { match *self {} }
             }
         };
         assert_eq!(expanded.to_string(), expected.to_string());

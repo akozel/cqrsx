@@ -139,7 +139,7 @@ mod tests {
             sequence,
             aggregate_type: "test".into(),
             event_type: "recorded".into(),
-            event_version: "1".into(),
+            event_version: 1,
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now(),

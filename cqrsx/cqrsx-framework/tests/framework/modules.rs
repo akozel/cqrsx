@@ -38,7 +38,7 @@ pub(crate) struct Show {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-#[event(name = "seat_booked", version = "1")]
+#[event(name = "seat_booked", version = 1)]
 pub(crate) struct SeatBooked {
     pub(crate) seat: String,
     pub(crate) fan: String,
@@ -109,7 +109,7 @@ pub(crate) struct Wallet {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-#[event(name = "ticket_recorded", version = "1")]
+#[event(name = "ticket_recorded", version = 1)]
 pub(crate) struct TicketRecorded {
     pub(crate) seat: String,
 }

@@ -23,8 +23,8 @@ impl Events for GuestListEvent {
         }
     }
 
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 

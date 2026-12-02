@@ -80,8 +80,8 @@ impl<A: Aggregate + 'static, S: AggregateStore<A>> StoreCommandExecutor<A, S> {
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Clone)]
@@ -193,8 +193,8 @@ where
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Clone)]
@@ -284,8 +284,8 @@ where
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Clone)]
@@ -499,8 +499,8 @@ mod tests {
             "recorded"
         }
 
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -1952,8 +1952,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "added"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 

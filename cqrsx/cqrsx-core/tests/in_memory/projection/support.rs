@@ -8,12 +8,16 @@ use cqrsx_core::{
     command::{
         executor::StoreCommandExecutor, locks::LockLimits, metadata::CommandMetadata, retry::AggregateConflictRetryPolicy,
     },
-    domain::{aggregate::Aggregate, command::CommandId, event::EventEnvelope},
+    domain::{
+        aggregate::Aggregate,
+        command::CommandId,
+        event::{EventEnvelope, EventFormat},
+    },
     journal::{
         AggregateStore, PersistenceError,
         feed::{FeedEntry, Position},
         repository::EventRepository,
-        serialized_event::{EventFormat, SerializedEvent},
+        serialized_event::SerializedEvent,
         snapshot::SerializedSnapshot,
         store::EventSourcedStore,
         wakeup::CommitWakeup,
@@ -871,25 +875,25 @@ impl Harness {
     }
 }
 
-/// Turns a version-0 delta nobody can read into a zero delta of the current version.
+/// Turns a version-2 delta nobody can read into a zero delta of the current version.
 pub(crate) struct Heal;
 
 impl cqrsx_core::journal::upcaster::EventUpcaster for Heal {
     fn can_upcast(&self, format: EventFormat<'_>) -> bool {
-        format.event_type == "delta" && format.event_version == "0"
+        format.event_type == "delta" && format.event_version == 2
     }
 
     fn upcast(&self, mut event: SerializedEvent) -> SerializedEvent {
         event.payload = serde_json::json!(0).to_string();
-        event.event_version = "1".into();
+        event.event_version = 1;
         event
     }
 }
 
-/// A delta of `key` at `sequence` in the version-0 format only [`Heal`] reads.
+/// A delta of `key` at `sequence` in the version-2 format only [`Heal`] reads.
 pub(crate) fn old_delta(key: &str, sequence: usize) -> SerializedEvent {
     let mut event = delta(key, sequence, 0);
-    event.event_version = "0".into();
+    event.event_version = 2;
     event.payload = serde_json::json!({"unknown": true}).to_string();
     event
 }

@@ -27,9 +27,9 @@ use std::{
 use chrono::{DateTime, SubsecRound, Utc};
 use cqrsx_core::domain::aggregate::Aggregate;
 use cqrsx_core::domain::command::{CommandId, Decide};
-use cqrsx_core::domain::event::Events;
+use cqrsx_core::domain::event::{EventFormat, Events};
 use cqrsx_core::journal::repository::EventRepository;
-use cqrsx_core::journal::serialized_event::{EventFormat, SerializedEvent};
+use cqrsx_core::journal::serialized_event::SerializedEvent;
 use cqrsx_core::journal::{EventStamp, PersistenceError};
 use cqrsx_core::worker::runtime::worker_pool_config::TaskWorkerPoolConfig;
 use cqrsx_core::{

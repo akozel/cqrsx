@@ -102,7 +102,7 @@ describe('X-ray panels', () => {
             aggregate_id: 'radiohead-2026-11-21',
             sequence: 10,
             event_type: 'SeatBooked',
-            event_version: '1.0',
+            event_version: 1,
             command_id: 'cmd-0001-abcd',
             correlation_id: 'corr-0001-abcd',
             recorded_at: '2026-10-17T09:12:03.000000+00:00',

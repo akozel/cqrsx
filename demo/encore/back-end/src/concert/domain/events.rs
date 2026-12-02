@@ -32,7 +32,7 @@ mod wire_format_tests {
         let event: ConcertEvent = serde_json::from_value(document.clone()).unwrap();
         assert_eq!(serde_json::to_value(&event).unwrap(), document);
         assert_eq!(event.event_type(), event_type);
-        assert_eq!(event.event_version(), "1.0");
+        assert_eq!(event.event_version(), 1);
     }
 
     #[test]

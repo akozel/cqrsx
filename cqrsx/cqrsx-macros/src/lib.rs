@@ -35,10 +35,10 @@ pub fn derive_decide(input: TokenStream) -> TokenStream {
     run(command::expand_decide, input.into()).into()
 }
 
-/// The stored name and version of one event type: `#[event(name = "BookingCancelled", version = "1.0")]` on the
+/// The stored name and version of one event type: `#[event(name = "BookingCancelled", version = 1)]` on the
 /// type implements `cqrsx_core::domain::event::Event` with them. Both are stored with every event of the type and
-/// never change. A missing attribute or key, another key, a key given twice, a value that is not a string and an
-/// empty value do not compile. Examples: `cqrsx_core::domain::event::Event`.
+/// never change. A missing attribute or key, another key, a key given twice, a name that is not a string or is empty
+/// and a version that is not a positive `i32` do not compile. Examples: `cqrsx_core::domain::event::Event`.
 #[proc_macro_derive(Event, attributes(event))]
 pub fn derive_event(input: TokenStream) -> TokenStream {
     run(event::expand_event, input.into()).into()

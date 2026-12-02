@@ -57,7 +57,7 @@ struct Show {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-#[event(name = "seat_booked", version = "1")]
+#[event(name = "seat_booked", version = 1)]
 struct SeatBooked {
     seat: String,
     fan: String,
@@ -128,7 +128,7 @@ struct Wallet {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-#[event(name = "ticket_recorded", version = "1")]
+#[event(name = "ticket_recorded", version = 1)]
 struct TicketRecorded {
     seat: String,
 }

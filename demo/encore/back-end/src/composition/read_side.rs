@@ -150,7 +150,7 @@ async fn a_read_model_is_verified_by_the_framework_under_the_name_of_its_view() 
         sequence: 1,
         aggregate_type: Concert::TYPE.into(),
         event_type: "ConcertAnnounced".into(),
-        event_version: "1".into(),
+        event_version: 1,
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc.with_ymd_and_hms(2026, 10, 17, 9, 0, 2).unwrap(),

@@ -339,7 +339,7 @@ async fn an_idle_writing_transaction_pauses_the_projection_without_skipping() {
     let before = caught_up(&db.pool, &["l1"]).await;
     // A slower writer with a lower transaction id holds the horizon until it ends.
     let mut open = db.pool.begin().await.unwrap();
-    sqlx::query("INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata) VALUES ($1, 'slow', 1, 'delta', '1', gen_random_uuid(), gen_random_uuid(), now(), '5', '{}')")
+    sqlx::query("INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata) VALUES ($1, 'slow', 1, 'delta', 1, gen_random_uuid(), gen_random_uuid(), now(), '5', '{}')")
         .bind(Ledger::TYPE)
         .execute(&mut *open)
         .await

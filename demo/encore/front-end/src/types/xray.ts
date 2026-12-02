@@ -4,7 +4,7 @@ export interface EventRow {
   aggregate_id: string
   sequence: number
   event_type: string
-  event_version: string
+  event_version: number
   /** The command that committed the event. */
   command_id: string
   /** The first command of the chain the command belongs to; equal to `command_id` for a command that starts one. */

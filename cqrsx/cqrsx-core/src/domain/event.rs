@@ -37,28 +37,28 @@ use std::{collections::HashMap, fmt};
 ///         }
 ///     }
 ///
-///     fn event_version(&self) -> &'static str {
+///     fn event_version(&self) -> i32 {
 ///         match self {
-///             Self::SeatBooked { .. } => "1.0",
-///             Self::BookingCancelled { .. } => "2.0",
+///             Self::SeatBooked { .. } => 1,
+///             Self::BookingCancelled { .. } => 2,
 ///         }
 ///     }
 /// }
 ///
 /// let cancelled = ConcertEvent::BookingCancelled { seat: "B4".into(), refund: 80 };
-/// assert_eq!((cancelled.event_type(), cancelled.event_version()), ("BookingCancelled", "2.0"));
+/// assert_eq!((cancelled.event_type(), cancelled.event_version()), ("BookingCancelled", 2));
 /// ```
 pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug + Sync + Send {
     /// The stored name of this event's kind, which upcasters match on: the same `&'static str` for every event of the
     /// kind, so decoding checks a stored event against it without allocating.
     fn event_type(&self) -> &'static str;
-    /// The stored version of the event's kind, which tells an upcaster whether the payload has the current shape; a
-    /// constant as well.
-    fn event_version(&self) -> &'static str;
+    /// The stored version of the event's kind: a positive number, 1 for the first, which tells an upcaster whether the
+    /// payload has the current shape; a constant as well.
+    fn event_version(&self) -> i32;
 }
 
 /// The stored name and version of one event type, what `#[derive(Event)]` writes from its
-/// `#[event(name = "…", version = "…")]`.
+/// `#[event(name = "…", version = N)]`.
 ///
 /// Both are stored with every event of the type (`event_type`, `event_version`) and read back by the
 /// upcasters, so a published name and version never change: a new meaning is a new version. An
@@ -70,13 +70,13 @@ pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug 
 /// use serde::{Deserialize, Serialize};
 ///
 /// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-/// #[event(name = "SeatBooked", version = "1.0")]
+/// #[event(name = "SeatBooked", version = 1)]
 /// pub struct SeatBooked {
 ///     pub seat: String,
 /// }
 ///
 /// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-/// #[event(name = "BookingCancelled", version = "2.0")]
+/// #[event(name = "BookingCancelled", version = 2)]
 /// pub struct BookingCancelled {
 ///     pub seat: String,
 ///     pub refund: u32,
@@ -89,12 +89,12 @@ pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug 
 ///     BookingCancelled(BookingCancelled),
 /// }
 ///
-/// assert_eq!((SeatBooked::TYPE, SeatBooked::VERSION), ("SeatBooked", "1.0"));
+/// assert_eq!((SeatBooked::TYPE, SeatBooked::VERSION), ("SeatBooked", 1));
 /// let cancelled = ConcertEvent::BookingCancelled(BookingCancelled { seat: "B4".into(), refund: 80 });
 /// assert_eq!(cancelled.event_type(), "BookingCancelled");
-/// assert_eq!(cancelled.event_version(), "2.0");
+/// assert_eq!(cancelled.event_version(), 2);
 /// let booked = ConcertEvent::SeatBooked(SeatBooked { seat: "B4".into() });
-/// assert_eq!((booked.event_type(), booked.event_version()), ("SeatBooked", "1.0"));
+/// assert_eq!((booked.event_type(), booked.event_version()), ("SeatBooked", 1));
 /// ```
 ///
 /// Every variant carries one event type, so a variant with fields of its own does not compile:
@@ -103,7 +103,7 @@ pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug 
 /// # use cqrsx_core::domain::event::{Event, Events};
 /// # use serde::{Deserialize, Serialize};
 /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-/// # #[event(name = "SeatBooked", version = "1.0")]
+/// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBooked {
 /// #     pub seat: String,
 /// # }
@@ -121,7 +121,7 @@ pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug 
 /// # use cqrsx_core::domain::event::{Event, Events};
 /// # use serde::{Deserialize, Serialize};
 /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-/// # #[event(name = "SeatBooked", version = "1.0")]
+/// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBooked {
 /// #     pub seat: String,
 /// # }
@@ -150,13 +150,22 @@ pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug 
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no stored event name and version",
     label = "not an event type",
-    note = "derive `cqrsx_core::domain::event::Event` on it, with `#[event(name = \"…\", version = \"…\")]`"
+    note = "derive `cqrsx_core::domain::event::Event` on it, with `#[event(name = \"…\", version = N)]`"
 )]
 pub trait Event {
     /// The name stored with every event of the type: `event_type`.
     const TYPE: &'static str;
-    /// The version stored with every event of the type: `event_version`.
-    const VERSION: &'static str;
+    /// The version stored with every event of the type: `event_version`; a positive number, 1 for the first.
+    const VERSION: i32;
+}
+
+/// The type and the version of a stored event, side by side so that the two cannot be swapped: what
+/// [`SerializedEvent::format`](crate::journal::serialized_event::SerializedEvent::format) returns and an
+/// [`EventUpcaster`](crate::journal::upcaster::EventUpcaster) decides on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventFormat<'a> {
+    pub event_type: &'a str,
+    pub event_version: i32,
 }
 
 /// A committed event with its place in the journal and the data of the command that wrote it: what a commit

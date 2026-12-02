@@ -80,6 +80,32 @@ async fn schema_rejects_inconsistent_direct_writes_and_accepts_valid_lifecycle_s
         .await
         .unwrap();
     assert_eq!(count, 5);
+    // The events table refuses a version that is not positive.
+    for (version, valid) in [(0, false), (-1, false), (1, true)] {
+        let result = sqlx::query(
+            "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, \
+             correlation_id, recorded_at, payload, metadata) \
+             VALUES ('contract_ledger', 'versioned', 1, 'delta', $1, gen_random_uuid(), gen_random_uuid(), now(), '1', '{}')",
+        )
+        .bind(version)
+        .execute(&db.pool)
+        .await;
+        if valid {
+            result.unwrap();
+        } else {
+            let error = result.expect_err("a version that is not positive must be rejected");
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("23514"),
+                "{version}"
+            );
+        }
+    }
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM events WHERE aggregate_id = 'versioned'")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
     db.close().await;
 }
 
@@ -94,7 +120,7 @@ async fn feed_pages_use_the_feed_index_and_key_pages_use_the_primary_key() {
             "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, \
              correlation_id, recorded_at, payload, metadata) \
              SELECT CASE WHEN $1 % 2 = 0 THEN 'contract_ledger' ELSE 'other_ledger' END, \
-                    'ledger-' || lpad((($1 - 1) / 2)::text, 3, '0'), n, 'delta', '1', gen_random_uuid(), gen_random_uuid(), now(), '1', '{}' \
+                    'ledger-' || lpad((($1 - 1) / 2)::text, 3, '0'), n, 'delta', 1, gen_random_uuid(), gen_random_uuid(), now(), '1', '{}' \
                FROM generate_series(1, 100) AS n",
         )
         .bind(commit)

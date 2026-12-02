@@ -32,7 +32,7 @@
 //! }
 //! impl Events for OrderEvent {
 //!     fn event_type(&self) -> &'static str { "placed" }
-//!     fn event_version(&self) -> &'static str { "1" }
+//!     fn event_version(&self) -> i32 { 1 }
 //! }
 //! #[derive(Debug, thiserror::Error)]
 //! #[error("already placed")]
@@ -291,8 +291,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "counted"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 

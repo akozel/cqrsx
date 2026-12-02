@@ -282,7 +282,7 @@ async fn the_lookup_of_a_command_reads_the_unique_index() {
     sqlx::query(
         "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, \
          correlation_id, recorded_at, payload, metadata) \
-         SELECT 'contract_ledger', 'ledger-' || (n / 100), n % 100, 'delta', '1', gen_random_uuid(), gen_random_uuid(), \
+         SELECT 'contract_ledger', 'ledger-' || (n / 100), n % 100, 'delta', 1, gen_random_uuid(), gen_random_uuid(), \
                 now(), '1', '{}' \
            FROM generate_series(1, 20000) AS n",
     )

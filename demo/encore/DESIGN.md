@@ -125,7 +125,7 @@ atomic transaction "event + its tasks".
   state of `Concert` ("what was paid then") and travels on in the task payload.
 - **SOLD OUT is a derived field**, not an event (D-03): `free_seats() == 0` in the aggregate, `sold == capacity` in
   the read model.
-- `event_type` is the name of the event, `event_version` is `"1.0"`.
+- `event_type` is the name of the event, `event_version` is `1`.
 - **What an event carries.** The fields (the columns of `events`) `command_id`, `correlation_id` and `recorded_at`
   (the instant of the commit, microseconds); the event's `metadata` is the application's own and the demo gives none
   (`{}`). For a UI command `correlation_id = command_id`. A command from a task has the id of its task as its
@@ -460,7 +460,7 @@ An answer with a table carries the query itself, so the UI can show "this is wha
   "query": "SELECT row_to_json(t) FROM (SELECT * FROM events ORDER BY … DESC LIMIT 200) t",
   "total": 57,
   "rows": [ { "aggregate_type": "Concert", "aggregate_id": "radiohead-2026-11-21", "sequence": 7,
-              "event_type": "SeatBooked", "event_version": "1.0", "command_id": "0192f0c4-…", "correlation_id": "0192f0c4-…",
+              "event_type": "SeatBooked", "event_version": 1, "command_id": "0192f0c4-…", "correlation_id": "0192f0c4-…",
               "recorded_at": "2026-10-17T09:12:03.123456+00:00", "payload": { }, "metadata": { } } ],
   "db_time": "2026-10-17T09:12:05.123Z" }
 ```

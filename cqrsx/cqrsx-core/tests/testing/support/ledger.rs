@@ -13,8 +13,8 @@ impl Events for Delta {
     fn event_type(&self) -> &'static str {
         "delta"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 /// One delta: refused when it would take the balance below zero.

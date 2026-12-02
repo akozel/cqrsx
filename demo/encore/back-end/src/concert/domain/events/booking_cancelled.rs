@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Event)]
-#[event(name = "BookingCancelled", version = "1.0")]
+#[event(name = "BookingCancelled", version = 1)]
 pub struct BookingCancelled {
     pub seat: SeatId,
     pub fan_id: FanId,

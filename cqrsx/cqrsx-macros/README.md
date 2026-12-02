@@ -8,7 +8,7 @@ are in [`cqrsx-framework/tests/framework/modules.rs`](https://github.com/akozel/
 
 ## Events
 
-`#[derive(Event)]` and `#[event(name = "...", version = "...")]` give a fact its persisted type and
+`#[derive(Event)]` and `#[event(name = "...", version = N)]` give a fact its persisted type and
 version. `#[derive(Events)]` delegates the aggregate's event enum to the single event in each variant.
 
 ## Commands

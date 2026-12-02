@@ -141,7 +141,7 @@ use std::{fmt, future::Future};
 /// # struct Delivered;
 /// # impl Events for Delivered {
 /// #     fn event_type(&self) -> &'static str { "Delivered" }
-/// #     fn event_version(&self) -> &'static str { "1" }
+/// #     fn event_version(&self) -> i32 { 1 }
 /// # }
 /// # #[derive(Debug, thiserror::Error, Rejection)]
 /// # enum Refused {

@@ -45,13 +45,13 @@ async fn both_adapters_report_missing_tables_and_row_decode_failures() {
 }
 
 mod contracts {
-    struct DeltaUpcaster(&'static str, &'static str, fn(Value) -> Value);
+    struct DeltaUpcaster(i32, i32, fn(Value) -> Value);
     impl cqrsx_core::journal::upcaster::EventUpcaster for DeltaUpcaster {
         fn can_upcast(&self, format: EventFormat<'_>) -> bool {
             format.event_type == "delta" && format.event_version == self.0
         }
         fn upcast(&self, mut event: SerializedEvent) -> SerializedEvent {
-            event.event_version = self.1.into();
+            event.event_version = self.1;
             event.payload = (self.2)(serde_json::from_str(&event.payload).unwrap()).to_string();
             event
         }
@@ -94,11 +94,11 @@ mod contracts {
     async fn a_supported_upcaster_chain_preserves_full_envelopes_on_load() {
         let db = Database::new().await;
         let mut original = event_for("upcast", 37, 3);
-        original.event_version = "0".into();
+        original.event_version = 3;
         original.payload = json!({"old":3}).to_string();
         original.metadata = json!({"trace":"данные"}).to_string();
         let mut expected = original.clone();
-        expected.event_version = "1".into();
+        expected.event_version = 1;
         expected.payload = json!(4).to_string();
         PostgresEventRepository::new(db.pool.clone())
             .persist::<Ledger>(&[original], None)
@@ -109,7 +109,7 @@ mod contracts {
         let loaded = store.load_events("upcast").await.unwrap();
         assert_eq!(SerializedEvent::try_from(&loaded[0]).unwrap(), expected);
         assert_eq!(store.load_aggregate("upcast").await.unwrap().aggregate.0, [4]);
-        sqlx::query("UPDATE events SET event_version='unsupported'")
+        sqlx::query("UPDATE events SET event_version = 999")
             .execute(&db.pool)
             .await
             .unwrap();
@@ -122,8 +122,8 @@ mod contracts {
 
     fn delta_upcasters() -> Vec<Box<dyn cqrsx_core::journal::upcaster::EventUpcaster>> {
         vec![
-            Box::new(DeltaUpcaster("0", "0.5", |v| v["old"].clone())),
-            Box::new(DeltaUpcaster("0.5", "1", |v| json!(v.as_i64().unwrap() + 1))),
+            Box::new(DeltaUpcaster(3, 2, |v| v["old"].clone())),
+            Box::new(DeltaUpcaster(2, 1, |v| json!(v.as_i64().unwrap() + 1))),
         ]
     }
 }

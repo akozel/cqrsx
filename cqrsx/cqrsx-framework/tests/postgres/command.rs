@@ -27,8 +27,8 @@ impl Events for CommandEvent {
         "recorded"
     }
 
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -591,8 +591,8 @@ impl Events for Counted1 {
         "counted"
     }
 
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 

@@ -49,7 +49,7 @@ impl PostgresEventRepository {
             .bind(&event.aggregate_id)
             .bind(encode_bigint(event.sequence)?)
             .bind(&event.event_type)
-            .bind(&event.event_version)
+            .bind(event.event_version)
             .bind(Uuid::from(event.command_id))
             .bind(Uuid::from(event.correlation_id))
             .bind(event.recorded_at)

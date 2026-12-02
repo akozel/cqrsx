@@ -40,8 +40,8 @@ impl Events for ShowEvent {
     fn event_type(&self) -> &'static str {
         "booked"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -93,8 +93,8 @@ impl Events for WalletEvent {
     fn event_type(&self) -> &'static str {
         "recorded"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 

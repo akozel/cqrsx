@@ -10,7 +10,7 @@ async fn insert_in(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, id: &str, seq
     sqlx::query(
         "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, \
          correlation_id, recorded_at, payload, metadata) \
-         VALUES ($1, $2, $3, 'delta', '1', gen_random_uuid(), gen_random_uuid(), now(), '0', '{}')",
+         VALUES ($1, $2, $3, 'delta', 1, gen_random_uuid(), gen_random_uuid(), now(), '0', '{}')",
     )
     .bind(Ledger::TYPE)
     .bind(id)

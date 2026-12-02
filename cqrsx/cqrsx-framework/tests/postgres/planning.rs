@@ -27,8 +27,8 @@ impl Events for Put {
         "put"
     }
 
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 

@@ -85,7 +85,7 @@ pub(super) async fn persist_one<A: Aggregate>(
             .push_bind(&event.aggregate_id)
             .push_bind(sequence)
             .push_bind(&event.event_type)
-            .push_bind(&event.event_version)
+            .push_bind(event.event_version)
             .push_bind(Uuid::from(event.command_id))
             .push_bind(Uuid::from(event.correlation_id))
             .push_bind(event.recorded_at)

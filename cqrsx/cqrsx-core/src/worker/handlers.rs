@@ -164,8 +164,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "Recorded"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 

@@ -31,8 +31,8 @@ use std::{fmt, hash::Hash, str::FromStr};
 ///         "SeatBooked"
 ///     }
 ///
-///     fn event_version(&self) -> &'static str {
-///         "1.0"
+///     fn event_version(&self) -> i32 {
+///         1
 ///     }
 /// }
 ///
@@ -153,8 +153,8 @@ pub(crate) mod tests {
         fn event_type(&self) -> &'static str {
             "delta"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
     #[derive(Debug, PartialEq, thiserror::Error)]

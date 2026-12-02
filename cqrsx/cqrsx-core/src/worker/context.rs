@@ -144,7 +144,7 @@ impl fmt::Debug for TaskContext {
 /// # struct Recorded;
 /// # impl Events for Recorded {
 /// #     fn event_type(&self) -> &'static str { "Recorded" }
-/// #     fn event_version(&self) -> &'static str { "1" }
+/// #     fn event_version(&self) -> i32 { 1 }
 /// # }
 /// # #[derive(Debug, thiserror::Error)]
 /// # #[error("refused")]
@@ -203,7 +203,7 @@ impl fmt::Debug for TaskContext {
 /// # struct Recorded;
 /// # impl Events for Recorded {
 /// #     fn event_type(&self) -> &'static str { "Recorded" }
-/// #     fn event_version(&self) -> &'static str { "1" }
+/// #     fn event_version(&self) -> i32 { 1 }
 /// # }
 /// # #[derive(Debug, thiserror::Error)]
 /// # #[error("refused")]
@@ -389,8 +389,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "Recorded"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 

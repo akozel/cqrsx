@@ -152,8 +152,8 @@ pub struct Label {
 ///             Self::Taken(_) => "taken",
 ///         }
 ///     }
-///     fn event_version(&self) -> &'static str {
-///         "1"
+///     fn event_version(&self) -> i32 {
+///         1
 ///     }
 /// }
 ///
@@ -260,7 +260,7 @@ pub struct Label {
 /// struct Put;
 /// impl Events for Put {
 ///     fn event_type(&self) -> &'static str { "put" }
-///     fn event_version(&self) -> &'static str { "1" }
+///     fn event_version(&self) -> i32 { 1 }
 /// }
 /// #[derive(Debug, thiserror::Error)]
 /// #[error("full")]

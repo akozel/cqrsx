@@ -41,8 +41,8 @@ impl Events for Booked {
     fn event_type(&self) -> &'static str {
         "booked"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -86,8 +86,8 @@ impl Events for Recorded {
     fn event_type(&self) -> &'static str {
         "recorded"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -130,8 +130,8 @@ impl Events for MailboxEvent {
             Self::Delivered { .. } => "delivered",
         }
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 

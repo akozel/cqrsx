@@ -51,7 +51,7 @@ impl SnapshotPolicy {
 /// # pub struct Counted;
 /// # impl Events for Counted {
 /// #     fn event_type(&self) -> &'static str { "counted" }
-/// #     fn event_version(&self) -> &'static str { "1" }
+/// #     fn event_version(&self) -> i32 { 1 }
 /// # }
 /// # #[derive(Debug, thiserror::Error)]
 /// # #[error("never")]
@@ -383,7 +383,7 @@ pub(crate) mod tests {
     }
 
     /// The version every counter event is written with.
-    pub(crate) const COUNTER_EVENT_VERSION: &str = "1";
+    pub(crate) const COUNTER_EVENT_VERSION: i32 = 1;
 
     impl Events for CounterEvent {
         fn event_type(&self) -> &'static str {
@@ -392,7 +392,7 @@ pub(crate) mod tests {
                 Self::Incremented => "incremented",
             }
         }
-        fn event_version(&self) -> &'static str {
+        fn event_version(&self) -> i32 {
             COUNTER_EVENT_VERSION
         }
     }
@@ -550,7 +550,7 @@ pub(crate) mod tests {
             sequence,
             aggregate_type: Counter::TYPE.to_owned(),
             event_type: event.event_type().to_owned(),
-            event_version: event.event_version().to_owned(),
+            event_version: event.event_version(),
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now().trunc_subsecs(6),
@@ -1082,8 +1082,8 @@ mod serialization_failure_tests {
         fn event_type(&self) -> &'static str {
             "event"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
     #[derive(Clone, Debug, Default, Deserialize)]
@@ -1207,8 +1207,8 @@ mod serialization_failure_tests {
         fn event_type(&self) -> &'static str {
             "guarded"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
     impl Aggregate for Guarded {

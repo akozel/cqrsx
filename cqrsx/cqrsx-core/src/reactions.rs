@@ -39,7 +39,7 @@
 //!             OrderEvent::Paid { .. } => "paid",
 //!         }
 //!     }
-//!     fn event_version(&self) -> &'static str { "1" }
+//!     fn event_version(&self) -> i32 { 1 }
 //! }
 //! #[derive(Debug, thiserror::Error)]
 //! #[error("not reserved")]
@@ -116,7 +116,7 @@
 //! }
 //! impl Events for OrderEvent {
 //!     fn event_type(&self) -> &'static str { "order" }
-//!     fn event_version(&self) -> &'static str { "1" }
+//!     fn event_version(&self) -> i32 { 1 }
 //! }
 //! impl Aggregate for Order {
 //!     const TYPE: &'static str = "order";
@@ -339,8 +339,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "sale"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 

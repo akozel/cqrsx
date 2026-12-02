@@ -58,7 +58,7 @@ impl Write {
 async fn rival_event(tx: &mut Transaction<'_, Postgres>, id: &str, sequence: usize, command_id: CommandId, value: i32) {
     sqlx::query(
         "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, \
-         recorded_at, payload, metadata) VALUES ($1, $2, $3, 'delta', '1', $4, $4, now(), $5::json, '{}'::json)",
+         recorded_at, payload, metadata) VALUES ($1, $2, $3, 'delta', 1, $4, $4, now(), $5::json, '{}'::json)",
     )
     .bind(Ledger::TYPE)
     .bind(id)

@@ -4,7 +4,7 @@
       "aggregate_id": "local",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -20,7 +20,7 @@
       "aggregate_id": "local",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -36,7 +36,7 @@
       "aggregate_id": "local",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -52,7 +52,7 @@
       "aggregate_id": "old",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -68,7 +68,7 @@
       "aggregate_id": "old",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -84,7 +84,7 @@
       "aggregate_id": "old",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -100,7 +100,7 @@
       "aggregate_id": "shared",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -116,7 +116,7 @@
       "aggregate_id": "shared",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -132,7 +132,7 @@
       "aggregate_id": "shared",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"
@@ -148,7 +148,7 @@
       "aggregate_id": "shared",
       "aggregate_type": "stored_journal",
       "event_type": "ValueSet",
-      "event_version": "1",
+      "event_version": 1,
       "metadata": {
         "correlation_id": "fixture",
         "source": "fixture"

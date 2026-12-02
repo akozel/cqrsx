@@ -16,7 +16,7 @@
 //! # pub struct Counted;
 //! # impl Events for Counted {
 //! #     fn event_type(&self) -> &'static str { "counted" }
-//! #     fn event_version(&self) -> &'static str { "1" }
+//! #     fn event_version(&self) -> i32 { 1 }
 //! # }
 //! # #[derive(Debug, thiserror::Error)]
 //! # #[error("never")]
@@ -221,8 +221,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "added"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -434,7 +434,7 @@ mod tests {
             sequence: 1,
             aggregate_type: Counter::TYPE.into(),
             event_type: "added".into(),
-            event_version: "1".into(),
+            event_version: 1,
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now().trunc_subsecs(6),

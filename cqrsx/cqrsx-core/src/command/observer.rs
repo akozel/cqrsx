@@ -46,7 +46,7 @@ use std::{any::Any, fmt};
 /// struct Incremented;
 /// impl Events for Incremented {
 ///     fn event_type(&self) -> &'static str { "incremented" }
-///     fn event_version(&self) -> &'static str { "1" }
+///     fn event_version(&self) -> i32 { 1 }
 /// }
 /// #[derive(Debug, PartialEq, thiserror::Error)]
 /// #[error("limit reached")]
@@ -286,8 +286,8 @@ mod tests {
             "booked"
         }
 
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -395,7 +395,7 @@ mod tests {
         let mut hall = Hall;
         hall.apply(Booked);
         assert!(matches!(Book.decide(&hall, &()), Err(SeatTaken)));
-        assert_eq!((Booked.event_type(), Booked.event_version()), ("booked", "1"));
+        assert_eq!((Booked.event_type(), Booked.event_version()), ("booked", 1));
         let head = format!(r#"hall 7 Some(7) {command_id} Book [Label {{ name: "fan_id", value: "fox" }}] Some("ui")"#);
         assert_eq!(
             *log.0.lock().unwrap(),

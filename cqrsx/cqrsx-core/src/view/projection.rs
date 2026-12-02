@@ -77,8 +77,8 @@ where
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Debug, thiserror::Error)]
@@ -148,8 +148,8 @@ where
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Debug, thiserror::Error)]
@@ -203,8 +203,8 @@ where
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Debug, thiserror::Error)]
