@@ -1,7 +1,10 @@
 //! The journal of one aggregate type read in commit order: pages below the snapshot horizon, the
 //! head and the aggregate ids page by page.
 use super::*;
-use cqrsx_core::journal::feed::{FeedEntry, Position};
+use cqrsx_core::journal::{
+    check::{LongestHistory, check_journal},
+    feed::{FeedEntry, Position},
+};
 use std::collections::BTreeSet;
 
 /// Writes one `Ledger` event inside `tx` without committing: the transaction keeps its id and holds
@@ -212,6 +215,48 @@ async fn forty_parallel_commands_over_five_aggregates_feed_in_sequence_order() {
     assert_eq!(
         repo.aggregate_ids_after::<Ledger>("", 10).await.unwrap(),
         ["a", "b", "c", "d", "e"]
+    );
+    db.close().await;
+}
+
+/// A journal of three commits of 700 events each, longer than a page of the check (1000 events), is read in two pages whose
+/// first one runs on to the end of its second commit: every event is counted once.
+#[tokio::test]
+async fn the_check_of_a_journal_reads_it_by_the_pages_of_the_feed() {
+    let db = Database::new().await;
+    let repo = PostgresEventRepository::new(db.pool.clone());
+    for commit in 0..3 {
+        sqlx::query(
+            "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, \
+             correlation_id, recorded_at, payload, metadata) \
+             SELECT $1, $2, n, 'delta', 1, gen_random_uuid(), gen_random_uuid(), now(), '0', '{}' \
+             FROM generate_series(1, 700) AS n",
+        )
+        .bind(Ledger::TYPE)
+        .bind(format!("a{commit}"))
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    }
+    let check = check_journal::<Ledger>(&repo).await.unwrap();
+    assert_eq!(
+        (check.aggregate_type, check.events, check.unreadable),
+        (Ledger::TYPE, 2100, 0)
+    );
+    assert_eq!(
+        check
+            .formats
+            .iter()
+            .map(|format| (format.event_type.as_str(), format.event_version, format.events))
+            .collect::<Vec<_>>(),
+        [("delta", 1, 2100)]
+    );
+    assert_eq!(
+        check.longest,
+        Some(LongestHistory {
+            aggregate_id: "a0".into(),
+            events: 700
+        })
     );
     db.close().await;
 }

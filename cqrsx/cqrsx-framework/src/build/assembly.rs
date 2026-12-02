@@ -57,6 +57,21 @@ impl Assembly {
         let names: Vec<&'static str> = views.iter().map(|entry| entry.name).collect();
         let stores = choice.open(event_store, &self.settings, &names).await?;
         let mut cqrsx = self.over(stores);
+        // Every aggregate type the modules name once: the aggregates first, then the types only a view names.
+        #[cfg(feature = "operation-utils")]
+        for checker in aggregates
+            .iter()
+            .map(|entry| entry.checker)
+            .chain(views.iter().map(|entry| entry.checker))
+        {
+            if cqrsx
+                .journal_checkers
+                .iter()
+                .all(|named| named.aggregate_type != checker.aggregate_type)
+            {
+                cqrsx.journal_checkers.push(checker);
+            }
+        }
         for entry in aggregates {
             (entry.install)(&mut cqrsx)?;
         }
@@ -82,6 +97,8 @@ impl Assembly {
             command_observer: self.command_observer,
             projection_observer: self.projection_observer,
             journal_executors: Default::default(),
+            #[cfg(feature = "operation-utils")]
+            journal_checkers: Vec::new(),
             executors: Executors::default(),
             wakeups: Default::default(),
             dispatcher: None,

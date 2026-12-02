@@ -7,13 +7,13 @@ use crate::{
 };
 #[cfg(feature = "operation-utils")]
 use cqrsx_core::journal::feed::Position;
-use cqrsx_core::view::repository::StoredView;
 #[cfg(feature = "operation-utils")]
 use cqrsx_core::{
     domain::command::CommandId,
     task::{attempt::TaskAttempt, format::TaskFormat},
     worker::TaskResult,
 };
+use cqrsx_core::{journal::serialized_event::SerializedEvent, view::repository::StoredView};
 use cqrsx_fixtures::mongo::Mongo;
 #[cfg(feature = "operation-utils")]
 use cqrsx_framework::views::JournalTotals;
@@ -405,13 +405,19 @@ async fn the_modules_run_on_postgres_with_their_views_in_postgres() {
             .unwrap();
     })
     .await;
+    #[cfg(feature = "operation-utils")]
+    the_build_checks_its_journals_on_postgres(&database).await;
     drop(cqrsx);
     database.close().await;
 }
 
 /// Writes the first event of `show` as the first version of the box office stored it, the version a number of its row.
 async fn store_an_older_booking(database: &Database, show: &str) {
-    let event = older_booking(show);
+    store_an_event(database, &older_booking(show)).await;
+}
+
+/// Writes `event` as a row of the journal, as it is.
+async fn store_an_event(database: &Database, event: &SerializedEvent) {
     sqlx::query(
         "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, \
          recorded_at, payload, metadata) VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8::json, $9::json)",
@@ -428,6 +434,89 @@ async fn store_an_older_booking(database: &Database, show: &str) {
     .execute(&database.pool)
     .await
     .unwrap();
+}
+
+/// A framework over the database with its main pool of one connection, which the caller holds, checks the journal of the
+/// shows through the pool of whole-history reads. The journal holds the events of the scenarios before this one: the
+/// expectations are the difference the rows written here make. A row of the first version is read; a row of a format newer
+/// than the code is `unknown_format`; a row whose payload is not a booking is `payload`.
+#[cfg(feature = "operation-utils")]
+async fn the_build_checks_its_journals_on_postgres(database: &Database) {
+    use cqrsx_core::journal::check::{JournalCheck, UnreadableEvent};
+    use cqrsx_framework::postgres::PostgresPools;
+    use sqlx::postgres::PgPoolOptions;
+    let pool = |connections| {
+        PgPoolOptions::new()
+            .max_connections(connections)
+            .acquire_timeout(Duration::from_millis(500))
+            .connect_lazy_with((*database.pool.connect_options()).clone())
+    };
+    let pools = PostgresPools {
+        main: pool(1),
+        projection: pool(1),
+        history: pool(2),
+    };
+    let held = pools.main.acquire().await.unwrap();
+    let cqrsx = Cqrsx::from_lookup("SHOP", |_| None)
+        .event_store(Postgres)
+        .postgres_pools(pools)
+        .module(box_office_without_halls)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    let in_version = |check: &JournalCheck, version: i32| {
+        let format = check
+            .formats
+            .iter()
+            .find(|format| (format.event_type.as_str(), format.event_version) == ("seat_booked", version));
+        format.map_or(0, |format| format.events)
+    };
+    let before = cqrsx.check_journal::<Show>().await.unwrap();
+    assert!(
+        before.is_readable(),
+        "the journal of the scenarios before holds what the code wrote"
+    );
+
+    store_an_older_booking(database, "s-check").await;
+    let older = cqrsx.check_journal::<Show>().await.unwrap();
+    assert!(older.is_readable());
+    assert_eq!(older.events, before.events + 1);
+    assert_eq!(in_version(&older, 1), in_version(&before, 1) + 1);
+
+    // The unique key of the journal holds a command once per aggregate: every row is a command of its own.
+    let row = |sequence, event_version, payload: &str| {
+        let command_id = CommandId::generate();
+        SerializedEvent {
+            sequence,
+            event_version,
+            command_id,
+            correlation_id: command_id,
+            payload: payload.to_owned(),
+            ..older_booking("s-check")
+        }
+    };
+    store_an_event(database, &row(2, 3, "{}")).await;
+    store_an_event(database, &row(3, 2, r#"{"seat":5}"#)).await;
+    let newer = cqrsx.check_journals().await.unwrap();
+    let show = newer.iter().find(|check| check.aggregate_type == "show").unwrap();
+    assert_eq!(newer.len(), 2, "the shows and the wallets");
+    assert_eq!((show.events, show.unreadable), (before.events + 3, 2));
+    assert!(!show.is_readable());
+    assert_eq!(in_version(show, 3), 1);
+    let unreadable = |sequence, event_version, kind| UnreadableEvent {
+        aggregate_id: "s-check".into(),
+        sequence,
+        event_type: "seat_booked".into(),
+        event_version,
+        kind,
+    };
+    assert_eq!(
+        show.first_unreadable,
+        [unreadable(2, 3, "unknown_format"), unreadable(3, 2, "payload")]
+    );
+    drop(held);
+    drop(cqrsx);
 }
 
 /// The box office before its halls: the shows alone.
@@ -812,11 +901,22 @@ async fn the_process_runs_the_tasks_on_postgres_until_the_signal() {
         .await
         .unwrap();
     assert_eq!(completed, 2, "the step and the e-mail, settled in PostgreSQL");
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'shop-test'")
-        .fetch_one(&database.pool)
-        .await
-        .unwrap();
-    assert_eq!(left, 0, "the pools of the framework are closed");
+    // A closed pool has said goodbye to its connections; the server ends their backends a moment later.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name = 'shop-test'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        if left == 0 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the pools of the framework are closed: {left} connections left"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     database.close().await;
 }
 

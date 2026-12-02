@@ -1,4 +1,6 @@
 //! A module: what one part of an application plugs into the framework, registered in its root.
+#[cfg(feature = "operation-utils")]
+use crate::operation_utils::JournalChecker;
 use crate::{Cqrsx, build::BuildError};
 use cqrsx_core::{
     command::observer::AnyCommandObserver,
@@ -108,6 +110,8 @@ impl Module {
         self.aggregates.push(AggregateEntry {
             id: TypeId::of::<A>(),
             name: A::TYPE,
+            #[cfg(feature = "operation-utils")]
+            checker: JournalChecker::of::<A>(),
             install: Box::new(move |cqrsx| cqrsx.install_aggregate::<A>(rules)),
         });
         self
@@ -119,6 +123,8 @@ impl Module {
             id: TypeId::of::<V>(),
             type_name: std::any::type_name::<V>(),
             name: V::NAME,
+            #[cfg(feature = "operation-utils")]
+            checker: JournalChecker::of::<A>(),
             install: Cqrsx::install_view::<V, A>,
         });
         self
@@ -178,6 +184,9 @@ pub(crate) type Install = Box<dyn FnOnce(&mut Cqrsx) -> Result<(), BuildError> +
 pub(crate) struct AggregateEntry {
     pub(crate) id: TypeId,
     pub(crate) name: &'static str,
+    /// The check of the journal of the aggregate type.
+    #[cfg(feature = "operation-utils")]
+    pub(crate) checker: JournalChecker,
     pub(crate) install: Install,
 }
 
@@ -187,5 +196,8 @@ pub(crate) struct ViewEntry {
     pub(crate) id: TypeId,
     pub(crate) type_name: &'static str,
     pub(crate) name: &'static str,
+    /// The check of the journal of the view's aggregate type.
+    #[cfg(feature = "operation-utils")]
+    pub(crate) checker: JournalChecker,
     pub(crate) install: fn(&mut Cqrsx) -> Result<(), BuildError>,
 }

@@ -2,6 +2,8 @@
 //! the fans' wallets by a step of a chain, whose recorded tickets are mailed through a dependency, with a view of the
 //! halls; the commands, the tasks, the view and the chain's causation, written with the derive macros.
 use crate::modules::*;
+#[cfg(feature = "operation-utils")]
+use cqrsx_core::journal::check::{FormatCount, LongestHistory, UnreadableEvent};
 use cqrsx_core::{
     command::{CommandError, causation::CORRELATION_ID},
     domain::aggregate::Aggregate,
@@ -13,6 +15,11 @@ use cqrsx_core::{
 #[cfg(feature = "operation-utils")]
 use cqrsx_framework::views::ViewsError;
 use cqrsx_framework::{Cqrsx, memory::InMemory};
+#[cfg(feature = "operation-utils")]
+use cqrsx_framework::{
+    module::Module,
+    setup::{Setup, SetupError},
+};
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
 
@@ -315,6 +322,115 @@ async fn a_booking_of_an_older_version_is_read_as_the_current_one_in_memory() {
         .await
         .unwrap();
     a_booking_of_an_older_version_is_read_as_the_current_one(&cqrsx, "s-old").await;
+}
+
+/// The build checks the journal of `Show` as it stands: an event of the first version, which the chain reads, one of the
+/// current version, and one of a format newer than the code, which it does not.
+#[cfg(feature = "operation-utils")]
+#[tokio::test]
+async fn the_build_checks_the_journal_of_an_aggregate_type_in_memory() {
+    let cqrsx = Cqrsx::from_lookup("SHOP", |_| None)
+        .event_store(InMemory)
+        .projections(InMemory)
+        .module(box_office)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    let empty = cqrsx.check_journal::<Show>().await.unwrap();
+    assert_eq!((empty.events, empty.longest), (0, None));
+    let later = |sequence, event_version, payload: &str| {
+        let command_id = CommandId::generate();
+        SerializedEvent {
+            sequence,
+            event_version,
+            command_id,
+            correlation_id: command_id,
+            payload: payload.to_owned(),
+            ..older_booking("s-check")
+        }
+    };
+    let current = format!(r#"{{"seat":"A2","fan":"panda","booking_id":"{}"}}"#, Uuid::now_v7());
+    cqrsx
+        .journal()
+        .unwrap()
+        .persist::<Show>(&[older_booking("s-check"), later(2, 2, &current), later(3, 3, "{}")], None)
+        .await
+        .unwrap();
+    let check = cqrsx.check_journal::<Show>().await.unwrap();
+    let count = |event_version| FormatCount {
+        event_type: "seat_booked".into(),
+        event_version,
+        events: 1,
+    };
+    assert_eq!((check.aggregate_type, check.events, check.unreadable), ("show", 3, 1));
+    assert_eq!(check.formats, [count(1), count(2), count(3)]);
+    assert_eq!(
+        check.first_unreadable,
+        [UnreadableEvent {
+            aggregate_id: "s-check".into(),
+            sequence: 3,
+            event_type: "seat_booked".into(),
+            event_version: 3,
+            kind: "unknown_format",
+        }]
+    );
+    assert_eq!(
+        check.longest,
+        Some(LongestHistory {
+            aggregate_id: "s-check".into(),
+            events: 3
+        })
+    );
+    assert!(!check.is_readable());
+}
+
+/// The module of a view of the shows and nothing else: the type `Show` is named by the view alone.
+#[cfg(feature = "operation-utils")]
+fn halls_alone(_: &Setup) -> Result<Module, SetupError> {
+    Ok(Module::new("halls_alone").view::<Hall, Show>())
+}
+
+/// `check_journals` names every aggregate type once: the aggregates in the order of their registration, then the type
+/// that only a view names; a type named by an aggregate and by a view is one report.
+#[cfg(feature = "operation-utils")]
+#[tokio::test]
+async fn the_build_checks_the_journals_of_every_aggregate_type_it_names() {
+    let build = async |first: fn(&Setup) -> Result<Module, SetupError>, second: fn(&Setup) -> Result<Module, SetupError>| {
+        Cqrsx::from_lookup("SHOP", |_| None)
+            .event_store(InMemory)
+            .projections(InMemory)
+            .module(first)
+            .module(second)
+            .build()
+            .await
+            .unwrap()
+    };
+    let types = async |cqrsx: &Cqrsx| {
+        let checks = cqrsx.check_journals().await.unwrap();
+        checks
+            .iter()
+            .map(|check| (check.aggregate_type, check.events))
+            .collect::<Vec<_>>()
+    };
+    let cqrsx = build(box_office, wallets).await;
+    cqrsx
+        .journal()
+        .unwrap()
+        .persist::<Show>(&[older_booking("s-all")], None)
+        .await
+        .unwrap();
+    assert_eq!(
+        types(&cqrsx).await,
+        [(Show::TYPE, 1), (Wallet::TYPE, 0)],
+        "the show is named by its aggregate and its view, and checked once"
+    );
+    let cqrsx = build(wallets, halls_alone).await;
+    assert_eq!(
+        types(&cqrsx).await,
+        [(Wallet::TYPE, 0), (Show::TYPE, 0)],
+        "the show is named by its view alone"
+    );
 }
 
 /// A snapshot written by another release (its first half is `v1`, the code's is `v1;seat_booked.2`) is not used, though

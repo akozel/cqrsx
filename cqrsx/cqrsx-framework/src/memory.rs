@@ -21,7 +21,13 @@ use cqrsx_core::{
     view::View,
 };
 #[cfg(feature = "operation-utils")]
-use cqrsx_core::{domain::event::EventEnvelope, journal::AggregateStore};
+use cqrsx_core::{
+    domain::event::EventEnvelope,
+    journal::{
+        AggregateStore,
+        check::{JournalCheck, check_journal},
+    },
+};
 use std::{
     any::{Any, TypeId},
     collections::HashMap,
@@ -92,6 +98,12 @@ impl MemoryStores {
     #[cfg(feature = "operation-utils")]
     pub(crate) async fn history<A: Aggregate>(&self, id: &str) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
         EventSourcedStore::<_, A>::new(self.journal.clone()).load_events(id).await
+    }
+
+    /// The check of the whole journal of the aggregate type `A`.
+    #[cfg(feature = "operation-utils")]
+    pub(crate) async fn check_journal<A: Aggregate>(&self) -> Result<JournalCheck, PersistenceError> {
+        check_journal::<A>(&self.journal).await
     }
 
     /// The views' store; `None` when the builder chose no `projections(InMemory)`.

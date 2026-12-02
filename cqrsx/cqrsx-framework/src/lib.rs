@@ -61,6 +61,9 @@ pub struct Cqrsx {
     projection_observer: Option<ProjectionObserverFactory>,
     /// The executor of every aggregate type, by its type: an `Arc<stores::JournalExecutor<A>>`.
     journal_executors: HashMap<TypeId, Arc<dyn Any + Send + Sync>>,
+    /// The check of the journal of every aggregate type the modules name, each once, in the order of registration.
+    #[cfg(feature = "operation-utils")]
+    journal_checkers: Vec<operation_utils::JournalChecker>,
     executors: Executors,
     wakeups: HashMap<TypeId, CommitWakeup>,
     dispatcher: Option<Arc<TaskDispatcher<BoxedTaskAdapter>>>,

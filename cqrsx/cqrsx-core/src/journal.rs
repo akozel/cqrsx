@@ -1,4 +1,5 @@
 //! The aggregate store contract, persistence errors and repository-backed implementations.
+pub mod check;
 pub mod feed;
 pub mod repository;
 pub mod serialized_event;

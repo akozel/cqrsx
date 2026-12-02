@@ -7,7 +7,7 @@ use crate::{
 };
 use cqrsx_core::{
     domain::{aggregate::Aggregate, event::EventEnvelope},
-    journal::{PersistenceError, feed::Position, repository::EventRepository},
+    journal::{PersistenceError, check::JournalCheck, feed::Position, repository::EventRepository},
     projection::checkpoint::{CheckpointKey, CheckpointStore, RebuildReply},
     view::{
         View,
@@ -69,6 +69,24 @@ where
     }
 }
 
+/// The check of the journal of one aggregate type, its type erased: what an aggregate or a view of a module gives the
+/// framework so that [`Cqrsx::check_journals`] names every type once.
+#[derive(Clone, Copy)]
+pub(crate) struct JournalChecker {
+    pub(crate) aggregate_type: &'static str,
+    check: for<'a> fn(&'a Cqrsx) -> PersistenceFuture<'a, JournalCheck>,
+}
+
+impl JournalChecker {
+    /// The check of the journal of `A`.
+    pub(crate) fn of<A: Aggregate + 'static>() -> Self {
+        Self {
+            aggregate_type: A::TYPE,
+            check: |cqrsx| Box::pin(cqrsx.check_journal::<A>()),
+        }
+    }
+}
+
 impl Cqrsx {
     /// The task handlers of every module in one dispatcher, with their dependencies and the executors of every
     /// aggregate type; `None` without a task type.
@@ -80,6 +98,23 @@ impl Cqrsx {
     /// PostgreSQL through the pool of whole-history reads, without a statement timeout).
     pub async fn history<A: Aggregate>(&self, id: &A::Id) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
         self.stores.history::<A>(&id.to_string()).await
+    }
+
+    /// Whether this build reads the journal of `A`: every event of the type decoded once, on PostgreSQL through the
+    /// pool of whole-history reads, without a statement timeout. For a release pipeline: before a deploy by the new
+    /// build, before a rollback by the old one.
+    pub async fn check_journal<A: Aggregate>(&self) -> Result<JournalCheck, PersistenceError> {
+        self.stores.check_journal::<A>().await
+    }
+
+    /// The check of the journal of every aggregate type the build names, each once, in the order of
+    /// their registration: the aggregates of the modules and the aggregates of their views.
+    pub async fn check_journals(&self) -> Result<Vec<JournalCheck>, PersistenceError> {
+        let mut checks = Vec::with_capacity(self.journal_checkers.len());
+        for checker in &self.journal_checkers {
+            checks.push((checker.check)(self).await?);
+        }
+        Ok(checks)
     }
 }
 

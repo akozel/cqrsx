@@ -2,7 +2,7 @@
 
 **What.** On PostgreSQL the framework opens three pools: main, projection and history
 ([`cqrsx-framework/src/postgres.rs`](../../cqrsx/cqrsx-framework/src/postgres.rs)). Only the operations of the feature
-`operation-utils` read the history pool: `Cqrsx::history`, `Views::verify` and `Views::totals`. A framework built without
+`operation-utils` read the history pool: `Cqrsx::history`, `Cqrsx::check_journal` (and `check_journals`), `Views::verify` and `Views::totals`. A framework built without
 the feature still opens it, and the variable `DATABASE_HISTORY_POOL_SIZE` is read and described although it changes
 nothing. The field `RegisteredView.history_journal` of [`cqrsx-framework/src/views.rs`](../../cqrsx/cqrsx-framework/src/views.rs) carries
 `expect(dead_code)` in that build.

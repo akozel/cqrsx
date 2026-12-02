@@ -12,7 +12,7 @@ The repository has three parts: the documentation `doc/`, the library `cqrsx/` (
 the library below are relative to `cqrsx/`.
 
 - `cqrsx-core/src/domain` — aggregates, events, how a command decides, rejections.
-- `cqrsx-core/src/journal` — the aggregate store, event repositories, snapshots, feed, commit wake-up.
+- `cqrsx-core/src/journal` — the aggregate store, event repositories, snapshots, feed, commit wake-up, the check of a journal.
 - `cqrsx-core/src/command` — command execution: attempt, executor, locks, retry, causation, task planning.
 - `cqrsx-core/src/reactions.rs` — the tasks that follow each event of an aggregate.
 - `cqrsx-core/src/projection` — event handlers, projection checkpoints, the processor that feeds them from the journal.
