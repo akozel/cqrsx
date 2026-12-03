@@ -10,7 +10,7 @@ are in [`cqrsx-framework/tests/framework/modules.rs`](https://github.com/akozel/
 
 `#[derive(Event)]` and `#[event(name = "...", version = N)]` give a fact its persisted type and
 version. `#[derive(Events)]` delegates the aggregate's event enum to the single event in each variant.
-A later version of an event names the one before it, `#[event(name = "...", version = 2, previous = SeatBookedV1)]`; the step between the two is a `From<SeatBookedV1>` that the application writes, and the chain is checked when it compiles.
+A later version of an event names the one before it, `#[event(name = "...", version = 2, previous = SeatBookedV1)]`; the step between the two is a `From<SeatBookedV1>` that the application writes, and the chain is checked when it compiles. [An event changes](https://github.com/akozel/cqrsx/blob/main/doc/site/getting-started/events/versions.md) walks through a change step by step.
 
 ## Commands
 

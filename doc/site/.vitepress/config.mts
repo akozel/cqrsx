@@ -73,6 +73,7 @@ export default defineConfig({
           ]),
           chapter('Events', 'getting-started/events', [
             ['An event', 'event'],
+            ['An event changes', 'versions'],
             ['Testing', 'testing'],
           ]),
           chapter('Views and queries', 'getting-started/views-and-queries', [

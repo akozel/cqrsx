@@ -105,6 +105,8 @@ does. `assert_every_format_has_a_sample` demands a decoding sample of every form
 release. `assert_state_sample` checks that the events of such a history fold into the state a snapshot sample holds, which
 reads back as it was written.
 
+How a new version of an event is declared and its step checked is on the page [An event changes](https://github.com/akozel/cqrsx/blob/main/doc/site/getting-started/events/versions.md).
+
 ```
 # use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Event, Events}};
 # use serde::{Deserialize, Serialize};
