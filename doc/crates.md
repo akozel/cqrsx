@@ -34,6 +34,11 @@ cqrsx-core -> cqrsx-core [dev; feature test-utils]
 cqrsx-core -> cqrsx-framework
 cqrsx-core -> encore-backend
 cqrsx-core -> encore-backend [dev; feature test-utils]
+cqrsx-core -> event-versions-example [dev; feature test-utils]
+cqrsx-core -> release-1
+cqrsx-core -> release-1 [dev; feature test-utils]
+cqrsx-core -> release-2
+cqrsx-core -> release-2 [dev; feature test-utils]
 cqrsx-core -> ticketing-example
 cqrsx-core -> ticketing-example [dev; feature test-utils]
 cqrsx-fixtures -> cqrsx-core [dev]
@@ -41,6 +46,11 @@ cqrsx-fixtures -> cqrsx-framework [dev]
 cqrsx-framework -> cqrsx-framework [dev; no-default; feature test-utils]
 cqrsx-framework -> encore-backend [dev; feature projections-mongodb, axum, operation-utils, test-utils]
 cqrsx-framework -> encore-backend [feature projections-mongodb, axum, operation-utils]
+cqrsx-framework -> event-versions-example [dev; feature projections-postgres, operation-utils, test-utils]
+cqrsx-framework -> release-1 [dev; feature projections-postgres, operation-utils, test-utils]
+cqrsx-framework -> release-1 [feature projections-postgres, operation-utils]
+cqrsx-framework -> release-2 [dev; feature projections-postgres, operation-utils, test-utils]
+cqrsx-framework -> release-2 [feature projections-postgres, operation-utils]
 cqrsx-framework -> ticketing-example [dev; feature test-utils]
 cqrsx-framework -> ticketing-example [feature projections-mongodb, axum]
 cqrsx-macros -> cqrsx-core
