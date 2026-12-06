@@ -24,12 +24,14 @@ version of every variant.
 **A variant per event**, holding the event's own type.
 ```
 
-A variant holds the event itself:
+A variant holds the event itself. The box office first kept its prices in whole euros, and this is the first version
+of `SeatBooked`. The application now writes a second version, in cents; the next page,
+[An event changes](/getting-started/events/versions), shows how an event changes without rewriting the journal.
 
-```scene demo/ticketing-example/src/concert/domain/events/seat_booked.rs
-@show pub struct SeatBooked
+```scene demo/ticketing-example/src/concert/domain/events/seat_booked/v1.rs
+@show pub struct SeatBookedV1
 
-@line #[event(name = "SeatBooked"
+@line #[event(name = "SeatBooked", version = 1)]
 **A name and a version.** The journal keeps them with every event, so an old event can still be read.
 
 @line pub price: u32

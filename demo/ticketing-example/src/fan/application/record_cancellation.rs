@@ -16,11 +16,23 @@ use uuid::Uuid;
 /// What the box office asks of a fan's ledger after `BookingCancelled`: everything comes from that
 /// fact.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[task(name = "record_cancellation", version = 2)]
+pub struct RecordCancellationV2 {
+    pub booking_id: Uuid,
+    pub cancellation_id: Uuid,
+    pub fan_id: FanId,
+    /// The refund, in cents.
+    pub refund_cents: u64,
+}
+
+/// What the box office asked of a fan's ledger after `BookingCancelled` in release 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
 #[task(name = "record_cancellation", version = 1)]
 pub struct RecordCancellationV1 {
     pub booking_id: Uuid,
     pub cancellation_id: Uuid,
     pub fan_id: FanId,
+    /// The refund, in whole euros.
     pub refund: u32,
 }
 
@@ -28,13 +40,59 @@ pub struct RecordCancellationV1 {
 /// the task tries again after the pause of its policy. Anything else is answered as for every
 /// command of a task.
 #[task_handler]
-pub async fn record_cancellation(task: RecordCancellationV1, command: TaskCommand) -> TaskResult {
-    let cancel = FanCommand::RecordCancellation(RecordCancellation {
-        booking_id: task.booking_id,
-        cancellation_id: task.cancellation_id,
-        refund: task.refund,
-    });
-    match command.execute::<Fan>(&task.fan_id, cancel).await {
+pub async fn record_cancellation(task: RecordCancellationV2, command: TaskCommand) -> TaskResult {
+    let RecordCancellationV2 {
+        booking_id,
+        cancellation_id,
+        fan_id,
+        refund_cents,
+    } = task;
+    record(
+        fan_id,
+        RecordCancellation {
+            booking_id,
+            cancellation_id,
+            refund_cents,
+        },
+        command,
+    )
+    .await
+}
+
+/// Records the cancellation of a task of version 1: the refund in whole euros becomes cents. It
+/// stays registered while the queue may hold a task of version 1 (pending, in work, or failed and
+/// to be requeued): a task of a version without a handler stays pending and nothing reports it.
+#[task_handler]
+pub async fn record_cancellation_v1(
+    task: RecordCancellationV1,
+    command: TaskCommand,
+) -> TaskResult {
+    let RecordCancellationV1 {
+        booking_id,
+        cancellation_id,
+        fan_id,
+        refund,
+    } = task;
+    record(
+        fan_id,
+        RecordCancellation {
+            booking_id,
+            cancellation_id,
+            refund_cents: u64::from(refund) * 100,
+        },
+        command,
+    )
+    .await
+}
+
+/// What both versions share: a ticket the ledger does not know yet is retried later.
+async fn record(
+    fan_id: FanId,
+    cancellation: RecordCancellation,
+    command: TaskCommand,
+) -> TaskResult {
+    let cancel = FanCommand::RecordCancellation(cancellation);
+    match command.execute::<Fan>(&fan_id, cancel).await {
         Err(CommandError::Rejected(FanError::UnknownTicket { .. })) => {
             TaskResult::retry("unknown_ticket")
         }
@@ -57,6 +115,30 @@ mod tests {
     #[tokio::test]
     async fn a_cancellation_that_overtook_its_ticket_is_retried_later() {
         let ledgers = Arc::new(TestCommandExecutor::<Fan>::new(()));
+        let task = RecordCancellationV2 {
+            booking_id: Uuid::now_v7(),
+            cancellation_id: Uuid::now_v7(),
+            fan_id: "fox".parse().unwrap(),
+            refund_cents: 8_000,
+        };
+        let attempt = TaskAttempt::try_first(&task, json!({})).unwrap();
+        let executors = Executors::default()
+            .register::<Fan, _>(ledgers.clone())
+            .unwrap();
+        let answer = record_cancellation
+            .call(task, TaskCommand::new(&attempt, executors))
+            .await;
+        assert_eq!(answer, TaskResult::retry("unknown_ticket"));
+        assert!(
+            ledgers.take_published_tasks().is_empty(),
+            "a rejected command plans nothing"
+        );
+    }
+
+    /// The same for a task of version 1 that is still in the queue.
+    #[tokio::test]
+    async fn a_cancellation_of_version_1_that_overtook_its_ticket_is_retried_later() {
+        let ledgers = Arc::new(TestCommandExecutor::<Fan>::new(()));
         let task = RecordCancellationV1 {
             booking_id: Uuid::now_v7(),
             cancellation_id: Uuid::now_v7(),
@@ -67,7 +149,7 @@ mod tests {
         let executors = Executors::default()
             .register::<Fan, _>(ledgers.clone())
             .unwrap();
-        let answer = record_cancellation
+        let answer = record_cancellation_v1
             .call(task, TaskCommand::new(&attempt, executors))
             .await;
         assert_eq!(answer, TaskResult::retry("unknown_ticket"));

@@ -148,11 +148,11 @@ async fn the_views_answer_once_they_have_followed_the_journal() {
     );
     assert_eq!(
         hall["view"]["seats"],
-        json!({ "B4": { "fan_id": "fox", "price": 80 } })
+        json!({ "B4": { "fan_id": "fox", "price_cents": 8000 } })
     );
     assert_eq!(
-        (&hall["view"]["sold"], &hall["view"]["revenue"]),
-        (&json!(1), &json!(80))
+        (&hall["view"]["sold"], &hall["view"]["revenue_cents"]),
+        (&json!(1), &json!(8000))
     );
 
     let (status, wallet) = answer(&router, get("/api/fans/fox/wallet")).await;
@@ -161,8 +161,8 @@ async fn the_views_answer_once_they_have_followed_the_journal() {
         (
             &wallet["fan_id"],
             &wallet["view"]["active"],
-            &wallet["view"]["spent"]
+            &wallet["view"]["spent_cents"]
         ),
-        (&json!("fox"), &json!(1), &json!(80))
+        (&json!("fox"), &json!(1), &json!(8000))
     );
 }

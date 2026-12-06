@@ -72,7 +72,7 @@ pub fn booked(seat: &str, fan_id: &str, booking_id: Uuid) -> ConcertEvent {
         fan_id: fan(fan_id),
         fan_name: name(fan_id),
         booking_id,
-        price: seat.price,
+        price_cents: seat.price_cents,
     })
 }
 
@@ -97,7 +97,7 @@ pub fn cancelled(
         fan_id: fan(fan_id),
         booking_id,
         cancellation_id,
-        refund: seat.price,
+        refund_cents: seat.price_cents,
     })
 }
 

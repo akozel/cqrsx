@@ -13,12 +13,12 @@ process does, a step behind, until the test calls `catch_up`.
 
 ```scene demo/ticketing-example/src/concert/application/views/concert_hall.rs
 @show let view = hall(vec![
-@lines assert_eq!((view.sold, view.revenue), (2, 200));
+@lines assert_eq!((view.sold, view.revenue_cents), (2, Some(20_000)));
 
 @block let view = hall(vec![
 **Events in**: an announcement and two bookings, applied to an empty hall.
 
-@line assert_eq!((view.sold, view.revenue), (2, 200));
+@line assert_eq!((view.sold, view.revenue_cents), (2, Some(20_000)));
 **A document out**, with its totals.
 ```
 

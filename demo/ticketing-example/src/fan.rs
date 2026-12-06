@@ -8,9 +8,12 @@ pub mod presentation;
 use crate::{
     fan::{
         application::{
-            issue_refund::issue_refund, policies::Policies,
-            record_cancellation::record_cancellation, record_ticket::record_ticket,
-            send_e_ticket::send_e_ticket, views::fan_wallet::FanWalletView,
+            issue_refund::{issue_refund, issue_refund_v1},
+            policies::Policies,
+            record_cancellation::{record_cancellation, record_cancellation_v1},
+            record_ticket::{record_ticket, record_ticket_v1},
+            send_e_ticket::send_e_ticket,
+            views::fan_wallet::FanWalletView,
         },
         domain::Fan,
     },
@@ -29,9 +32,12 @@ pub fn module(setup: &Setup) -> Result<Module, SetupError> {
         .aggregate::<Fan>(())
         .provide(mailer)
         .task(record_ticket, policies.step)
+        .task(record_ticket_v1, policies.step)
         .task(record_cancellation, policies.step)
+        .task(record_cancellation_v1, policies.step)
         .task(send_e_ticket, policies.mail)
         .task(issue_refund, policies.mail)
+        .task(issue_refund_v1, policies.mail)
         .view::<FanWalletView, Fan>()
         .routes(presentation::http::routes()))
 }

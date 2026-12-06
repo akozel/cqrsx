@@ -24,13 +24,13 @@ pub struct ConcertInfo {
     pub date: NaiveDate,
 }
 
-/// A seat somebody holds: who, under which booking, and the price that was paid.
+/// A seat somebody holds: who, under which booking, and the price that was paid, in cents.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Booking {
     pub fan_id: FanId,
     pub fan_name: String,
     pub booking_id: Uuid,
-    pub price: u32,
+    pub price_cents: u64,
 }
 
 /// What the rules depend on besides the state. The history does not depend on it: loading a concert
@@ -79,6 +79,9 @@ impl Aggregate for Concert {
     type Rejection = ConcertError;
     type Rules = ConcertRules;
 
+    /// 2: the price of a booking is kept in cents.
+    const STATE_VERSION: i32 = 2;
+
     /// The state machine: how every fact changes the concert. Loading a concert from the journal
     /// calls only this.
     fn apply(&mut self, event: ConcertEvent) {
@@ -91,13 +94,13 @@ impl Aggregate for Concert {
                 fan_id,
                 fan_name,
                 booking_id,
-                price,
+                price_cents,
             }) => {
                 let booking = Booking {
                     fan_id,
                     fan_name,
                     booking_id,
-                    price,
+                    price_cents,
                 };
                 self.bookings.insert(seat, booking);
             }

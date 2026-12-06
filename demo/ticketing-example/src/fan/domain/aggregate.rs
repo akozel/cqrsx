@@ -22,7 +22,7 @@ pub enum TicketState {
 pub struct Ticket {
     pub concert_id: ConcertId,
     pub seat: SeatId,
-    pub price: u32,
+    pub price_cents: u64,
     pub state: TicketState,
 }
 
@@ -47,18 +47,21 @@ impl Aggregate for Fan {
     type Rejection = FanError;
     type Rules = ();
 
+    /// 2: the price of a ticket is kept in cents.
+    const STATE_VERSION: i32 = 2;
+
     fn apply(&mut self, event: FanEvent) {
         match event {
             FanEvent::TicketRecorded(TicketRecorded {
                 booking_id,
                 concert_id,
                 seat,
-                price,
+                price_cents,
             }) => {
                 let ticket = Ticket {
                     concert_id,
                     seat,
-                    price,
+                    price_cents,
                     state: TicketState::Active,
                 };
                 self.tickets.insert(booking_id, ticket);

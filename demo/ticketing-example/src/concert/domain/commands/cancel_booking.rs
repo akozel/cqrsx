@@ -44,7 +44,7 @@ impl Decide<Concert> for CancelBooking {
             fan_id,
             booking_id: booking.booking_id,
             cancellation_id,
-            refund: booking.price,
+            refund_cents: booking.price_cents,
         }))
     }
 }
@@ -52,10 +52,11 @@ impl Decide<Concert> for CancelBooking {
 #[cfg(test)]
 mod tests {
     use crate::concert::domain::{
-        Concert, ConcertError,
+        Concert, ConcertError, ConcertEvent,
+        events::BookingCancelled,
         test_support::{announced, booked, cancel, cancelled, rules, seat},
     };
-    use cqrsx_core::testing::framework::TestFramework;
+    use cqrsx_core::testing::{framework::TestFramework, stored::stored_event};
     use uuid::Uuid;
 
     #[test]
@@ -97,5 +98,37 @@ mod tests {
             .given(vec![announced(), booked("B4", "fox", Uuid::now_v7())])
             .when(cancel("B4", "panda", Uuid::now_v7()))
             .then_expect_error(&ConcertError::NotYourTicket);
+    }
+
+    /// A booking that release 1 stored is refunded in cents: the step of the event runs first.
+    #[test]
+    fn a_booking_of_version_1_is_refunded_in_cents() {
+        let (booking_id, cancellation_id) = (Uuid::now_v7(), Uuid::now_v7());
+        let history = vec![
+            stored_event::<ConcertEvent>(
+                "ConcertAnnounced",
+                1,
+                r#"{"artist":"Radiohead","city":"Tbilisi","date":"2026-11-21","capacity":40}"#,
+            )
+            .unwrap(),
+            stored_event::<ConcertEvent>(
+                "SeatBooked",
+                1,
+                &format!(
+                    r#"{{"seat":"B4","fan_id":"fox","fan_name":"Fox","booking_id":"{booking_id}","price":80}}"#
+                ),
+            )
+            .unwrap(),
+        ];
+        TestFramework::<Concert>::new(rules())
+            .given(history)
+            .when(cancel("B4", "fox", cancellation_id))
+            .then_expect_event(&ConcertEvent::BookingCancelled(BookingCancelled {
+                seat: seat("B4"),
+                fan_id: "fox".parse().unwrap(),
+                booking_id,
+                cancellation_id,
+                refund_cents: 8_000,
+            }));
     }
 }

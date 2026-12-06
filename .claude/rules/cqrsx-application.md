@@ -90,6 +90,12 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     old one is dropped later) or is rebuilt after the release (`request_rebuild`, then `verify`). A view that
     keeps its name and changed its shape stands with a `deserialization` failure until the rebuild is requested;
     until the rebuild ends, its documents mix both meanings and a query of a document not yet rebuilt fails.
+
+    A view whose field changes meaning gets a new field next to the old one and keeps its name. Both are optional
+    (`#[serde(default)]`, an `Option`), so a document of the old release still reads; `apply` writes only the new
+    field and moves the document it touches, which then holds the new field alone. A reader takes the new field
+    where a document has it and the old one elsewhere, until a rebuild moves the rest and a later release removes
+    the old field.
 25. A task that carries a value of a changed event gets a new version, and the handler of the old version stays
     registered while the outbox holds a task of that version that may still run (pending, in work, or failed and
     to be requeued): a task of a format without a handler stays pending and nothing reports it.

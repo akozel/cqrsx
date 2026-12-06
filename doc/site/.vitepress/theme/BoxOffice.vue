@@ -26,7 +26,7 @@ type Action = {
 
 const ROWS = ['A', 'B', 'C', 'D', 'E']
 const SEATS = [1, 2, 3, 4, 5, 6, 7, 8]
-const PRICE: Record<string, number> = { A: 120, B: 80, C: 80, D: 50, E: 50 }
+const PRICE: Record<string, string> = { A: '120', B: '80', C: '80', D: '50.90', E: '50.90' }
 // Two seats held by Panda, so that the hall is not empty after the first booking.
 const OTHERS = { A2: '🐼', C6: '🐼' }
 

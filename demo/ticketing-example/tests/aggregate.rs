@@ -102,6 +102,6 @@ async fn the_event_commits_together_with_the_task_that_follows_it() {
         .iter()
         .map(|task| task.format().to_string())
         .collect();
-    assert_eq!(planned, ["record_ticket v1"]);
+    assert_eq!(planned, ["record_ticket v2"]);
     assert_eq!(cqrsx.outbox().unwrap().tasks().len(), 1);
 }

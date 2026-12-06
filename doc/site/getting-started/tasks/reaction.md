@@ -27,18 +27,21 @@ nothing and calls nobody.
 A task is declared as data, with a name and a version, as an event is:
 
 ```scene demo/ticketing-example/src/fan/application/record_ticket.rs
-@lines Task)] .. pub struct RecordTicketV1 {
+@lines Task)] .. pub struct RecordTicketV2 {
 
-@line #[task(name = "record_ticket", version = 1)]
+@line #[task(name = "record_ticket", version = 2)]
 **Its name and version**: the queue keeps the task by them.
 ```
+
+The task carries the price, so it got version 2 together with the event; the handler of version 1 stays while the
+queue may still hold such a task ([An event changes](/getting-started/events/versions)).
 
 ## Committed with the event
 
 ```scene demo/ticketing-example/tests/aggregate.rs
-@lines assert_eq!(planned, ["record_ticket v1"]); .. cqrsx.outbox().unwrap().tasks().len(), 1
+@lines assert_eq!(planned, ["record_ticket v2"]); .. cqrsx.outbox().unwrap().tasks().len(), 1
 
-@line assert_eq!(planned, ["record_ticket v1"]);
+@line assert_eq!(planned, ["record_ticket v2"]);
 **Planned** by the reaction, in the answer of the command.
 
 @line cqrsx.outbox().unwrap().tasks().len(), 1

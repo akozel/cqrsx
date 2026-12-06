@@ -11,7 +11,7 @@ pub struct RecordTicket {
     pub booking_id: Uuid,
     pub concert_id: ConcertId,
     pub seat: SeatId,
-    pub price: u32,
+    pub price_cents: u64,
 }
 
 impl Decide<Fan> for RecordTicket {
@@ -23,7 +23,7 @@ impl Decide<Fan> for RecordTicket {
             booking_id: self.booking_id,
             concert_id: self.concert_id,
             seat: self.seat,
-            price: self.price,
+            price_cents: self.price_cents,
         }))
     }
 }
@@ -45,13 +45,13 @@ mod tests {
                 booking_id,
                 concert_id: concert_id.clone(),
                 seat: seat.id.clone(),
-                price: seat.price,
+                price_cents: seat.price_cents,
             }))
             .then_expect_event(&FanEvent::TicketRecorded(TicketRecorded {
                 booking_id,
                 concert_id,
                 seat: seat.id,
-                price: 80,
+                price_cents: 8_000,
             }));
     }
 }

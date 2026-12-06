@@ -50,7 +50,7 @@ impl Decide<Concert> for BookSeat {
             fan_id,
             fan_name,
             booking_id,
-            price: seat.price,
+            price_cents: seat.price_cents,
         }))
     }
 }

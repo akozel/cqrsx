@@ -8,7 +8,7 @@ use uuid::Uuid;
 pub struct RecordCancellation {
     pub booking_id: Uuid,
     pub cancellation_id: Uuid,
-    pub refund: u32,
+    pub refund_cents: u64,
 }
 
 impl Decide<Fan> for RecordCancellation {
@@ -16,7 +16,7 @@ impl Decide<Fan> for RecordCancellation {
         let RecordCancellation {
             booking_id,
             cancellation_id,
-            refund,
+            refund_cents,
         } = self;
         // Two tasks travel on their own: the cancellation may arrive before its ticket.
         let Some(ticket) = fan.tickets().get(&booking_id) else {
@@ -27,7 +27,7 @@ impl Decide<Fan> for RecordCancellation {
             cancellation_id,
             concert_id: ticket.concert_id.clone(),
             seat: ticket.seat.clone(),
-            refund,
+            refund_cents,
         }))
     }
 }
@@ -45,7 +45,7 @@ mod tests {
         FanCommand::RecordCancellation(RecordCancellation {
             booking_id,
             cancellation_id,
-            refund: 80,
+            refund_cents: 8_000,
         })
     }
 
@@ -58,7 +58,7 @@ mod tests {
             booking_id,
             concert_id: concert_id.clone(),
             seat: seat.clone(),
-            price: 80,
+            price_cents: 8_000,
         });
         TestFramework::<Fan>::new(())
             .given(vec![recorded])
@@ -68,7 +68,7 @@ mod tests {
                 cancellation_id,
                 concert_id,
                 seat,
-                refund: 80,
+                refund_cents: 8_000,
             }));
     }
 

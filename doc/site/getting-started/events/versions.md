@@ -11,10 +11,10 @@ turns the old event into the current one.
 
 <TermPath path="write" lit="event" />
 
-The box office kept its prices in whole euros, and a seat at 12.50 needs cents. The old version moves to a file of
+The box office kept its prices in whole euros, and a seat at 50.90 needs cents. The old version moves to a file of
 its own and is not touched again:
 
-```scene demo/event-versions-example/release-2/src/box_office/domain/events/seat_booked/v1.rs
+```scene demo/ticketing-example/src/concert/domain/events/seat_booked/v1.rs
 @show pub struct SeatBookedV1
 
 @line #[event(name = "SeatBooked", version = 1)]
@@ -26,7 +26,7 @@ its own and is not touched again:
 
 The current version names the version before it and says how an old event reads now:
 
-```scene demo/event-versions-example/release-2/src/box_office/domain/events/seat_booked.rs
+```scene demo/ticketing-example/src/concert/domain/events/seat_booked.rs
 @lines #[event(name = "SeatBooked", version = 2
 @show impl From<SeatBookedV1> for SeatBooked
 
@@ -44,10 +44,10 @@ A field with a default needs no new version when code that does not know the fie
 
 The step is checked on stored JSON, not on the code that wrote it:
 
-```scene demo/event-versions-example/release-2/src/box_office/domain/events.rs
+```scene demo/ticketing-example/tests/samples.rs
 @lines const SEAT_BOOKED_V1
 @lines const SEAT_BOOKED_V2
-@show fn every_stored_format_of_a_concert_has_a_sample
+@show fn every_format_of_the_concert_events_has_a_sample
 
 @line const SEAT_BOOKED_V1
 **A sample of every stored format**, as literal JSON, written once and never regenerated from the code.
@@ -58,5 +58,6 @@ The step is checked on stored JSON, not on the code that wrote it:
 
 The state of the aggregate, the views and the tasks that carry the changed value change with the event, and such a
 release has an order: section "An event changes" of `doc/typical_scenario.md` and rules 19-25 of
-`.claude/rules/cqrsx-application.md`. Guarantees G-40, G-41 and G-43 of `doc/guarantees.md`. The code of this page
-is `demo/event-versions-example`: the box office before the release and after it, side by side.
+`.claude/rules/cqrsx-application.md`. Guarantees G-40, G-41 and G-43 of `doc/guarantees.md`. The databases of the
+example start with the state the release before left, in euros (`db/`): the first load of a concert reads every old
+event through the step.

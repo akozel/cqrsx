@@ -16,7 +16,7 @@ follows the journal and keeps the view up to date.
 @lines impl View<Concert> for ConcertHallView .. match &envelope.payload {
 @lines ConcertEvent::SeatBooked(booked) => {
 @lines self.seats.insert(booked.seat.clone(), entry);
-@lines self.sold = .. self.revenue =
+@lines self.sold = .. self.revenue_cents = Some(
 
 @line pub struct ConcertHallView
 **The shape the screen wants**, not the shape of the aggregate.
@@ -27,8 +27,9 @@ follows the journal and keeps the view up to date.
 @block ConcertEvent::SeatBooked(booked) => {
 **One event at a time**, in the order of the journal: a booked seat enters the hall.
 
-@line self.sold = .. self.revenue =
-**Totals are recomputed** from the seats, never incremented.
+@line self.sold = .. self.revenue_cents = Some(
+**Totals are recomputed** from the seats, never incremented. The takings are kept in cents: the field in euros
+leaves a document an event touches ([An event changes](/getting-started/events/versions)).
 ```
 
 A line in the [module](/getting-started/configuration) registers the view:

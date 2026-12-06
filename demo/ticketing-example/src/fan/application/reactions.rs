@@ -1,7 +1,7 @@
 //! What follows each fact of a fan's ledger: the reactions of `Fan`. They finish the two chains the
 //! box office starts.
 use crate::fan::{
-    application::{issue_refund::IssueRefundV1, send_e_ticket::SendETicketV1},
+    application::{issue_refund::IssueRefundV2, send_e_ticket::SendETicketV1},
     domain::{Fan, FanEvent},
 };
 use cqrsx_core::reactions::{Decided, Reactions, Then};
@@ -12,7 +12,7 @@ impl Reactions for Fan {
         let fan_id = decided.aggregate_id;
         match decided.event {
             FanEvent::TicketRecorded(recorded) => then.task(SendETicketV1::of(fan_id, recorded)),
-            FanEvent::TicketCancelled(cancelled) => then.task(IssueRefundV1::of(fan_id, cancelled)),
+            FanEvent::TicketCancelled(cancelled) => then.task(IssueRefundV2::of(fan_id, cancelled)),
         }
     }
 }

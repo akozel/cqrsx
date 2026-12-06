@@ -69,8 +69,8 @@ async fn the_hall_is_the_fold_of_the_events_of_its_concert() {
     );
     assert_eq!(hall.view.artist, "Radiohead");
     assert_eq!(
-        (hall.view.capacity, hall.view.sold, hall.view.revenue),
-        (40, 1, 120)
+        (hall.view.capacity, hall.view.sold, hall.view.revenue_cents),
+        (40, 1, Some(12_000))
     );
     let holders: Vec<_> = hall
         .view

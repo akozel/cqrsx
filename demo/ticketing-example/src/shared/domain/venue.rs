@@ -1,5 +1,5 @@
 //! The hall every concert plays in: rows `A`–`E`, 8 seats each, and a seat costs what its row
-//! costs. Reference data, not events.
+//! costs, in cents. Reference data, not events.
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -18,11 +18,11 @@ impl fmt::Display for SeatId {
     }
 }
 
-/// A seat of the hall and what it costs today.
+/// A seat of the hall and what it costs today, in cents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seat {
     pub id: SeatId,
-    pub price: u32,
+    pub price_cents: u64,
 }
 
 /// The one hall shared by every concert.
@@ -44,15 +44,15 @@ impl Venue {
         if text.next().is_some() || !(1..=u32::from(SEATS_PER_ROW)).contains(&number) {
             return None;
         }
-        let price = match row {
-            'A' => 120,
-            'B' | 'C' => 80,
-            'D' | 'E' => 50,
+        let price_cents = match row {
+            'A' => 12_000,
+            'B' | 'C' => 8_000,
+            'D' | 'E' => 5_090,
             _ => return None,
         };
         Some(Seat {
             id: SeatId(format!("{row}{number}")),
-            price,
+            price_cents,
         })
     }
 
@@ -81,8 +81,11 @@ mod tests {
     fn a_seat_costs_what_its_row_costs() {
         assert_eq!(VENUE.capacity(), 40);
         assert_eq!(VENUE.seats().count(), 40);
-        let price = |seat: &str| VENUE.seat(seat).unwrap().price;
-        assert_eq!((price("A1"), price("C7"), price("E8")), (120, 80, 50));
+        let price = |seat: &str| VENUE.seat(seat).unwrap().price_cents;
+        assert_eq!(
+            (price("A1"), price("C7"), price("E8")),
+            (12_000, 8_000, 5_090)
+        );
         assert_eq!(
             serde_json::to_string(&VENUE.seat("e8").unwrap().id).unwrap(),
             "\"E8\""

@@ -15,7 +15,7 @@ command to another aggregate, or one effect outside: an e-mail.
 
 ```scene demo/ticketing-example/src/fan/application/record_ticket.rs
 @lines #[task_handler] .. pub async fn record_ticket(
-@lines command.execute::<Fan>(&fan_id, record).await.into()
+@show async fn record(
 
 @line pub async fn record_ticket(
 **The handler asks for what it needs**: the task, and a `TaskCommand` to run one command.

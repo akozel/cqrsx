@@ -54,7 +54,10 @@ async fn a_booked_seat_reaches_the_wallet_and_the_mailbox() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!((wallet.view.active, wallet.view.spent), (1, 80));
+    assert_eq!(
+        (wallet.view.active, wallet.view.spent_cents),
+        (1, Some(8_000))
+    );
 
     // The chain reads by its ids: the ledger's event continues the chain the booking started.
     let ledger = events::<Fan>(&cqrsx, &fan_id("fox")).await;
@@ -92,7 +95,7 @@ async fn a_cancelled_booking_is_refunded() {
         mailbox.subjects(),
         [
             "Your e-ticket: radiohead-2026-11-21, seat B4",
-            "Refund of 80 for radiohead-2026-11-21, seat B4"
+            "Refund of 80.00 EUR for radiohead-2026-11-21, seat B4"
         ]
     );
     cqrsx.catch_up().await.unwrap();
@@ -109,7 +112,7 @@ async fn a_cancelled_booking_is_refunded() {
         .map(|ticket| ticket.state)
         .collect();
     assert_eq!(states, [TicketState::Cancelled]);
-    assert_eq!((wallet.view.active, wallet.view.spent), (0, 0));
+    assert_eq!((wallet.view.active, wallet.view.spent_cents), (0, Some(0)));
     let hall = cqrsx
         .view::<ConcertHallView>()
         .get(&concert)

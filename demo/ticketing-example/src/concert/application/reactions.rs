@@ -10,7 +10,7 @@
 //! later.
 use crate::{
     concert::domain::{Concert, ConcertEvent},
-    fan::application::{record_cancellation::RecordCancellationV1, record_ticket::RecordTicketV1},
+    fan::application::{record_cancellation::RecordCancellationV2, record_ticket::RecordTicketV2},
 };
 use cqrsx_core::reactions::{Decided, Reactions, Then};
 
@@ -21,18 +21,18 @@ impl Reactions for Concert {
     fn react(decided: &Decided<'_, Self>, then: &mut Then) {
         match decided.event {
             ConcertEvent::ConcertAnnounced(_) => {}
-            ConcertEvent::SeatBooked(booked) => then.task(RecordTicketV1 {
+            ConcertEvent::SeatBooked(booked) => then.task(RecordTicketV2 {
                 booking_id: booked.booking_id,
                 concert_id: decided.aggregate_id.clone(),
                 seat: booked.seat.clone(),
-                price: booked.price,
+                price_cents: booked.price_cents,
                 fan_id: booked.fan_id.clone(),
             }),
-            ConcertEvent::BookingCancelled(cancelled) => then.task(RecordCancellationV1 {
+            ConcertEvent::BookingCancelled(cancelled) => then.task(RecordCancellationV2 {
                 booking_id: cancelled.booking_id,
                 cancellation_id: cancelled.cancellation_id,
                 fan_id: cancelled.fan_id.clone(),
-                refund: cancelled.refund,
+                refund_cents: cancelled.refund_cents,
             }),
         }
     }
