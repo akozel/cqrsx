@@ -256,7 +256,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [encore, ticketing-example, event-versions-example]
+        project: [encore, ticketing-example]
     defaults:
       run:
         working-directory: demo/${{ matrix.project }}

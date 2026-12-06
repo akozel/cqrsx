@@ -7,8 +7,7 @@ run and tested from its directory. Its `README.md` is its entry.
 | Project | What it shows |
 |---|---|
 | [`encore/`](encore/README.md) | Encore, an online box office for a concert hall with a UI: two aggregates and their rules, a chain of outbox tasks with retries, read models in MongoDB and their rebuild while the box office stays open, an X-ray of both databases, k6 load tests and chaos scenes |
-| [`ticketing-example/`](ticketing-example/README.md) | the box office as small as it gets, the application the documentation walks through: Encore's business logic without what only shows the architecture at work; an aggregate, a view and tasks added step by step, each step with a test in memory, then PostgreSQL, MongoDB and HTTP |
-| [`event-versions-example/`](event-versions-example/README.md) | one release that changes the meaning of an event, as two releases of a small box office side by side: event versions with their steps, the version of the state, a task of two versions, a view that is rebuilt, the check of a journal, and the rollout, mixed nodes and rollback on PostgreSQL |
+| [`ticketing-example/`](ticketing-example/README.md) | the box office as small as it gets, the application the documentation walks through: Encore's business logic without what only shows the architecture at work; an aggregate, a view and tasks added step by step, each step with a test in memory, then PostgreSQL, MongoDB and HTTP; one release that moves its prices from euros to cents, with the history of the release before in its database |
 
 ## What the projects share
 
