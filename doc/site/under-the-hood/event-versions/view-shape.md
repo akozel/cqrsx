@@ -9,21 +9,39 @@ pageClass: wide
 A draft of the chapter on event versions: how the engine behaves when an event changes, and why.
 :::
 
-What if a view keeps its name and its documents change shape? The view `concert_halls` of the example keeps one
-document per concert, with the seats sold and the revenue. Release 1 writes the revenue in whole euros:
-`"revenue":200` for two seats at 120 and 80. Release 2 writes it in cents, `"revenue_cents":20000` for the same seats. The documents
-that release 1 wrote no longer decode as the view's type of release 2, and the [view](/reference/view) stops until
-it is rebuilt.
+What if a view keeps its name and its documents must count in cents? The view `concert_halls` of the example keeps one
+document per concert, with the seats sold and the revenue. Release 1 left the document of `metallica` with
+`"revenue":240`, two seats at 120. Release 2 writes `"revenue_cents"`, so a document of release 1 has no such field.
+Unless the type of the view allows that, the [view](/reference/view) stops at the first such document.
+
+A **migration of a view** adds the new field beside the old one. A document moves to the new field as a whole when an
+event touches it. The reader takes the new field where it is set and the old one in the other documents. A rebuild
+moves the rest, and the next release drops the old field.
 
 A **rebuild** computes the documents of a view again from the journal, while commands go on writing. A view that
-changes takes one of two roads:
+changes takes one of three roads:
 
+- a **migration**: the documents of release 1 are read as they are, and the events move them one by one;
 - a **new name**: the new view is built from the start of the journal beside the old one, and the old one is dropped
   later;
 - the **same name and a rebuild** after the release, then `verify`, which folds the journal again and compares the
   result with the stored documents.
 
 <WhatIf scene="view-shape" />
+
+The first road in code. The document of release 1 reads, because `revenue_cents` has a default. When the booking
+of `D1` at 50.90 reaches it, the document holds `"revenue_cents":29090`, and `revenue` and `price` are gone:
+
+```scene demo/ticketing-example/src/concert/application/views/concert_hall.rs
+@lines pub sold: u32, .. pub revenue_cents: Option<u64>,
+@lines for seat in self.seats.values_mut() .. seat.price_cents.get_or_insert(
+
+@line #[serde(default, skip_serializing_if = "Option::is_none")] .. pub revenue_cents: Option<u64>,
+**A default lets a document of release 1 read.**
+
+@block for seat in self.seats.values_mut()
+**A document moves to cents when an event touches it; a rebuild moves the rest.**
+```
 
 A rebuild replaces a document without reading it:
 
@@ -47,8 +65,8 @@ A rebuild replaces a document without reading it:
 - **Outside a rebuild**, a document that does not decode is a failure and is never healed. Such a document is a
   defect to see, not to overwrite.
 - **A new meaning in the same shape** decodes well, and nothing notices it. If the view had kept `revenue` and
-  counted cents in it, the old documents would show euros as cents. So a rebuild or a new name is a rule of a
-  release, and `verify` shows the differences afterwards.
+  counted cents in it, the old documents would show euros as cents. So the new meaning gets a new field or a new
+  view name, or a rebuild, as a rule of a release, and `verify` shows the differences afterwards.
 - **A new name avoids the stop.** Nodes of the old release feed the old view while the new release builds the new
   one. The new view is complete once it has caught up with the journal.
 

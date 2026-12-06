@@ -25,7 +25,7 @@ column is what notices when the application forgets it or gets it wrong.
 | A step was wrong and is corrected | the fix, a raised `STATE_VERSION`, a rebuild of the views | the sample of the state |
 | The state's type or `apply` | a raised `STATE_VERSION` | the sample of the state |
 | A value type parses more strictly | not allowed: a value type may accept more values, never fewer | the check: old rows fail (`payload`) |
-| A view's shape or `apply` | a new name, or a rebuild and `verify` | the view's failure, for a shape; nothing, for a meaning |
+| A view's shape or `apply` | a new name; a field next to the old one, then a rebuild; or a rebuild and `verify` | the view's failure, for a shape; nothing, for a meaning |
 | A task's payload | a new task version, with the old handler kept | nothing: a task without a handler waits in silence |
 
 A new field with a default is safe only when code that ignores the field still decides right. For example, a

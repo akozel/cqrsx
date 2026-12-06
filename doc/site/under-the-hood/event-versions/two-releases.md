@@ -22,22 +22,22 @@ of version 1 only.
 A [task](/reference/task) that carries a changed value gets a version of its own, and the handler of the old version
 stays:
 
-```scene demo/event-versions-example/release-2/src/box_office/application/send_receipt.rs
-@lines #[task(name = "send_receipt", version = 2)]
-@lines #[task(name = "send_receipt", version = 1)]
-@lines pub async fn send_receipt_v1(task: SendReceiptV1, receipts: &Receipts) -> TaskResult {
+```scene demo/ticketing-example/src/fan/application/record_ticket.rs
+@lines #[task(name = "record_ticket", version = 2)]
+@lines #[task(name = "record_ticket", version = 1)]
+@lines pub async fn record_ticket_v1(
 @lines price_cents: u64::from(price) * 100,
 
-@line #[task(name = "send_receipt", version = 2)]
+@line #[task(name = "record_ticket", version = 2)]
 **The new version** carries cents. It is a type of its own, not a step: a task in the queue is never translated, and
 the handler of its own version runs it.
 
-@line pub async fn send_receipt_v1(
+@line pub async fn record_ticket_v1(
 **The handler of version 1 stays** while the queue may hold such a task: pending, in work, or failed and to be
 requeued.
 
 @line price_cents: u64::from(price) * 100,
-**The old task carries whole euros.** Its handler converts them and sends the same receipt as version 2.
+**The old task carries whole euros.** Its handler converts them and records the same ticket as version 2.
 ```
 
 - **What keeps the data right.**

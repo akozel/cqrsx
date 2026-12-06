@@ -20,24 +20,26 @@ build register. It decodes every event by the same call the readers use, and it 
 - the longest history.
 
 The build does not run the check by itself at start-up; the release runs it, as a command of the application. In
-the example that command is `release-2 check-journal`.
+the example that command is `cargo run -- check-journal`.
 
 <WhatIf scene="journal-check" />
 
-A rollback in the example, closed by one event of version 2. Release 2 announced the concert `r` and booked a seat
-in it, a `SeatBooked` of version 2. Then release 1 checks the journal:
+The example runs no rollback. In its test of release 2 the first command on `metallica` cancels `A1`: event 12, a
+`BookingCancelled` of version 2. Brought back after it, release 1 would report that event as
+`metallica #12 BookingCancelled v2: unknown_format`, a line of the form `<aggregate> #<event> <type> v<version>: <kind>`.
+The check is a mode of the example's process:
 
-```scene demo/event-versions-example/tests/rollback.rs
-@lines async fn a_rollback_after_the_first_event_of_the_new_version_is_closed
-@lines let checks = one.cqrsx.check_journals().await.unwrap();
-@lines assert!(journal_report(&checks).contains("r #2 SeatBooked v2: unknown_format"));
-@lines Err(CommandError::Unavailable)
+```scene demo/ticketing-example/src/main.rs
+@lines async fn check_journal() -> ExitCode {
+@lines match check_journals().await {
+@lines Ok(checks) => {
+@lines if all_readable(&checks) .. FailureCause::Defect.exit_code()
 
-@line let checks = one.cqrsx.check_journals()
-**The old build checks the journal** it would be rolled back onto.
+@line match check_journals().await
+**The release runs the check**: a mode of the application, not of the engine.
 
-@line contains("r #2 SeatBooked v2: unknown_format")
-**The report names the row**: the concert `r`, its event #2, the format and the kind of the failure.
+@line FailureCause::Defect.exit_code()
+**A journal the build cannot read ends with the code 70**: the code does not go out.
 ```
 
 Before the release:

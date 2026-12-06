@@ -16,11 +16,13 @@ The **format** of a stored [event](/reference/event) is its name and its version
 JSON. The **chain** of an event is its versions: each struct names the one before it (`previous`), and a **step**
 turns one version into the next.
 
-The chapter follows one change of `demo/event-versions-example`, a box office. A **release** is a version of the
+The chapter follows one change of `demo/ticketing-example`, a box office. A **release** is a version of the
 application's code that goes out, and its **build** is the program made of it. Release 1 keeps prices in whole euros:
-a seat in row B costs 80, and the event `SeatBooked`, version 1, is stored as `{"seat":"B4","fan":"fox","price":80}`. Release 2
-sells seats at 12.50, so it keeps prices in cents: its `SeatBooked` is version 2, `"price_cents":8000` for the same
-seat. The journal of a concert sold by both releases holds both versions.
+Dino's booking of seat A1 costs 120, and the event `SeatBooked`, version 1, is stored as
+`{"seat":"A1","fan_id":"dino",…,"price":120}`. Release 2 sells the rows D and E at 50.90, which whole euros cannot
+hold, so it keeps prices in cents: its `SeatBooked` is version 2, `"price_cents":12000` for the same seat. The
+databases of the example start with the state release 1 left (`db/`), so the journal of a concert sold by both
+releases holds both versions.
 
 <WhatIf scene="old-event" />
 
@@ -51,7 +53,7 @@ the error names the step to write.
   `None` for old rows.
 - **The rest of the code sees one version.** The variant `ConcertEvent::SeatBooked(SeatBooked)` does not change:
   `apply`, the views and `decide` know only the current struct, in cents.
-- **The compiler does not see the value.** It checks that a step exists, not that 80 euros become 8000 cents. A
+- **The compiler does not see the value.** It checks that a step exists, not that 120 euros become 12 000 cents. A
   wrong step or an edited old struct is caught only by **samples**: tests over literal JSON of every stored format
   ([An event changes](/getting-started/events/versions)).
 

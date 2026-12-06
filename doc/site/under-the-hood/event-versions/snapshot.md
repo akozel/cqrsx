@@ -10,12 +10,12 @@ A draft of the chapter on event versions: how the engine behaves when an event c
 :::
 
 What if release 1 computed the stored [snapshot](/under-the-hood/write-path/one-attempt) of a concert? The state of a
-concert keeps the price of every booking. Release 1 keeps it in whole euros, `"price":80`; release 2 keeps it in
-cents, `"price_cents":8000`. Release 2 must not take that state as its own.
+concert keeps the price of every booking. Release 1 keeps it in whole euros, `"price":120`; release 2 keeps it in
+cents, `"price_cents":12000`. Release 2 must not take that state as its own.
 
 In the example the field was renamed, so the JSON of release 1 would not even parse as the state of release 2. That
-is luck. If the field had kept the name `price` with the new meaning, the JSON would parse: 80 euros would read as
-80 cents, and a refund would be a hundred times too small, with no error.
+is luck. If the field had kept the name `price` with the new meaning, the JSON would parse: 120 euros would read as
+120 cents, and a refund would be a hundred times too small, with no error.
 
 The **format of a snapshot** says what code computed the snapshot, in two halves around `|`. The snapshot is refused
 by its format before its JSON is read.
@@ -27,20 +27,19 @@ by its format before its JSON is read.
 
 <WhatIf scene="snapshot-format" />
 
-The scenario tests of the example read these formats from the database, with the revision of the snapshot and the
-number of the event it was taken at:
+The test of the example's release starts from the snapshot of release 1 and expects the one of release 2:
 
-```scene demo/event-versions-example/tests/rollout.rs
-@lines Some(("v1|ConcertAnnounced.1;SeatBooked.1".to_owned(), 1, 2)),
-@lines "v2;BookingCancelled.2;SeatBooked.2|ConcertAnnounced.1;SeatBooked.1;BookingCancelled.2"
+```scene demo/ticketing-example/tests/release.rs
+@lines format: "v1|ConcertAnnounced.1;SeatBooked.1;BookingCancelled.1".into(),
+@lines "v2;BookingCancelled.2;SeatBooked.2|ConcertAnnounced.1;SeatBooked.1;BookingCancelled.1;BookingCancelled.2",
 
-@line Some(("v1|ConcertAnnounced.1;SeatBooked.1"
-**Release 1**: state version 1 and no event above version 1. The state folds an announcement and a booking, both
-of version 1.
+@line "v1|ConcertAnnounced.1;SeatBooked.1;BookingCancelled.1"
+**Release 1**: state version 1, no event above version 1; the state folds an announcement, bookings and
+cancellations, all of version 1.
 
 @line "v2;BookingCancelled.2;SeatBooked.2|
-**Release 2**: state version 2, and the two events that changed are at version 2. The state folds a booking of
-release 1 and a cancellation of release 2.
+**Release 2**: state version 2, the two changed events at version 2; the state folds the history of release 1 and a
+cancellation of release 2.
 ```
 
 - **The first half names the chains** because a new version may change what an old event means: release 2 reads
