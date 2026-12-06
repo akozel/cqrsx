@@ -10,14 +10,14 @@ use crate::{
     },
 };
 use cqrsx_core::{
-    task::Task,
+    task::task,
     worker::{TaskResult, context::TaskContext, task_handler},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// `Fan::TicketCancelled` → e-mail "💸 Refund" (step [`issue_refund`](super::issue_refund)).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "encore_issue_refund", version = 1)]
 pub struct IssueRefundV1 {
     pub cancellation_id: Uuid,

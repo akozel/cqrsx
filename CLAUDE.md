@@ -54,7 +54,8 @@ the library below are relative to `cqrsx/`.
   `log_fallback.rs` checks the logs without a `tracing` subscriber; `mongodb.rs` starts MongoDB, `journal_in_postgres`
   also PostgreSQL.
 - `cqrsx-core/tests` — integration tests of the core, in memory.
-- `cqrsx-macros` — the derive macros (`Event`, `Events`, `Command`, `Decide`, `Task`, `Rejection`) and `#[task_handler]`.
+- `cqrsx-macros` — the derive macros (`Events`, `Command`, `Decide`, `Rejection`) and the attributes `#[event]`, `#[task]`,
+  `#[task_handler]`.
 - `cqrsx-fixtures` — a dev-dependency of the crates' tests: PostgreSQL and MongoDB containers on leased ports, captured
   logs, isolated test processes.
 - `compose.yaml` — PostgreSQL for the local development of the library, with the schemas of `cqrsx-framework/sql`.

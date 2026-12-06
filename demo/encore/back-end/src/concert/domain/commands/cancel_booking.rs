@@ -11,8 +11,6 @@ use uuid::Uuid;
 pub struct CancelBooking {
     /// Raw seat text from the UI; the aggregate validates it (rule R3).
     pub seat: String,
-    /// The activity feed shows and filters a cancellation by its fan.
-    #[label]
     pub fan_id: FanId,
     pub cancellation_id: Uuid,
 }

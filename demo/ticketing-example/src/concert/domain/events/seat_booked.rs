@@ -5,11 +5,11 @@ pub mod v1;
 
 use self::v1::SeatBookedV1;
 use crate::shared::domain::{FanId, venue::SeatId};
-use cqrsx_core::domain::event::Event;
+use cqrsx_core::domain::event::event;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 pub struct SeatBooked {
     pub seat: SeatId,

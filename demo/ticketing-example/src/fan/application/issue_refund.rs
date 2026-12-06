@@ -7,14 +7,14 @@ use crate::{
     },
 };
 use cqrsx_core::{
-    task::Task,
+    task::task,
     worker::{TaskResult, task_handler},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The refund of a ticket the ledger cancelled.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "issue_refund", version = 2)]
 pub struct IssueRefundV2 {
     pub cancellation_id: Uuid,
@@ -55,7 +55,7 @@ impl IssueRefundV2 {
 }
 
 /// The refund of a ticket the ledger cancelled, as release 1 planned it.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "issue_refund", version = 1)]
 pub struct IssueRefundV1 {
     pub cancellation_id: Uuid,

@@ -11,7 +11,7 @@ use cqrsx_core::{
     domain::{
         aggregate::Aggregate,
         command::Decide,
-        event::{Event, EventEnvelope, Events},
+        event::{EventEnvelope, Events, event},
     },
     journal::{AggregateStore, repository::EventRepository, store::EventSourcedStore, wakeup::CommitWakeup},
     projection::{
@@ -448,11 +448,11 @@ async fn two_processors_share_one_checkpoint_one_works_the_other_waits() {
 }
 
 /// The delta of the next release of the code: version 2, `{"value": n}`; it reads the version before.
-#[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[event(name = "delta", version = 1)]
 struct DeltaV1(i32);
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[event(name = "delta", version = 2, previous = DeltaV1)]
 struct DeltaV2 {
     value: i32,

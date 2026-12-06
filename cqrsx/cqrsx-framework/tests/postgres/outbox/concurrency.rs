@@ -41,7 +41,7 @@ async fn stress_outbox_winners_publish_only_their_own_event_snapshot_and_task() 
                             value: value.to_string(),
                         })
                         .unwrap()
-                        .with_metadata(serde_json::from_value(json!({"writer":value})).unwrap());
+                        .with_metadata([("writer", value.to_string())]);
                         let snapshot = match mode {
                             0 => None,
                             1 => Some(SerializedSnapshot {

@@ -5,14 +5,14 @@ use crate::{
     shared::domain::{ConcertId, FanId, venue::SeatId},
 };
 use cqrsx_core::{
-    task::Task,
+    task::task,
     worker::{TaskResult, context::TaskCommand, task_handler},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// What the box office asks of a fan's ledger after `SeatBooked`: everything comes from that fact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "record_ticket", version = 2)]
 pub struct RecordTicketV2 {
     pub booking_id: Uuid,
@@ -24,7 +24,7 @@ pub struct RecordTicketV2 {
 }
 
 /// What the box office asked of a fan's ledger in release 1.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "record_ticket", version = 1)]
 pub struct RecordTicketV1 {
     pub booking_id: Uuid,

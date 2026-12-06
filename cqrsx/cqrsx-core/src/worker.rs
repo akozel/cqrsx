@@ -81,7 +81,7 @@ use std::{fmt, future::Future};
 /// use cqrsx_core::{
 ///     command::{CommandError, CommandExecutor, CommitReport, metadata::CommandMetadata},
 ///     domain::{aggregate::Aggregate, command::{CommandId, Decide}, event::Events, rejection::Rejection},
-///     task::{Task, attempt::TaskAttempt},
+///     task::{attempt::TaskAttempt, task},
 ///     worker::{
 ///         TaskHandler, TaskResult,
 ///         context::{Executors, TaskCommand, TaskContext},
@@ -92,7 +92,7 @@ use std::{fmt, future::Future};
 /// use serde::{Deserialize, Serialize};
 /// use std::{sync::Arc, time::Duration};
 ///
-/// #[derive(Serialize, Deserialize, Task)]
+/// #[derive(Serialize, Deserialize)]
 /// #[task(name = "send_e_ticket", version = 1)]
 /// struct SendETicket {
 ///     seat: String,
@@ -178,8 +178,8 @@ use std::{fmt, future::Future};
 ///
 /// ```compile_fail
 /// use cqrsx_core::worker::{TaskResult, task_handler};
-/// # #[derive(serde::Serialize, serde::Deserialize, cqrsx_core::task::Task)]
-/// # #[task(name = "ping", version = 1)]
+/// # #[derive(serde::Serialize, serde::Deserialize)]
+/// # #[cqrsx_core::task::task(name = "ping", version = 1)]
 /// # struct Ping {}
 /// #[task_handler]
 /// fn ping(task: Ping) -> TaskResult {
@@ -201,8 +201,8 @@ use std::{fmt, future::Future};
 ///
 /// ```compile_fail
 /// use cqrsx_core::worker::{TaskResult, task_handler};
-/// # #[derive(serde::Serialize, serde::Deserialize, cqrsx_core::task::Task)]
-/// # #[task(name = "ping", version = 1)]
+/// # #[derive(serde::Serialize, serde::Deserialize)]
+/// # #[cqrsx_core::task::task(name = "ping", version = 1)]
 /// # struct Ping {}
 /// #[task_handler]
 /// async fn ping(task: Ping, clock: std::time::Instant) -> TaskResult {

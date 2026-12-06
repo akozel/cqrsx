@@ -151,7 +151,7 @@ mod tests {
     use super::*;
     use crate::domain::{
         command::Decide,
-        event::{Event, Events},
+        event::{Events, event},
     };
     use serde::{Deserialize, Serialize};
     use std::{
@@ -170,14 +170,14 @@ mod tests {
             mod $release {
                 use super::*;
 
-                #[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+                #[derive(Debug, Clone, PartialEq, Deserialize)]
                 #[event(name = "Paid", version = 1)]
                 pub struct PaidV1 {
                     pub till: String,
                     pub amount: i64,
                 }
 
-                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
                 #[event(name = "Paid", version = 2, previous = PaidV1)]
                 pub struct Paid {
                     pub till: String,
@@ -193,7 +193,7 @@ mod tests {
                     }
                 }
 
-                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+                #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
                 #[event(name = "Refunded", version = 1)]
                 pub struct Refunded {
                     pub till: String,

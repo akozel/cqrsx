@@ -160,7 +160,7 @@ mod tests {
         domain::{
             aggregate::Aggregate,
             command::{CommandId, Decide},
-            event::{DecodeError, Event, EventFormat, Events, Step, Stored},
+            event::{DecodeError, EventFormat, Events, Step, Stored, event},
         },
         journal::{feed::FeedEntry, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
         memory::event_repository::MemoryEventRepository,
@@ -168,13 +168,13 @@ mod tests {
     use chrono::Utc;
     use std::sync::Mutex;
 
-    #[derive(Debug, Clone, PartialEq, serde::Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
     #[event(name = "seat_booked", version = 1)]
     struct SeatBookedV1 {
         seat: String,
     }
     /// The second version of the booking: its step panics on the seat `??`.
-    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     #[event(name = "seat_booked", version = 2, previous = SeatBookedV1)]
     struct SeatBooked {
         seat: String,
@@ -186,7 +186,7 @@ mod tests {
             Self { seat: v1.seat, row: 1 }
         }
     }
-    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
     #[event(name = "show_opened", version = 1)]
     struct ShowOpened {
         title: String,

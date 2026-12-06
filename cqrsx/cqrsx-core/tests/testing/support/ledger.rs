@@ -1,7 +1,7 @@
 use cqrsx_core::domain::{
     aggregate::Aggregate,
     command::Decide,
-    event::{Event, Events},
+    event::{Events, event},
 };
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
@@ -12,12 +12,12 @@ pub(crate) struct Ledger {
     pub history: Vec<i32>,
 }
 /// The delta as the ledger first stored it: `{"amount": n}`.
-#[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[event(name = "delta", version = 1)]
 pub(crate) struct DeltaV1 {
     pub amount: i32,
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[event(name = "delta", version = 2, previous = DeltaV1)]
 pub(crate) struct Delta(pub i32);
 impl From<DeltaV1> for Delta {

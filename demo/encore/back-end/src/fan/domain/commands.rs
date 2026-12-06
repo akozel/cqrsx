@@ -21,14 +21,14 @@ mod tests {
     use cqrsx_core::domain::command::Command;
     use uuid::Uuid;
 
-    /// The activity feed names a ledger's command by its type; its fan is the ledger's, not a label of the command.
+    /// The activity feed names a ledger's command by its type.
     #[test]
     fn every_ledger_command_reports_its_name() {
         let id = Uuid::now_v7();
         let reported = [record(id), cancel(id, Uuid::now_v7())]
             .iter()
-            .map(|command| (command.name(), command.labels()))
+            .map(Command::name)
             .collect::<Vec<_>>();
-        assert_eq!(reported, [("RecordTicket", vec![]), ("RecordCancellation", vec![])]);
+        assert_eq!(reported, ["RecordTicket", "RecordCancellation"]);
     }
 }

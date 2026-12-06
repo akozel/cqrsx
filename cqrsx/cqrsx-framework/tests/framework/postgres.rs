@@ -174,8 +174,8 @@ async fn book_and_follow_the_chain(cqrsx: &Cqrsx, outbox: &Outbox) {
 /// F5 over the rows of PostgreSQL: the chain of the booking `s-1` read back from the e-mail of fox, which the outbox keeps
 /// after its delivery, to the booking in the journal.
 async fn walk_the_chain_in(database: &Database) {
-    let tasks: Vec<(String, Uuid, serde_json::Value)> =
-        sqlx::query_as("SELECT task_type, id, metadata FROM transactional_outbox")
+    let tasks: Vec<(String, Uuid, serde_json::Value, serde_json::Value)> =
+        sqlx::query_as("SELECT task_type, id, payload, metadata FROM transactional_outbox")
             .fetch_all(&database.pool)
             .await
             .unwrap();
@@ -185,7 +185,12 @@ async fn walk_the_chain_in(database: &Database) {
         .unwrap();
     let tasks: Vec<TaskRow> = tasks
         .into_iter()
-        .map(|(task_type, id, metadata)| TaskRow { task_type, id, metadata })
+        .map(|(task_type, id, payload, metadata)| TaskRow {
+            task_type,
+            id,
+            payload,
+            metadata,
+        })
         .collect();
     let events: Vec<EventRow> = events
         .into_iter()

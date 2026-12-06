@@ -450,30 +450,29 @@ async fn the_command_endpoint_answers_in_its_shapes_and_the_feed_logs_every_comm
             entry(
                 "command.accepted",
                 json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c1, "correlation_id": c1,
-                        "command_type": "AnnounceConcert", "fan_id": null, "tasks": [] })
+                        "command_type": "AnnounceConcert", "tasks": [] })
             ),
             entry(
                 "command.accepted",
                 json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c2, "correlation_id": c2,
-                        "command_type": "BookSeat", "fan_id": "fox",
+                        "command_type": "BookSeat",
                         "tasks": ["encore_record_ticket v1"] })
             ),
             entry(
                 "command.duplicate",
                 json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c2, "correlation_id": c2,
-                        "command_type": "BookSeat", "fan_id": "fox", "sequence": 2 })
+                        "command_type": "BookSeat", "sequence": 2 })
             ),
             entry(
                 "command.rejected",
                 json!({ "aggregate_type": "Concert", "aggregate_id": "http-2026", "command_id": c3, "correlation_id": c3,
-                        "command_type": "BookSeat", "fan_id": "panda", "code": "seat_taken",
+                        "command_type": "BookSeat", "code": "seat_taken",
                         "params": { "seat": "A1", "by": "Fox" } })
             ),
             entry(
                 "command.accepted",
                 json!({ "aggregate_type": "Fan", "aggregate_id": "fox:http-2026", "command_id": step.0,
-                        "correlation_id": c2, "command_type": "RecordTicket",
-                        "fan_id": "fox", "tasks": ["encore_send_e_ticket v1"] })
+                        "correlation_id": c2, "command_type": "RecordTicket", "tasks": ["encore_send_e_ticket v1"] })
             ),
         ]
     );

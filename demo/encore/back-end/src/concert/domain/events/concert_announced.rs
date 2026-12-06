@@ -1,9 +1,9 @@
 //! Fact: a concert is open for booking. Read models start the seat map from it.
 use chrono::NaiveDate;
-use cqrsx_core::domain::event::Event;
+use cqrsx_core::domain::event::event;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[event(name = "ConcertAnnounced", version = 1)]
 pub struct ConcertAnnounced {
     pub artist: String,

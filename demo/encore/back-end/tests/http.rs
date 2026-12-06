@@ -483,7 +483,7 @@ async fn the_same_idempotency_key_after_the_snapshot_passed_its_event_is_still_a
         duplicates,
         [
             json!({ "aggregate_type": "Concert", "aggregate_id": "c-1", "command_id": key, "correlation_id": key,
-                 "command_type": "BookSeat", "fan_id": "fox", "sequence": 2 })
+                 "command_type": "BookSeat", "sequence": 2 })
         ]
     );
 }

@@ -35,9 +35,9 @@ in the fan's wallet, a second task mails it, and the hall view catches up. It ru
 
 ```rust
 use cqrsx_core::{
-    domain::{aggregate::Aggregate, command::{Command, CommandId, Decide}, event::{Event, EventEnvelope, Events}, rejection::Rejection},
+    domain::{aggregate::Aggregate, command::{Command, CommandId, Decide}, event::{EventEnvelope, Events, event}, rejection::Rejection},
     reactions::{Decided, Reactions, Then},
-    task::{Task, policy::{RetryPause, TaskPolicy}},
+    task::{policy::{RetryPause, TaskPolicy}, task},
     view::View,
     worker::{TaskResult, context::TaskCommand, task_handler},
 };
@@ -56,7 +56,7 @@ struct Show {
     seats: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[event(name = "seat_booked", version = 1)]
 struct SeatBooked {
     seat: String,
@@ -73,7 +73,6 @@ enum ShowEvent {
 #[derive(Clone, Debug, Command)]
 struct BookSeat {
     seat: String,
-    #[label]
     fan: String,
     booking_id: Uuid,
 }
@@ -127,7 +126,7 @@ struct Wallet {
     tickets: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[event(name = "ticket_recorded", version = 1)]
 struct TicketRecorded {
     seat: String,
@@ -171,11 +170,11 @@ impl Decide<Wallet> for Record {
     }
 }
 
-/// A recorded ticket is mailed to its fan.
+/// A recorded ticket is mailed to its fan; the metadata of the task names the template of the letter.
 impl Reactions for Wallet {
     fn react(decided: &Decided<'_, Self>, then: &mut Then) {
         match decided.event {
-            WalletEvent::TicketRecorded(recorded) => then.task(MailTicket {
+            WalletEvent::TicketRecorded(recorded) => then.with_metadata([("template", "ticket")]).task(MailTicket {
                 to: decided.aggregate_id.clone(),
                 seat: recorded.seat.clone(),
             }),
@@ -184,7 +183,7 @@ impl Reactions for Wallet {
 }
 
 /// The step of the chain: the ticket goes into the fan's wallet.
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "record_ticket", version = 1)]
 struct RecordTicket {
     fan: String,
@@ -197,11 +196,10 @@ async fn record_ticket(task: RecordTicket, command: TaskCommand) -> TaskResult {
     command.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await.into()
 }
 
-/// The e-mail of a ticket, to the fan its label names.
-#[derive(Debug, Serialize, Deserialize, Task)]
+/// The e-mail of a ticket to a fan.
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "mail_ticket", version = 1)]
 struct MailTicket {
-    #[label]
     to: String,
     seat: String,
 }
@@ -288,7 +286,9 @@ A command enters through `Cqrsx::execute::<A>(&id, command_id, command)`: the en
 id of the command (from a header, the body of a request or its own generator, `CommandId::generate()`). The command
 starts a chain, so its correlation id is its own id, and every event it commits stores the command id, the correlation
 id and the time it was written. `cqrsx.with_metadata([("trace_id", trace_id)]).execute::<A>(..)` also stores the
-application's metadata with each of those events; the framework neither reads it nor names its keys.
+application's metadata with each of those events; the framework neither reads it nor names its keys. A task gets
+metadata the same way, in the reaction that plans it: `then.with_metadata([("template", "ticket")]).task(..)` keeps
+the entries next to the task's body, where its handler reads them with `ctx.attempt().metadata()`.
 
 ## Running on PostgreSQL
 

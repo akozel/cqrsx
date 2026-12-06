@@ -1,4 +1,4 @@
-//! What a command is to the domain: its id ([`CommandId`]), what is known of it ([`Command`], [`Label`]) and how it
+//! What a command is to the domain: its id ([`CommandId`]), the name it is reported by ([`Command`]) and how it
 //! decides ([`Decide`]).
 use crate::domain::aggregate::Aggregate;
 pub use cqrsx_macros::{Command, Decide};
@@ -47,69 +47,32 @@ impl fmt::Display for CommandId {
     }
 }
 
-/// What is known of a command besides its decision: what an observer reports it by. `#[derive(Command)]` implements it
-/// on a command type and on the aggregate's enum of commands, by the variant's type; the core does not read it. A command
-/// does not know its own id ([`CommandId`]): the entry point gives it when it starts the chain.
-///
-/// - [`name`](Self::name): the command type's name, `"CancelBooking"`.
-/// - [`labels`](Self::labels): the fields marked `#[label]`, in field order, each as its name and its `Display`; what
-///   an activity feed shows and filters a command by.
+/// The name an observer reports a command by. `#[derive(Command)]` implements it on a command type and on the
+/// aggregate's enum of commands, by the variant's type; the core does not read it. A command does not know its own id
+/// ([`CommandId`]): the entry point gives it when it starts the chain. What an application says of a command besides
+/// its fields travels as the command's metadata, which an observer gets with the command.
 ///
 /// ```
-/// use cqrsx_core::domain::command::{Command, Decide, Label};
+/// use cqrsx_core::domain::command::Command;
 ///
 /// #[derive(Command)]
 /// struct CancelBooking {
 ///     seat: String,
-///     #[label]
 ///     fan_id: String,
-///     #[label]
-///     reason: u8,
 /// }
 ///
 /// #[derive(Command)]
-/// struct AnnounceConcert {
-///     artist: String,
-/// }
-///
-/// let cancel = CancelBooking { seat: "B4".into(), fan_id: "fox".into(), reason: 2 };
-/// assert_eq!(cancel.name(), "CancelBooking");
-/// assert_eq!(
-///     cancel.labels(),
-///     [
-///         Label { name: "fan_id", value: "fox".to_owned() },
-///         Label { name: "reason", value: "2".to_owned() },
-///     ]
-/// );
-/// let announce = AnnounceConcert { artist: "Radiohead".into() };
-/// assert_eq!((announce.name(), announce.labels()), ("AnnounceConcert", vec![]));
-/// ```
-///
-/// On an enum of commands the derive delegates to the variants, so the attributes belong to their structs:
-///
-/// ```compile_fail
-/// #[derive(cqrsx_core::domain::command::Command)]
-/// struct BookSeat;
-/// #[derive(cqrsx_core::domain::command::Command)]
 /// enum ConcertCommand {
-///     BookSeat(#[label] BookSeat),
+///     CancelBooking(CancelBooking),
 /// }
+///
+/// let cancel = CancelBooking { seat: "B4".into(), fan_id: "fox".into() };
+/// assert_eq!(cancel.name(), "CancelBooking");
+/// assert_eq!(ConcertCommand::CancelBooking(cancel).name(), "CancelBooking");
 /// ```
 pub trait Command {
     /// The name of the command's type.
     fn name(&self) -> &'static str;
-
-    /// The labels of the command in field order (`#[label]`); none by default.
-    fn labels(&self) -> Vec<Label> {
-        Vec::new()
-    }
-}
-
-/// A labelled field of a command (`#[label]`): its name and its value as its `Display` writes it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Label {
-    pub name: &'static str,
-    pub value: String,
 }
 
 /// The rules of a command: what it decides on the committed state of its aggregate `A`, with the aggregate's
@@ -336,7 +299,7 @@ mod tests {
     struct Ping;
 
     #[test]
-    fn a_command_info_derived_inside_the_core_has_no_labels_unless_it_says_so() {
-        assert_eq!((Ping.name(), Ping.labels()), ("Ping", vec![]));
+    fn a_command_derived_inside_the_core_reports_its_name() {
+        assert_eq!(Ping.name(), "Ping");
     }
 }

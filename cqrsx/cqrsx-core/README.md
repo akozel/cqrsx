@@ -108,16 +108,16 @@ reads back as it was written.
 How a new version of an event is declared and its step checked is on the page [An event changes](https://github.com/akozel/cqrsx/blob/main/doc/site/getting-started/events/versions.md).
 
 ```
-# use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Event, Events}};
+# use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Events, event}};
 # use serde::{Deserialize, Serialize};
 # use std::{collections::BTreeMap, convert::Infallible};
-# #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+# #[derive(Clone, Debug, PartialEq, Deserialize)]
 # #[event(name = "SeatBooked", version = 1)]
 # struct SeatBookedV1 {
 #     seat: String,
 #     price: u32,
 # }
-# #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+# #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 # struct SeatBooked {
 #     seat: String,
@@ -171,7 +171,7 @@ assert_state_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"boo
 ## Crates
 
 The core has one feature, `test-utils` (the stores in memory and the test tools, for tests), and does not know a database.
-The framework, which holds the PostgreSQL and MongoDB stores as modules behind features, and the derive macros are crates
+The framework, which holds the PostgreSQL and MongoDB stores as modules behind features, and the macros are crates
 of their own:
 [Crates and their boundaries](https://github.com/akozel/cqrsx/blob/main/doc/crates.md).
 

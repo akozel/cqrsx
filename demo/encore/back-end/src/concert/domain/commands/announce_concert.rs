@@ -7,7 +7,7 @@ use crate::{
 use chrono::NaiveDate;
 use cqrsx_core::domain::command::{Command, Decide};
 
-/// The organiser's concert: nobody's, so it has no label for the activity feed.
+/// The organiser's concert.
 #[derive(Debug, Clone, PartialEq, Eq, Command)]
 pub struct AnnounceConcert {
     pub artist: String,

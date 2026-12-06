@@ -751,12 +751,12 @@ fn step<P: Task + Serialize>(payload: &P, cause: CommandId) -> CommandMetadata {
 }
 
 /// A `command.*` entry as the feed shows it: `kind`, the aggregate (type and id), the ids of the command and of its chain,
-/// the command (type and fan) and the fields of its outcome.
+/// the type of the command and the fields of its outcome.
 fn command_entry(
     kind: &str,
     aggregate: (&str, &str),
     ids: (CommandId, CommandId),
-    command: (&str, Value),
+    command_type: &str,
     outcome: Value,
 ) -> (String, Value) {
     let mut fields = json!({
@@ -764,8 +764,7 @@ fn command_entry(
         "aggregate_id": aggregate.1,
         "command_id": ids.0,
         "correlation_id": ids.1,
-        "command_type": command.0,
-        "fan_id": command.1,
+        "command_type": command_type,
     });
     if let (Value::Object(fields), Value::Object(outcome)) = (&mut fields, outcome) {
         fields.extend(outcome);
@@ -774,8 +773,7 @@ fn command_entry(
 }
 
 /// Every outcome of a command of both aggregates, and the values of its entry: accepted with and without tasks, a
-/// repeated command id, rejected with its code and params, a conflict, an unreachable store, a refused lock; a fan from
-/// the command's label, from the ledger's id, nobody's.
+/// repeated command id, rejected with its code and params, a conflict, an unreachable store, a refused lock.
 #[tokio::test(start_paused = true)]
 async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates() {
     let activity = Arc::new(ActivityHub::new(64, 64));
@@ -877,91 +875,85 @@ async fn command_entries_carry_their_values_on_every_outcome_of_both_aggregates(
                 "command.accepted",
                 box_office,
                 (seed, seed),
-                ("AnnounceConcert", Value::Null),
+                "AnnounceConcert",
                 json!({ "tasks": [] })
             ),
             command_entry(
                 "command.accepted",
                 box_office,
                 (booking, booking),
-                ("BookSeat", json!("fox")),
+                "BookSeat",
                 json!({ "tasks": ["encore_record_ticket v1"] })
             ),
             command_entry(
                 "command.duplicate",
                 box_office,
                 (booking, booking),
-                ("BookSeat", json!("fox")),
+                "BookSeat",
                 json!({ "sequence": 2 })
             ),
             command_entry(
                 "command.rejected",
                 box_office,
                 (taken, taken),
-                ("BookSeat", json!("panda")),
+                "BookSeat",
                 json!({ "code": "seat_taken", "params": { "seat": "A1", "by": "FOX" } })
             ),
             command_entry(
                 "command.accepted",
                 box_office,
                 (cancellation, cancellation),
-                ("CancelBooking", json!("fox")),
+                "CancelBooking",
                 json!({ "tasks": ["encore_record_cancellation v1"] })
             ),
             command_entry(
                 "command.rejected",
                 box_office,
                 (not_booked, not_booked),
-                ("CancelBooking", json!("panda")),
+                "CancelBooking",
                 json!({ "code": "seat_not_booked", "params": { "seat": "A1" } })
             ),
             command_entry(
                 "command.failed",
                 box_office,
                 (conflict, conflict),
-                ("BookSeat", json!("fox")),
+                "BookSeat",
                 json!({ "outcome": "conflict", "message": "concurrent change; retries exhausted" })
             ),
             command_entry(
                 "command.failed",
                 box_office,
                 (unreachable, unreachable),
-                ("CancelBooking", json!("owl")),
+                "CancelBooking",
                 unavailable.clone()
             ),
-            command_entry(
-                "command.failed",
-                box_office,
-                (refused, refused),
-                ("BookSeat", json!("dog")),
-                unavailable
-            ),
+            command_entry("command.failed", box_office, (refused, refused), "BookSeat", unavailable),
             command_entry(
                 "command.accepted",
                 box_office,
                 (holding, holding),
-                ("BookSeat", json!("cat")),
+                "BookSeat",
                 json!({ "tasks": ["encore_record_ticket v1"] })
             ),
             command_entry(
                 "command.accepted",
                 ledger,
                 (recorded, booking),
-                ("RecordTicket", json!("fox")),
+                "RecordTicket",
                 json!({ "tasks": ["encore_send_e_ticket v1"] })
             ),
             command_entry(
                 "command.duplicate",
                 ledger,
                 (recorded, booking),
-                ("RecordTicket", json!("fox")),
+                "RecordTicket",
                 json!({ "sequence": 1 })
             ),
             command_entry(
                 "command.accepted",
                 ledger,
                 (refunded, cancellation),
-                ("RecordCancellation", json!("fox")),
+                "RecordCancellation",
                 json!({ "tasks": ["encore_issue_refund v1"] })
             ),
         ]

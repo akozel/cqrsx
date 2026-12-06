@@ -7,7 +7,7 @@ use crate::{
 };
 use cqrsx_core::{
     command::CommandError,
-    task::Task,
+    task::task,
     worker::{TaskResult, context::TaskCommand, task_handler},
 };
 use serde::{Deserialize, Serialize};
@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 /// What the box office asks of a fan's ledger after `BookingCancelled`: everything comes from that
 /// fact.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "record_cancellation", version = 2)]
 pub struct RecordCancellationV2 {
     pub booking_id: Uuid,
@@ -26,7 +26,7 @@ pub struct RecordCancellationV2 {
 }
 
 /// What the box office asked of a fan's ledger after `BookingCancelled` in release 1.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "record_cancellation", version = 1)]
 pub struct RecordCancellationV1 {
     pub booking_id: Uuid,

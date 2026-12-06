@@ -151,10 +151,9 @@ mod tests {
         use serde_json::{Value, json};
         use uuid::Uuid;
 
-        /// What the activity feed names every command of the box office by: its type and the fan it is for, accepted
-        /// or rejected; an announcement is nobody's.
+        /// What the activity feed names every command of the box office by: its type, accepted or rejected.
         #[tokio::test]
-        async fn every_command_is_logged_with_its_type_and_its_fan() {
+        async fn every_command_is_logged_with_its_type() {
             let h = harness(store_in_memory());
             h.execute(&concert_id(), CommandId::generate(), announce()).await.unwrap();
             h.execute(&concert_id(), CommandId::generate(), book("A1", "fox", Uuid::now_v7()))
@@ -167,24 +166,18 @@ mod tests {
             h.execute(&concert_id(), CommandId::generate(), cancel("A1", "fox", Uuid::now_v7()))
                 .await
                 .unwrap();
-            let logged: Vec<(String, Value, Value)> = h
+            let logged: Vec<(String, Value)> = h
                 .activity()
                 .iter()
-                .map(|entry| {
-                    (
-                        entry.kind.clone(),
-                        entry.fields["command_type"].clone(),
-                        entry.fields["fan_id"].clone(),
-                    )
-                })
+                .map(|entry| (entry.kind.clone(), entry.fields["command_type"].clone()))
                 .collect();
             assert_eq!(
                 logged,
                 [
-                    ("command.accepted".to_owned(), json!("AnnounceConcert"), Value::Null),
-                    ("command.accepted".to_owned(), json!("BookSeat"), json!("fox")),
-                    ("command.rejected".to_owned(), json!("BookSeat"), json!("panda")),
-                    ("command.accepted".to_owned(), json!("CancelBooking"), json!("fox")),
+                    ("command.accepted".to_owned(), json!("AnnounceConcert")),
+                    ("command.accepted".to_owned(), json!("BookSeat")),
+                    ("command.rejected".to_owned(), json!("BookSeat")),
+                    ("command.accepted".to_owned(), json!("CancelBooking")),
                 ]
             );
         }
@@ -201,7 +194,6 @@ mod tests {
             assert_eq!(log[0].kind, "command.accepted");
             assert_eq!(log[0].fields["aggregate_type"], "Concert");
             assert_eq!(log[0].fields["command_type"], "AnnounceConcert");
-            assert_eq!(log[0].fields["fan_id"], serde_json::Value::Null);
         }
 
         #[tokio::test]

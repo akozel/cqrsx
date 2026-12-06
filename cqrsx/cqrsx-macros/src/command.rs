@@ -1,16 +1,14 @@
-//! `#[derive(Command)]`: what an observer knows of one command besides its decision, of a struct or, by delegation, of
-//! an aggregate's enum of commands; `#[derive(Decide)]`: that enum routed to the decision of each variant's type.
-use crate::attribute::marked;
+//! `#[derive(Command)]`: the name an observer reports a command by, of a struct or, by delegation, of an aggregate's
+//! enum of commands; `#[derive(Decide)]`: that enum routed to the decision of each variant's type.
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Data, DataEnum, DeriveInput, Error, Fields, Ident, LitStr, Type, ext::IdentExt, parse_quote};
 
-/// `impl ::cqrsx_core::domain::command::Command` for a struct: the type's name and the fields `#[label]`, in field order,
-/// each as its name and its `Display`; for an enum whose every variant carries one command type, the same two by
-/// delegation to the variant's type.
+/// `impl ::cqrsx_core::domain::command::Command` for a struct: the type's name; for an enum whose every variant carries
+/// one command type, the name of the variant's type, by delegation.
 pub(crate) fn expand_command(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let data = match &input.data {
-        Data::Struct(data) => data,
+    match &input.data {
+        Data::Struct(_) => {}
         Data::Enum(data) => return expand_command_enum(input, data),
         Data::Union(_) => {
             return Err(Error::new_spanned(
@@ -18,20 +16,7 @@ pub(crate) fn expand_command(input: &DeriveInput) -> syn::Result<TokenStream> {
                 "`#[derive(Command)]` goes on a struct or an enum of command types",
             ));
         }
-    };
-    let mut labels = Vec::new();
-    for field in &data.fields {
-        let Some(attribute) = marked(&field.attrs, "label")? else {
-            continue;
-        };
-        let Some(name) = &field.ident else {
-            return Err(Error::new_spanned(attribute, "`#[label]` needs a named field"));
-        };
-        labels.push((LitStr::new(&name.unraw().to_string(), name.span()), name));
     }
-    let labels = labels
-        .iter()
-        .map(|(key, field)| quote! { ::cqrsx_core::domain::command::Label { name: #key, value: ::std::string::ToString::to_string(&self.#field) } });
     let ident = &input.ident;
     let name = LitStr::new(&ident.unraw().to_string(), ident.span());
     let (impl_generics, type_generics, where_clause) = input.generics.split_for_impl();
@@ -40,9 +25,6 @@ pub(crate) fn expand_command(input: &DeriveInput) -> syn::Result<TokenStream> {
         impl #impl_generics ::cqrsx_core::domain::command::Command for #ident #type_generics #where_clause {
             fn name(&self) -> &'static str {
                 #name
-            }
-            fn labels(&self) -> ::std::vec::Vec<::cqrsx_core::domain::command::Label> {
-                ::std::vec![#(#labels),*]
             }
         }
     })
@@ -65,18 +47,10 @@ fn variants(data: &DataEnum) -> syn::Result<Vec<(&Ident, &Type)>> {
         .collect()
 }
 
-/// `impl ::cqrsx_core::domain::command::Command` for an enum whose every variant carries one command type: the name and the
-/// labels of a value are those of its variant's command, where every variant's type has the trait.
+/// `impl ::cqrsx_core::domain::command::Command` for an enum whose every variant carries one command type: the name
+/// of a value is that of its variant's command, where every variant's type has the trait.
 fn expand_command_enum(input: &DeriveInput, data: &DataEnum) -> syn::Result<TokenStream> {
     let variants = variants(data)?;
-    for field in data.variants.iter().flat_map(|variant| &variant.fields) {
-        if let Some(attribute) = marked(&field.attrs, "label")? {
-            return Err(Error::new_spanned(
-                attribute,
-                "`#[label]` goes on the fields of a command struct: an enum delegates to its variants",
-            ));
-        }
-    }
     let ident = &input.ident;
     let mut info = input.generics.clone();
     let predicates = &mut info.make_where_clause().predicates;
@@ -84,22 +58,14 @@ fn expand_command_enum(input: &DeriveInput, data: &DataEnum) -> syn::Result<Toke
         predicates.push(parse_quote!(#command: ::cqrsx_core::domain::command::Command));
     }
     let (info_generics, type_generics, info_where) = info.split_for_impl();
-    let delegate = |method: &str| {
-        let method = format_ident!("{method}");
-        let arms = variants.iter().map(move |(variant, _)| {
-            quote! { Self::#variant(ref command) => ::cqrsx_core::domain::command::Command::#method(command), }
-        });
-        quote! { match *self { #(#arms)* } }
-    };
-    let (name, labels) = (delegate("name"), delegate("labels"));
+    let names = variants.iter().map(|(variant, _)| {
+        quote! { Self::#variant(ref command) => ::cqrsx_core::domain::command::Command::name(command), }
+    });
     Ok(quote! {
         #[automatically_derived]
         impl #info_generics ::cqrsx_core::domain::command::Command for #ident #type_generics #info_where {
             fn name(&self) -> &'static str {
-                #name
-            }
-            fn labels(&self) -> ::std::vec::Vec<::cqrsx_core::domain::command::Label> {
-                #labels
+                match *self { #(#names)* }
             }
         }
     })
@@ -166,16 +132,13 @@ mod tests {
     }
 
     #[test]
-    fn a_command_reports_its_name_and_its_labels_in_field_order() {
+    fn a_command_reports_the_name_of_its_type() {
         let expanded = expand_command(&parse_quote! {
             #[derive(Clone)]
             pub struct CancelBooking {
                 pub seat: String,
-                #[label]
                 pub fan_id: FanId,
                 pub cancellation_id: Uuid,
-                #[label]
-                pub r#type: Kind,
             }
         })
         .unwrap();
@@ -185,22 +148,15 @@ mod tests {
                 fn name(&self) -> &'static str {
                     "CancelBooking"
                 }
-                fn labels(&self) -> ::std::vec::Vec<::cqrsx_core::domain::command::Label> {
-                    ::std::vec![
-                        ::cqrsx_core::domain::command::Label { name: "fan_id", value: ::std::string::ToString::to_string(&self.fan_id) },
-                        ::cqrsx_core::domain::command::Label { name: "type", value: ::std::string::ToString::to_string(&self.r#type) }
-                    ]
-                }
             }
         };
         assert_eq!(expanded.to_string(), expected.to_string());
     }
 
     #[test]
-    fn a_command_without_attributes_has_no_labels_and_a_generic_one_keeps_its_parameters() {
+    fn a_raw_name_is_reported_without_its_prefix_and_a_generic_command_keeps_its_parameters() {
         let expanded = expand_command(&parse_quote! { struct r#Ping; }).unwrap().to_string();
         assert!(expanded.contains("\"Ping\""), "{expanded}");
-        assert!(expanded.contains(":: std :: vec ! []"), "{expanded}");
         let generic = expand_command(&parse_quote! { struct Wrap<'a, T: Clone>(&'a T) where T: Send; }).unwrap();
         let expected = quote! {
             impl<'a, T: Clone> ::cqrsx_core::domain::command::Command for Wrap<'a, T> where T: Send
@@ -209,21 +165,12 @@ mod tests {
     }
 
     #[test]
-    fn the_command_attributes_are_refused_where_they_mean_nothing() {
+    fn a_command_is_a_struct_or_an_enum_of_command_types() {
         assert_eq!(
             refusal(expand_command(&parse_quote! { union Command { a: u32 } })),
             "`#[derive(Command)]` goes on a struct or an enum of command types"
         );
-        assert_eq!(
-            refusal(expand_command(
-                &parse_quote! { struct Book { #[label(key = "fan")] fan_id: FanId } }
-            )),
-            "`#[label]` takes no arguments"
-        );
-        assert_eq!(
-            refusal(expand_command(&parse_quote! { struct Book(#[label] FanId); })),
-            "`#[label]` needs a named field"
-        );
+        assert!(expand_command(&parse_quote! { struct Book(FanId); }).is_ok());
     }
 
     #[test]
@@ -263,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn an_enum_of_commands_reports_every_variant_by_its_command_info() {
+    fn an_enum_of_commands_reports_every_variant_by_the_name_of_its_command() {
         let expanded = expand_command(&parse_quote! {
             #[derive(Clone)]
             pub enum ConcertCommand {
@@ -283,12 +230,6 @@ mod tests {
                     match *self {
                         Self::BookSeat(ref command) => ::cqrsx_core::domain::command::Command::name(command),
                         Self::CancelBooking(ref command) => ::cqrsx_core::domain::command::Command::name(command),
-                    }
-                }
-                fn labels(&self) -> ::std::vec::Vec<::cqrsx_core::domain::command::Label> {
-                    match *self {
-                        Self::BookSeat(ref command) => ::cqrsx_core::domain::command::Command::labels(command),
-                        Self::CancelBooking(ref command) => ::cqrsx_core::domain::command::Command::labels(command),
                     }
                 }
             }
@@ -350,15 +291,6 @@ mod tests {
         let message = "`#[derive(Decide)]` goes on an enum of command types: write `Decide<A>` by hand for a struct";
         assert_eq!(refusal(expand_decide(&parse_quote! { struct BookSeat; })), message);
         assert_eq!(refusal(expand_decide(&parse_quote! { union BookSeat { a: u32 } })), message);
-    }
-
-    #[test]
-    fn a_command_attribute_on_the_field_of_a_variant_is_refused() {
-        let message = "`#[label]` goes on the fields of a command struct: an enum delegates to its variants";
-        assert_eq!(
-            refusal(expand_command(&parse_quote! { enum Command { Book(#[label] BookSeat) } })),
-            message
-        );
     }
 
     #[test]

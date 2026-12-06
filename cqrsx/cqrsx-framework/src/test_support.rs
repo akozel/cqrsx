@@ -12,7 +12,7 @@ use cqrsx_core::{
     command::observer::{AnyCommandObserver, AnyCommandReport, AnyOutcome},
     domain::{
         aggregate::Aggregate,
-        command::{Command, Decide, Label},
+        command::{Command, Decide},
         event::{DecodeError, EventEnvelope, EventFormat, Events, Stored},
         rejection::Rejection,
     },
@@ -92,13 +92,6 @@ pub(crate) struct Book {
 impl Command for Book {
     fn name(&self) -> &'static str {
         "Book"
-    }
-
-    fn labels(&self) -> Vec<Label> {
-        vec![Label {
-            name: "fan",
-            value: self.fan.clone(),
-        }]
     }
 }
 
@@ -445,11 +438,11 @@ impl AnyCommandObserver for Log {
             AnyOutcome::Duplicate { sequence } => format!("duplicate {sequence}"),
             AnyOutcome::Conflict | AnyOutcome::Unavailable => "other".to_owned(),
         };
-        let (name, labels) = (report.command.name(), report.command.labels());
+        let name = report.command.name();
         self.0
             .lock()
             .unwrap()
-            .push(format!("{} {name} {labels:?} {outcome}", report.aggregate_type));
+            .push(format!("{} {name} {outcome}", report.aggregate_type));
     }
 }
 

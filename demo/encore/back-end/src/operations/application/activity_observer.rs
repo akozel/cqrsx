@@ -1,9 +1,9 @@
 //! The framework's reports as activity log entries: what the command executors did (`command.*`, one observer for every
 //! aggregate) and what the feed and the X-ray show of the read side (`projection.*`, an observer per read model). The
-//! modules write nothing for the feed: an entry names a command by what its derives say of it (`Command`: its
-//! type's name and its `#[label]` fields) and a rejection by its code and params (`Rejection`). An executor calls its
+//! modules write nothing for the feed: an entry names a command by what its derive says of it (`Command`: its
+//! type's name) and a rejection by its code and params (`Rejection`). An executor calls its
 //! observer on the caller's task and a processor on its own, so every method only publishes.
-use crate::shared::{application::activity::ActivityHub, domain::FanLedgerId};
+use crate::shared::application::activity::ActivityHub;
 use cqrsx_core::{
     command::observer::{self, AnyCommandReport, AnyOutcome, CommandObserver, CommandReport},
     domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
@@ -26,19 +26,9 @@ impl CommandActivityObserver {
 impl observer::AnyCommandObserver for CommandActivityObserver {
     /// `command.accepted` with the formats of the tasks committed with the event, `command.duplicate` with the number of
     /// the event the command was applied as, `command.rejected` with the code and the params of the rejection,
-    /// `command.failed` with a conflict or an unavailable store. Every entry names the aggregate, the command's id and the
-    /// id of its chain, the command's type and its fan: the command's `fan_id` label, else the fan of the aggregate's id
-    /// when it is a fan's ledger, else nobody.
+    /// `command.failed` with a conflict or an unavailable store. Every entry names the aggregate, the command's id, the
+    /// id of its chain and the command's type.
     fn observe(&self, report: &AnyCommandReport<'_>) {
-        let fan_id = report
-            .command
-            .labels()
-            .into_iter()
-            .find_map(|label| (label.name == "fan_id").then_some(label.value))
-            .or_else(|| {
-                let ledger = report.typed_id.downcast_ref::<FanLedgerId>();
-                ledger.map(|ledger| ledger.fan().as_str().to_owned())
-            });
         let correlation_id = report.metadata.correlation_id().unwrap_or(report.command_id);
         let base = json!({
             "aggregate_type": report.aggregate_type,
@@ -46,7 +36,6 @@ impl observer::AnyCommandObserver for CommandActivityObserver {
             "command_id": report.command_id.to_string(),
             "correlation_id": correlation_id.to_string(),
             "command_type": report.command.name(),
-            "fan_id": fan_id,
         });
         let merge = |extra: Value| {
             let mut map = base.as_object().cloned().unwrap_or_default();
@@ -274,13 +263,9 @@ mod tests {
         assert!(entries[5..].iter().all(|(_, fields)| fields["owner"] == "node-a"));
     }
 
-    /// A hall of the tests: its id is a concert's; a booking names its fan by its label, an announcement nobody.
+    /// A hall of the tests: its id is a concert's.
     #[derive(Default, Serialize, Deserialize)]
     struct Hall;
-
-    /// A ledger of the tests: one fan's, by its id; its command names no fan.
-    #[derive(Default, Serialize, Deserialize)]
-    struct Ledger;
 
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     struct Booked;
@@ -304,8 +289,6 @@ mod tests {
     #[derive(cqrsx_core::domain::command::Command)]
     struct Book {
         seat: String,
-        #[label]
-        fan_id: String,
     }
 
     #[derive(cqrsx_core::domain::command::Command)]
@@ -317,11 +300,6 @@ mod tests {
     enum HallCommand {
         Book(Book),
         Announce(Announce),
-    }
-
-    #[derive(cqrsx_core::domain::command::Command)]
-    struct Record {
-        seat: String,
     }
 
     impl Decide<Hall> for Book {
@@ -337,28 +315,10 @@ mod tests {
         }
     }
 
-    impl Decide<Ledger> for Record {
-        fn decide(self, _: &Ledger, _: &()) -> Result<Booked, Refused> {
-            let _ = self.seat;
-            Ok(Booked)
-        }
-    }
-
     impl Aggregate for Hall {
         const TYPE: &'static str = "Hall";
         type Id = ConcertId;
         type Command = HallCommand;
-        type Event = Booked;
-        type Rejection = Refused;
-        type Rules = ();
-
-        fn apply(&mut self, _: Booked) {}
-    }
-
-    impl Aggregate for Ledger {
-        const TYPE: &'static str = "Ledger";
-        type Id = FanLedgerId;
-        type Command = Record;
         type Event = Booked;
         type Rejection = Refused;
         type Rules = ();
@@ -374,11 +334,8 @@ mod tests {
         HallCommand::Announce(Announce { artist: "A".into() })
     }
 
-    fn book(fan_id: &str) -> HallCommand {
-        HallCommand::Book(Book {
-            seat: "B4".into(),
-            fan_id: fan_id.into(),
-        })
+    fn book() -> HallCommand {
+        HallCommand::Book(Book { seat: "B4".into() })
     }
 
     /// The id of the command of the tests.
@@ -438,14 +395,14 @@ mod tests {
         ] {
             observer.observe(&CommandReport::<Hall> {
                 aggregate_id: &hall(),
-                command: &book("fox"),
+                command: &book(),
                 command_id: command_id(),
                 metadata: &metadata,
                 outcome,
             });
         }
         let command = json!({ "aggregate_type": "Hall", "aggregate_id": "c-1", "command_id": command_id().to_string(),
-                               "correlation_id": command_id().to_string(), "command_type": "Book", "fan_id": "fox" });
+                               "correlation_id": command_id().to_string(), "command_type": "Book" });
         let with = |fields: Value| {
             let mut entry = command.clone();
             entry.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
@@ -504,11 +461,11 @@ mod tests {
     }
 
     #[test]
-    fn the_fan_of_a_command_entry_is_its_label_else_the_fan_of_its_ledger_else_nobody() {
+    fn a_command_entry_names_the_command_of_the_variant_and_its_aggregate() {
         let activity = Arc::new(ActivityHub::new(8, 8));
         let observer = CommandActivityObserver::new(activity.clone());
         let metadata = CommandMetadata::default();
-        for command in [book("fox"), announce()] {
+        for command in [book(), announce()] {
             observer.observe(&CommandReport::<Hall> {
                 aggregate_id: &hall(),
                 command: &command,
@@ -517,25 +474,16 @@ mod tests {
                 outcome: Outcome::Conflict,
             });
         }
-        let ledger = FanLedgerId::parse("panda:c-1").unwrap();
-        observer.observe(&CommandReport::<Ledger> {
-            aggregate_id: &ledger,
-            command: &Record { seat: "B4".into() },
-            command_id: command_id(),
-            metadata: &metadata,
-            outcome: Outcome::Conflict,
-        });
         let entries = entries(&activity);
         let named: Vec<(&Value, &Value, &Value)> = entries
             .iter()
-            .map(|(_, fields)| (&fields["command_type"], &fields["aggregate_id"], &fields["fan_id"]))
+            .map(|(_, fields)| (&fields["command_type"], &fields["aggregate_type"], &fields["aggregate_id"]))
             .collect();
         assert_eq!(
             named,
             [
-                (&json!("Book"), &json!("c-1"), &json!("fox")),
-                (&json!("Announce"), &json!("c-1"), &Value::Null),
-                (&json!("Record"), &json!("panda:c-1"), &json!("panda")),
+                (&json!("Book"), &json!("Hall"), &json!("c-1")),
+                (&json!("Announce"), &json!("Hall"), &json!("c-1")),
             ]
         );
     }

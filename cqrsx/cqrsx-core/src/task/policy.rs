@@ -8,21 +8,21 @@
 //! ([`RetryPause::redelivery`]). The table is shared (`Arc`), so a clone costs nothing.
 //!
 //! ```
-//! use cqrsx_core::task::{DEFAULT_MAX_ATTEMPTS, Task, format::TaskFormat, policy::{Policies, PolicyError, RetryPause, TaskPolicy}};
+//! use cqrsx_core::task::{DEFAULT_MAX_ATTEMPTS, format::TaskFormat, policy::{Policies, PolicyError, RetryPause, TaskPolicy}, task};
 //! use serde::Serialize;
 //! use std::{num::NonZeroU16, time::Duration};
 //!
-//! #[derive(Serialize, Task)]
+//! #[derive(Serialize)]
 //! #[task(name = "issue_refund", version = 1)]
 //! struct IssueRefund {
 //!     cancellation_id: String,
 //! }
 //!
-//! #[derive(Serialize, Task)]
+//! #[derive(Serialize)]
 //! #[task(name = "audit", version = 1)]
 //! struct Audit {}
 //!
-//! #[derive(Serialize, Task)]
+//! #[derive(Serialize)]
 //! #[task(name = "unlisted", version = 1)]
 //! struct Unlisted {}
 //!

@@ -250,7 +250,7 @@ async fn both_repositories_write_and_read_the_format_of_a_snapshot() {
 /// in cents, through a step from version 1 of `Paid`. The hall is the second kind of change: a new type of event.
 mod releases {
     use super::*;
-    use cqrsx_core::domain::event::{Event, Events};
+    use cqrsx_core::domain::event::{Events, event};
     use std::collections::BTreeMap;
 
     #[derive(Debug, thiserror::Error)]
@@ -260,16 +260,16 @@ mod releases {
     pub(super) mod euros {
         use super::*;
 
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "Paid", version = 1)]
         pub(crate) struct Paid {
             pub(crate) seat: String,
             pub(crate) euros: u64,
         }
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "Noted", version = 1)]
         pub(crate) struct Noted;
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "Refunded", version = 1)]
         pub(crate) struct Refunded {
             pub(crate) seat: String,
@@ -325,13 +325,13 @@ mod releases {
     pub(super) mod cents {
         use super::*;
 
-        #[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Deserialize)]
         #[event(name = "Paid", version = 1)]
         pub(crate) struct PaidInEuros {
             pub(crate) seat: String,
             pub(crate) euros: u64,
         }
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "Paid", version = 2, previous = PaidInEuros)]
         pub(crate) struct Paid {
             pub(crate) seat: String,
@@ -345,10 +345,10 @@ mod releases {
                 }
             }
         }
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "Noted", version = 1)]
         pub(crate) struct Noted;
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "Refunded", version = 1)]
         pub(crate) struct Refunded {
             pub(crate) seat: String,
@@ -410,7 +410,7 @@ mod releases {
     pub(super) mod old_hall {
         use super::*;
 
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "SeatBooked", version = 1)]
         pub(crate) struct SeatBooked {
             pub(crate) seat: String,
@@ -448,12 +448,12 @@ mod releases {
     pub(super) mod new_hall {
         use super::*;
 
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "SeatBooked", version = 1)]
         pub(crate) struct SeatBooked {
             pub(crate) seat: String,
         }
-        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+        #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
         #[event(name = "SeatMoved", version = 1)]
         pub(crate) struct SeatMoved {
             pub(crate) from: String,

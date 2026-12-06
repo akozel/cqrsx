@@ -14,7 +14,7 @@ use cqrsx_core::{
     },
     domain::rejection::Rejection,
     memory::event_repository::MemoryEventRepository,
-    task::attempt::TaskAttempt,
+    task::{attempt::TaskAttempt, task},
     worker::{adapter::boxed::BoxedTaskAdapter, context::TaskCommand, handlers::TaskHandlers, task_handler},
 };
 
@@ -65,14 +65,14 @@ impl Aggregate for Wallet {
     fn apply(&mut self, _: Recorded) {}
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "record_in_wallet", version = 1)]
 struct RecordInWallet {
     fan: String,
     ticket: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "mail_ticket", version = 1)]
 struct MailTicket {
     ticket: String,
@@ -398,7 +398,7 @@ impl Aggregate for Album {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "paste_in_album", version = 1)]
 struct PasteInAlbum {
     fan: String,

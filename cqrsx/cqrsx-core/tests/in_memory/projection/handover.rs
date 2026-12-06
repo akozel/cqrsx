@@ -7,7 +7,7 @@ use cqrsx_core::{
     domain::{
         aggregate::Aggregate,
         command::Decide,
-        event::{Event, EventEnvelope, Events},
+        event::{EventEnvelope, Events, event},
     },
     journal::{feed::Position, repository::EventRepository, serialized_event::SerializedEvent},
     memory::{
@@ -32,7 +32,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 /// The delta as the next release writes it: `{"value": n}`, version 3; it reads the versions before.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[event(name = "delta", version = 3, previous = Delta)]
 struct DeltaV3 {
     value: i64,

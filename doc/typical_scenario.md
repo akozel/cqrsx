@@ -17,8 +17,8 @@ internals. The framework assembles their components; it does not decide business
 ## Aggregate, events and typed ID
 
 An `Aggregate` has an `Id`, command, event, error and rules type. It starts with `Default` and `apply`
-folds a committed event into its state. A typed ID's `Display` supplies the journal key. `Event` and
-`Events` derive the persisted name and version for facts and their aggregate enum. A snapshot and the
+folds a committed event into its state. A typed ID's `Display` supplies the journal key. `#[event(…)]` gives a fact its
+persisted name and version, and `Events` derives them for the aggregate's enum. A snapshot and the
 events after it restore the state. How an event changes after it has been stored is
 [An event changes](#an-event-changes). See [Concert](../demo/encore/back-end/src/concert/domain/aggregate.rs)
 and [Fan](../demo/encore/back-end/src/fan/domain/aggregate.rs).
@@ -39,7 +39,9 @@ a task handler turns it into done (`TaskResult::from`). See
 ## Reactions and commit
 
 `Reactions::react` is a pure, synchronous match over an aggregate's events. A reaction receives a `Decided` and adds
-follow-up tasks with `Then::task`; it does not execute them or do I/O. The framework plans again on a conflict and
+follow-up tasks with `Then::task`; it does not execute them or do I/O. What an application says of a task besides its
+body goes into the task's metadata, `then.with_metadata([("tenant", tenant)]).task(..)`, as it does for a command
+(`cqrsx.with_metadata(..).execute::<A>(..)`). The framework plans again on a conflict and
 commits the event, optional snapshot and tasks atomically. Rejections and duplicates publish no tasks. Every event
 stores the command's id, the id of its chain and the time of its commit; the tasks carry the ids of the command and of
 the chain. See [concert reactions](../demo/encore/back-end/src/concert/application/reactions.rs) and [fan

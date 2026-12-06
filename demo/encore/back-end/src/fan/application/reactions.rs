@@ -148,14 +148,14 @@ mod tests {
             let (entries, _) = activity.subscribe();
             assert_eq!(entries.len(), 1);
             assert_eq!(
-                (entries[0].kind.as_str(), entries[0].fields["fan_id"].as_str()),
-                ("command.failed", Some("fox"))
+                (entries[0].kind.as_str(), entries[0].fields["aggregate_id"].as_str()),
+                ("command.failed", Some(ledger.to_string().as_str()))
             );
         }
 
-        /// What the activity feed names every command of a ledger by: its type and the ledger's fan.
+        /// What the activity feed names every command of a ledger by: its type and the ledger.
         #[tokio::test]
-        async fn every_ledger_command_is_logged_with_its_type_and_the_ledgers_fan() {
+        async fn every_ledger_command_is_logged_with_its_type_and_its_ledger() {
             let activity = Arc::new(ActivityHub::new(8, 8));
             let fans = TestCommandExecutor::<Fan>::configured(
                 EventSourcedStore::new(MemoryEventRepository::default()),
@@ -176,15 +176,16 @@ mod tests {
                     (
                         entry.kind.as_str(),
                         entry.fields["command_type"].as_str(),
-                        entry.fields["fan_id"].as_str(),
+                        entry.fields["aggregate_id"].as_str(),
                     )
                 })
                 .collect();
+            let ledger = ledger().to_string();
             assert_eq!(
                 logged,
                 [
-                    ("command.accepted", Some("RecordTicket"), Some("fox")),
-                    ("command.accepted", Some("RecordCancellation"), Some("fox")),
+                    ("command.accepted", Some("RecordTicket"), Some(ledger.as_str())),
+                    ("command.accepted", Some("RecordCancellation"), Some(ledger.as_str())),
                 ]
             );
         }

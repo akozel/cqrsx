@@ -10,14 +10,14 @@ use crate::{
     },
 };
 use cqrsx_core::{
-    task::Task,
+    task::task,
     worker::{TaskResult, context::TaskContext, task_handler},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// `Fan::TicketRecorded` → e-mail "🎫 Your e-ticket" (step [`send_e_ticket`](super::send_e_ticket)).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "encore_send_e_ticket", version = 1)]
 pub struct SendETicketV1 {
     pub booking_id: Uuid,

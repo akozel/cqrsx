@@ -1,6 +1,6 @@
-//! `#[derive(Event)]`: the stored name, version and format chain of one event type; `#[derive(Events)]`: an aggregate's
+//! `#[event(…)]`: the stored name, version and format chain of one event type; `#[derive(Events)]`: an aggregate's
 //! enum of events, stored as the JSON of each variant's struct and decoded by the stored format.
-use crate::attribute::{Pairs, not_empty};
+use crate::attribute::{Pairs, not_empty, once, required};
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
 use syn::{Data, DeriveInput, Error, Fields, Generics, Ident, Type};
@@ -10,22 +10,14 @@ fn has_parameters(generics: &Generics) -> bool {
     !generics.params.is_empty() || generics.where_clause.is_some()
 }
 
-/// `impl ::cqrsx_core::domain::event::Event` from `#[event(name = "…", version = N)]` and, for a later version,
-/// `previous = Type`: the constants, the formats the type reads and how it decodes them.
-pub(crate) fn expand_event(input: &DeriveInput) -> syn::Result<TokenStream> {
-    let attribute = Pairs::parse(&input.attrs, "event", &["name", "version", "previous"])?;
-    let Some(span) = attribute.span else {
-        return Err(Error::new_spanned(
-            &input.ident,
-            "`#[derive(Event)]` needs `#[event(name = \"…\", version = N)]`",
-        ));
-    };
-    let name = attribute
-        .string("name")?
-        .ok_or_else(|| Error::new(span, "`#[event]` needs `name`"))?;
-    let version = attribute
-        .integer("version")?
-        .ok_or_else(|| Error::new(span, "`#[event]` needs `version`"))?;
+/// `impl ::cqrsx_core::domain::event::Event` for the type `input` from the `arguments` of its
+/// `#[event(name = "…", version = N)]` and, for a later version, `previous = Type`: the constants, the formats the
+/// type reads and how it decodes them.
+pub(crate) fn expand_event(arguments: TokenStream, input: &DeriveInput) -> syn::Result<TokenStream> {
+    once(&input.attrs, "event")?;
+    let attribute = Pairs::parse_arguments(arguments, "event", &["name", "version", "previous"])?;
+    let name = required(attribute.string("name")?, "event", "name")?;
+    let version = required(attribute.integer("version")?, "event", "version")?;
     let previous = attribute.type_of("previous")?;
     let name = not_empty(name, "the event name must not be empty")?;
     if name.value().contains([';', '|']) {
@@ -38,7 +30,7 @@ pub(crate) fn expand_event(input: &DeriveInput) -> syn::Result<TokenStream> {
     if has_parameters(&input.generics) {
         return Err(Error::new_spanned(
             &input.ident,
-            "`#[derive(Event)]` goes on a type without parameters: an event type is one stored format",
+            "`#[event]` goes on a type without parameters: an event type is one stored format",
         ));
     }
     let number = Literal::i32_unsuffixed(number);
@@ -239,15 +231,22 @@ fn empty_body() -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::attribute::apart;
     use syn::parse_quote;
 
     fn refusal(result: syn::Result<TokenStream>) -> String {
         result.err().map(|error| error.to_string()).unwrap_or_default()
     }
 
+    /// Expands a type written with its `#[event(…)]`, as an application writes it.
+    fn expand(input: DeriveInput) -> syn::Result<TokenStream> {
+        let (arguments, input) = apart(input, "event");
+        expand_event(arguments, &input)
+    }
+
     #[test]
     fn an_event_type_gets_its_format_and_reads_it() {
-        let expanded = expand_event(&parse_quote! {
+        let expanded = expand(parse_quote! {
             #[derive(Clone)]
             #[event(name = "BookingCancelled", version = 1)]
             pub struct BookingCancelled { pub seat: String }
@@ -326,45 +325,51 @@ mod tests {
                     "the previous version of an event is exactly one less"
                 );
             };
-            assert_eq!(expand_event(&input).unwrap().to_string(), expected.to_string());
+            assert_eq!(expand(input).unwrap().to_string(), expected.to_string());
         }
     }
 
     #[test]
     fn a_generic_event_type_is_refused() {
-        let message = "`#[derive(Event)]` goes on a type without parameters: an event type is one stored format";
+        let message = "`#[event]` goes on a type without parameters: an event type is one stored format";
         for input in [
             parse_quote! { #[event(name = "Wrapped", version = 1)] struct Wrapped<T>(T); },
             parse_quote! { #[event(name = "Wrapped", version = 1)] struct Wrapped<'a>(&'a str); },
             parse_quote! { #[event(name = "Wrapped", version = 1)] struct Wrapped<const N: usize>([u8; N]); },
             parse_quote! { #[event(name = "Wrapped", version = 1)] struct Wrapped(u8) where u8: Copy; },
         ] {
-            assert_eq!(refusal(expand_event(&input)), message);
+            assert_eq!(refusal(expand(input)), message);
         }
     }
 
     #[test]
-    fn an_event_type_without_its_attribute_is_refused() {
+    fn an_event_type_has_one_event_attribute() {
         assert_eq!(
-            refusal(expand_event(&parse_quote! { #[serde(tag = "type")] struct Booked; })),
-            "`#[derive(Event)]` needs `#[event(name = \"…\", version = N)]`"
+            refusal(expand(parse_quote! {
+                #[event(name = "Booked", version = 1)]
+                #[event(name = "Booked", version = 2)]
+                struct Booked;
+            })),
+            "`#[event]` is given twice"
+        );
+        assert_eq!(
+            refusal(expand(parse_quote! { #[event] #[serde(tag = "type")] struct Booked; })),
+            "`#[event]` needs `name`"
         );
     }
 
     #[test]
     fn the_event_attribute_needs_a_name_that_is_not_empty_and_a_version() {
         assert_eq!(
-            refusal(expand_event(&parse_quote! { #[event(version = 1)] struct Booked; })),
+            refusal(expand(parse_quote! { #[event(version = 1)] struct Booked; })),
             "`#[event]` needs `name`"
         );
         assert_eq!(
-            refusal(expand_event(&parse_quote! { #[event(name = "Booked")] struct Booked; })),
+            refusal(expand(parse_quote! { #[event(name = "Booked")] struct Booked; })),
             "`#[event]` needs `version`"
         );
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = "", version = 1)] struct Booked; }
-            )),
+            refusal(expand(parse_quote! { #[event(name = "", version = 1)] struct Booked; })),
             "the event name must not be empty"
         );
     }
@@ -372,43 +377,39 @@ mod tests {
     #[test]
     fn the_event_attribute_refuses_unknown_keys_repeated_keys_and_other_literals() {
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = "Booked", type = "x")] struct Booked; }
-            )),
+            refusal(expand(parse_quote! { #[event(name = "Booked", type = "x")] struct Booked; })),
             "unknown key in `#[event]`: expected `name` or `version` or `previous`"
         );
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = "Booked", version = 1, version = 2)] struct Booked; }
+            refusal(expand(
+                parse_quote! { #[event(name = "Booked", version = 1, version = 2)] struct Booked; }
             )),
             "`version` is given twice"
         );
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = "B", version = 2, previous = A, previous = C)] struct Booked; }
+            refusal(expand(
+                parse_quote! { #[event(name = "B", version = 2, previous = A, previous = C)] struct Booked; }
             )),
             "`previous` is given twice"
         );
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = "Booked", version = "1.0")] struct Booked; }
+            refusal(expand(
+                parse_quote! { #[event(name = "Booked", version = "1.0")] struct Booked; }
             )),
             "`version` takes an integer literal"
         );
         assert_eq!(
-            refusal(expand_event(&parse_quote! { #[event(name = 7, version = 1)] struct Booked; })),
+            refusal(expand(parse_quote! { #[event(name = 7, version = 1)] struct Booked; })),
             "`name` takes a string literal"
         );
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = "Booked", version = 2, previous = "BookedV1")] struct Booked; }
+            refusal(expand(
+                parse_quote! { #[event(name = "Booked", version = 2, previous = "BookedV1")] struct Booked; }
             )),
             "`previous` takes a type"
         );
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = Booked, version = 1)] struct Booked; }
-            )),
+            refusal(expand(parse_quote! { #[event(name = Booked, version = 1)] struct Booked; })),
             "`name` takes a string literal"
         );
     }
@@ -417,7 +418,7 @@ mod tests {
     fn an_event_name_does_not_hold_the_separators_of_a_snapshot_format() {
         for name in ["seat;booked", "seat|booked"] {
             let input: DeriveInput = syn::parse_str(&format!("#[event(name = \"{name}\", version = 1)] struct Booked;")).unwrap();
-            assert_eq!(refusal(expand_event(&input)), "the event name must not contain `;` or `|`");
+            assert_eq!(refusal(expand(input)), "the event name must not contain `;` or `|`");
         }
     }
 
@@ -426,11 +427,11 @@ mod tests {
         for version in ["0", "-1"] {
             let input: DeriveInput =
                 syn::parse_str(&format!("#[event(name = \"Booked\", version = {version})] struct Booked;")).unwrap();
-            assert_eq!(refusal(expand_event(&input)), "the event version must be positive");
+            assert_eq!(refusal(expand(input)), "the event version must be positive");
         }
         assert_eq!(
-            refusal(expand_event(
-                &parse_quote! { #[event(name = "Booked", version = 3_000_000_000)] struct Booked; }
+            refusal(expand(
+                parse_quote! { #[event(name = "Booked", version = 3_000_000_000)] struct Booked; }
             )),
             "number too large to fit in target type"
         );

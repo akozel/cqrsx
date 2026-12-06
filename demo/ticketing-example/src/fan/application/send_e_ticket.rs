@@ -7,14 +7,14 @@ use crate::{
     },
 };
 use cqrsx_core::{
-    task::Task,
+    task::task,
     worker::{TaskResult, task_handler},
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The e-mail of a ticket the ledger recorded.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "send_e_ticket", version = 1)]
 pub struct SendETicketV1 {
     pub booking_id: Uuid,

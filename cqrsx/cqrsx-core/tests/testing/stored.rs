@@ -7,7 +7,7 @@ use cqrsx_core::{
     domain::{
         aggregate::Aggregate,
         command::{CommandId, Decide},
-        event::{Event, EventEnvelope, Events, Step, Stored},
+        event::{EventEnvelope, Events, Step, Stored, event},
     },
     journal::{AggregateStore, repository::EventRepository, snapshot::SerializedSnapshot, store::EventSourcedStore},
     memory::event_repository::MemoryEventRepository,
@@ -69,13 +69,13 @@ async fn a_history_of_the_old_release_with_its_snapshot_is_decided_by_the_new_me
 }
 
 /// An event whose step reads the envelope of the row: the time and a metadata value of the stored event.
-#[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[event(name = "DoorsClosed", version = 1)]
 struct DoorsClosedV1 {
     by: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[event(name = "DoorsClosed", version = 2, previous = DoorsClosedV1)]
 struct DoorsClosed {
     by: String,

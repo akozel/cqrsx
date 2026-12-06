@@ -10,7 +10,7 @@
 //! first (docs link across modules). Inside a module a layer sees the layers
 //! below it and the same layers of `shared`; across modules only the box office's application names the contracts of
 //! the ledger's tasks. Of the library (the crates `cqrsx_core` and `cqrsx_framework`, see
-//! `LIBRARY`; `cqrsx_core::testing` and `cqrsx_core::memory` are test code only) a domain sees the contracts of the core and their derive macros, a presentation the framework
+//! `LIBRARY`; `cqrsx_core::testing` and `cqrsx_core::memory` are test code only) a domain sees the contracts of the core and their macros, a presentation the framework
 //! (`cqrsx_framework::Cqrsx`: its commands, its views, the dependencies of the modules), the outcomes of a command, the
 //! rejection trait, the documents of the read models and the wrong documents of a verification. `main.rs` and `lib.rs` compose the modules, `testing.rs` and `composition.rs` with
 //! their directories test them as composed: they are exempt. A few rules apply to production code only: test code may use test
@@ -190,8 +190,8 @@ fn externals(layer: Option<Layer>) -> Externals {
         Some(Layer::Domain) => Externals {
             forbidden: &["sqlx", "mongodb", "axum", "tokio"],
             test_only: &["serde_json", "cqrsx_core::testing"],
-            // The contracts of the domain, each with its derive macro under the same path (backlog 07/05): what is
-            // known of a command (`Command`), the decision of a command (`Decide`), an event's name and version and
+            // The contracts of the domain, each with its macro under the same path (backlog 07/05): what is
+            // an observer names a command by (`Command`), the decision of a command (`Decide`), an event's name and version and
             // the enum of events (`domain::event`), the code and params of a rejection (`domain::rejection`).
             cqrsx_allowed: Some(&[
                 "cqrsx_core::domain::aggregate",
@@ -821,15 +821,15 @@ fn the_module_rules_catch_a_reach_into_another_module() {
     );
 }
 
-/// The derive macros and the rejection trait on examples (backlog 05/04): a domain derives its events and rejections,
-/// an application its tasks, a presentation names the rejection trait; nothing else of cqrsx reaches them.
+/// The macros and the rejection trait on examples (backlog 05/04): a domain writes its events and rejections with
+/// them, an application its tasks, a presentation names the rejection trait; nothing else of cqrsx reaches them.
 #[test]
-fn the_derive_macros_and_the_rejection_trait_are_visible_where_they_belong() {
+fn the_macros_and_the_rejection_trait_are_visible_where_they_belong() {
     let check = |file: &str, code: &str| violations(Path::new(file), &strip(code), false, &[], &mut BTreeSet::new());
     for (file, code) in [
         (
             "concert/domain/x.rs",
-            "use cqrsx_core::domain::{event::{Event, Events}, rejection::Rejection};\n",
+            "use cqrsx_core::domain::{event::{Event, Events, event}, rejection::Rejection};\n",
         ),
         (
             "concert/domain/x.rs",
@@ -837,7 +837,7 @@ fn the_derive_macros_and_the_rejection_trait_are_visible_where_they_belong() {
         ),
         (
             "fan/application/x.rs",
-            "use cqrsx_core::{task::Task, domain::rejection::Rejection};\n",
+            "use cqrsx_core::{task::{Task, task}, domain::rejection::Rejection};\n",
         ),
         ("concert/presentation/x.rs", "use cqrsx_core::domain::rejection::Rejection;\n"),
         ("concert/presentation/x.rs", "use cqrsx_core::domain::event::Events;\n"),
@@ -846,8 +846,11 @@ fn the_derive_macros_and_the_rejection_trait_are_visible_where_they_belong() {
     }
     for (file, code) in [
         ("concert/domain/x.rs", "use cqrsx_core::task::Task;\n"),
+        ("concert/domain/x.rs", "use cqrsx_core::task::task;\n"),
         ("concert/presentation/x.rs", "use cqrsx_core::domain::event::Event;\n"),
+        ("concert/presentation/x.rs", "use cqrsx_core::domain::event::event;\n"),
         ("fan/presentation/x.rs", "use cqrsx_core::task::Task;\n"),
+        ("fan/presentation/x.rs", "use cqrsx_core::task::task;\n"),
     ] {
         let broken = check(file, code);
         assert_eq!(broken.len(), 1, "{file}: {code}");
@@ -1019,7 +1022,7 @@ fn the_command_derives_and_the_decide_contract_are_visible_in_the_domain() {
         "use cqrsx_core::projection::EventHandler;\n",
         "use cqrsx_core::command::CommandExecutor;\n",
         "use cqrsx_core::command::planner::TaskPlanner;\n",
-        "use cqrsx_core::domain::command::Label;\n",
+        "use cqrsx_core::domain::command::CommandId;\n",
     ] {
         let broken = check("fan/domain/x.rs", code);
         assert_eq!(broken.len(), 1, "{code}");
@@ -1093,8 +1096,8 @@ const ENTRY_VIA_APPLICATION: &[(&str, &str, Entry)] = &[
 /// The framework entry a call names, if `name_start` (in stripped code) is the name of one and `receiver` is what the
 /// call is made on: the identifier before the dot (whitespace and line breaks skipped; empty after a `)` or a `]`) or
 /// `Cqrsx` for a path. The entries are `execute::<` (a command; not on `command`, the `TaskCommand` parameter of a task
-/// handler, whose command runs under the id of its task) and `with_metadata(` on `cqrsx` or `Cqrsx` (`NewTask` has a
-/// `with_metadata` of its own), `history(` or `history::<`, `views(` and `view::<V>(..)`, which is the maintenance
+/// handler, whose command runs under the id of its task) and `with_metadata(` on `cqrsx` or `Cqrsx` (`NewTask` and `Then`
+/// have a `with_metadata` of their own), `history(` or `history::<`, `views(` and `view::<V>(..)`, which is the maintenance
 /// entry when `.rebuild` follows it and a query otherwise; whitespace and line breaks between the parts do not matter
 /// (rustfmt breaks chains). Limits of a textual check: a method named like an entry on another type is reported, a
 /// receiver is told by its name, so a `Cqrsx` kept under another name and a command executor named `command` are not
@@ -1404,7 +1407,7 @@ fn the_kind_rule_refuses_every_wrong_entry() {
         (queries, "fn f(command: TaskCommand) { command.execute::<A>(&id, c); }\n"),
         (
             free,
-            "fn f() { task.with_metadata(json!({})); NewTask::from_payload(f, p).with_metadata(m); }\n",
+            "fn f() { then.with_metadata(pairs).task(p); NewTask::from_payload(f, p).with_metadata(m); }\n",
         ),
         (queries, get),
         (queries, list),

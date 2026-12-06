@@ -61,8 +61,11 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
 
 15. An application's own data about a command travels as metadata:
     `cqrsx.with_metadata([("trace_id", trace_id)]).execute::<A>(..)`. Every event the command commits stores the pairs
-    as its `metadata`; the framework neither reads them nor names their keys. A label of the entry point, a tenant, a
-    trace id are such keys. The framework's data of an event (`command_id`, `correlation_id`, `recorded_at`) are its
+    as its `metadata`; the framework neither reads them nor names their keys. The name of the entry point, a tenant, a
+    trace id are such keys. A task gets its metadata the same way, where its reaction plans it:
+    `then.with_metadata([("tenant", tenant)]).task(payload)`; the handler reads it with `ctx.attempt().metadata()`. A
+    command and a task carry business data only in their fields: nothing in a type marks a field as metadata. The
+    framework's data of an event (`command_id`, `correlation_id`, `recorded_at`) are its
     fields: an application never puts them into the metadata and never reads them from it.
 16. Code that reads an event takes the framework's data from the event's fields. A view stamps its document with
     `envelope.recorded_at`, never with a clock, so a rebuild gives the same document. A chain is followed by

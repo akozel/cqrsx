@@ -389,10 +389,10 @@ mod tests {
         assert_eq!(
             *log.0.lock().unwrap(),
             [
-                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
-                r#"show Book [Label { name: "fan", value: "panda" }] seat_taken {}"#,
-                "wallet Record [] accepted",
-                "wallet Record [] already_recorded {}"
+                "show Book accepted",
+                "show Book seat_taken {}",
+                "wallet Record accepted",
+                "wallet Record already_recorded {}"
             ]
         );
         assert_eq!(*observed.0.lock().unwrap(), ["halls@node-a", "tickets@node-a"]);
@@ -418,13 +418,7 @@ mod tests {
                 .unwrap_err(),
             cqrsx_core::command::CommandError::Duplicate { sequence: 1 }
         );
-        assert_eq!(
-            *log.0.lock().unwrap(),
-            [
-                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
-                r#"show Book [Label { name: "fan", value: "fox" }] duplicate 1"#
-            ]
-        );
+        assert_eq!(*log.0.lock().unwrap(), ["show Book accepted", "show Book duplicate 1"]);
     }
 
     #[tokio::test]
@@ -453,13 +447,7 @@ mod tests {
             metadata: &metadata,
             outcome: Outcome::Unavailable,
         });
-        assert_eq!(
-            *log.0.lock().unwrap(),
-            [
-                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
-                r#"show Book [Label { name: "fan", value: "fox" }] other"#
-            ]
-        );
+        assert_eq!(*log.0.lock().unwrap(), ["show Book accepted", "show Book other"]);
         let bare = memory_builder().module(shows).build().await.unwrap();
         assert!(bare.command_observer::<Show>().is_none() && bare.projection_observer.is_none());
     }

@@ -1,6 +1,6 @@
 //! Reactions end to end in memory: a process across two aggregates written as their reactions, with the policy of
-//! every task type, the order and the ids of several tasks of one format, a delayed task, labels kept in the
-//! metadata, and a redelivered step that publishes nothing twice.
+//! every task type, the order and the ids of several tasks of one format, a delayed task, metadata of the
+//! application kept next to a task's body, and a redelivered step that publishes nothing twice.
 use cqrsx_core::{
     command::{
         CommandError, causation::Causation, executor::StoreCommandExecutor, locks::LockLimits, metadata::CommandMetadata,
@@ -15,10 +15,11 @@ use cqrsx_core::{
     memory::event_repository::MemoryEventRepository,
     reactions::{Decided, Reactions, ReactionsPlanner, Then},
     task::{
-        DEFAULT_MAX_ATTEMPTS, NewTask, Task, TaskSchedule,
+        DEFAULT_MAX_ATTEMPTS, NewTask, TaskSchedule,
         attempt::TaskAttempt,
         format::TaskFormat,
         policy::{Policies, RetryPause, TaskPolicy},
+        task,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -125,24 +126,23 @@ impl Decide<Wallet> for String {
 }
 
 /// Step one of the delivery: a booked seat goes into the fan's wallet.
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "record_in_wallet", version = 1)]
 struct RecordInWallet {
     fan: String,
     ticket: String,
 }
 
-/// Step two: the ticket is mailed, to whom the label says.
-#[derive(Debug, Serialize, Deserialize, Task)]
+/// Step two: the ticket is mailed.
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "mail_ticket", version = 1)]
 struct MailTicket {
-    #[label]
     to: String,
     ticket: String,
 }
 
 /// An hour later the fan is reminded; no policy names it.
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "remind", version = 1)]
 struct Remind {
     ticket: String,
@@ -160,7 +160,8 @@ impl Reactions for Show {
     }
 }
 
-/// The wallet's part: the ticket is mailed to the fan and to the box office, and the fan reminded an hour later.
+/// The wallet's part: the ticket is mailed to the fan and, as a copy (so says the task's metadata), to the box office,
+/// and the fan reminded an hour later.
 impl Reactions for Wallet {
     fn react(decided: &Decided<'_, Self>, then: &mut Then) {
         match decided.event {
@@ -169,10 +170,11 @@ impl Reactions for Wallet {
                     to: decided.aggregate_id.clone(),
                     ticket: ticket.clone(),
                 });
-                then.task(MailTicket {
-                    to: "box-office".into(),
-                    ticket: ticket.clone(),
-                });
+                then.with_metadata([("copy_of", decided.aggregate_id.as_str())])
+                    .task(MailTicket {
+                        to: "box-office".into(),
+                        ticket: ticket.clone(),
+                    });
                 then.task_after(Duration::from_secs(3600), Remind { ticket: ticket.clone() });
             }
         }
@@ -275,14 +277,14 @@ async fn reactions_plan_across_two_aggregates_with_the_policy_of_each_task_type(
     assert_eq!(
         follow_ups
             .iter()
-            .map(|task| (task.payload().clone(), task.metadata()["to"].clone()))
+            .map(|task| (task.payload().clone(), task.metadata()["copy_of"].clone()))
             .collect::<Vec<_>>(),
         [
-            (json!({ "ticket": "gig-1/A1" }), json!("fox")),
-            (json!({ "ticket": "gig-1/A1" }), json!("box-office")),
+            (json!({ "to": "fox", "ticket": "gig-1/A1" }), json!(null)),
+            (json!({ "to": "box-office", "ticket": "gig-1/A1" }), json!("fox")),
             (json!({ "ticket": "gig-1/A1" }), json!(null)),
         ],
-        "the label stays in the metadata, next to the causation"
+        "the metadata of the application stays out of the body, next to the causation"
     );
     assert_eq!(
         follow_ups

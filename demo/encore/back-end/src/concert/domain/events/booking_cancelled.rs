@@ -2,11 +2,11 @@
 //! [refund](crate::concert::application::reactions) workflow through the
 //! `encore_record_cancellation` task the workflow plans from this event and commits with it.
 use crate::shared::domain::{FanId, venue::SeatId};
-use cqrsx_core::domain::event::Event;
+use cqrsx_core::domain::event::event;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[event(name = "BookingCancelled", version = 1)]
 pub struct BookingCancelled {
     pub seat: SeatId,

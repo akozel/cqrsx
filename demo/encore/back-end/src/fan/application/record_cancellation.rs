@@ -6,7 +6,7 @@ use crate::{
 };
 use cqrsx_core::{
     command::CommandError,
-    task::Task,
+    task::task,
     worker::{TaskResult, context::TaskCommand, task_handler},
 };
 use serde::{Deserialize, Serialize};
@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 /// `Concert::BookingCancelled` → `Fan.RecordCancellation`: step one of the refund
 /// ([`record_cancellation`](super::record_cancellation)).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "encore_record_cancellation", version = 1)]
 pub struct RecordCancellationV1 {
     pub booking_id: Uuid,

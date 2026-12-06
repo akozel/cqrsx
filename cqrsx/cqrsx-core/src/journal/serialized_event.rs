@@ -402,13 +402,13 @@ pub(crate) mod tests {
 
     /// The doors of a hall closed, in two versions: the second takes the hall, the time and the shift from the
     /// envelope of the stored event.
-    #[derive(Debug, Clone, PartialEq, serde::Deserialize, crate::domain::event::Event)]
-    #[event(name = "doors_closed", version = 1)]
+    #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+    #[crate::domain::event::event(name = "doors_closed", version = 1)]
     struct DoorsClosedV1 {
         by: String,
     }
-    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, crate::domain::event::Event)]
-    #[event(name = "doors_closed", version = 2, previous = DoorsClosedV1)]
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[crate::domain::event::event(name = "doors_closed", version = 2, previous = DoorsClosedV1)]
     struct DoorsClosed {
         by: String,
         hall: String,

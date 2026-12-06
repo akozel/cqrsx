@@ -138,12 +138,12 @@ mod old_hall {
     use super::*;
     use cqrsx_core::domain::{
         command::Decide,
-        event::{Event, Events},
+        event::{Events, event},
     };
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "SeatBooked", version = 1)]
     pub struct SeatBooked {
         pub seat: String,
@@ -187,18 +187,18 @@ mod new_hall {
     use super::*;
     use cqrsx_core::domain::{
         command::Decide,
-        event::{Event, Events},
+        event::{Events, event},
     };
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "SeatBooked", version = 1)]
     pub struct SeatBooked {
         pub seat: String,
         pub fan: String,
     }
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "SeatMoved", version = 1)]
     pub struct SeatMoved {
         pub from: String,
@@ -354,21 +354,21 @@ mod euros {
     use super::*;
     use cqrsx_core::domain::{
         command::Decide,
-        event::{Event, Events},
+        event::{Events, event},
     };
     use serde::{Deserialize, Serialize};
     use std::collections::BTreeMap;
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "Paid", version = 1)]
     pub struct Paid {
         pub seat: String,
         pub euros: u64,
     }
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "Noted", version = 1)]
     pub struct Noted;
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "Refunded", version = 1)]
     pub struct Refunded {
         pub seat: String,
@@ -429,18 +429,18 @@ macro_rules! ledger_release {
             use super::*;
             use cqrsx_core::domain::{
                 command::Decide,
-                event::{Event, Events},
+                event::{Events, event},
             };
             use serde::{Deserialize, Serialize};
             use std::collections::BTreeMap;
 
-            #[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+            #[derive(Debug, Clone, PartialEq, Deserialize)]
             #[event(name = "Paid", version = 1)]
             pub struct PaidInEuros {
                 pub seat: String,
                 pub euros: u64,
             }
-            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
             #[event(name = "Paid", version = 2, previous = PaidInEuros)]
             pub struct Paid {
                 pub seat: String,
@@ -454,10 +454,10 @@ macro_rules! ledger_release {
                     }
                 }
             }
-            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
             #[event(name = "Noted", version = 1)]
             pub struct Noted;
-            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+            #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
             #[event(name = "Refunded", version = 1)]
             pub struct Refunded {
                 pub seat: String,

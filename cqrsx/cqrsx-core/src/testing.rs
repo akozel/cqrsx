@@ -18,16 +18,16 @@
 //! snapshot sample holds, which reads back as it was written.
 //!
 //! ```
-//! # use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Event, Events}};
+//! # use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Events, event}};
 //! # use serde::{Deserialize, Serialize};
 //! # use std::{collections::BTreeMap, convert::Infallible};
-//! # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+//! # #[derive(Clone, Debug, PartialEq, Deserialize)]
 //! # #[event(name = "SeatBooked", version = 1)]
 //! # struct SeatBookedV1 {
 //! #     seat: String,
 //! #     price: u32,
 //! # }
-//! # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+//! # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 //! # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 //! # struct SeatBooked {
 //! #     seat: String,

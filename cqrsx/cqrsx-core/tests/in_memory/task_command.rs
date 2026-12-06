@@ -17,7 +17,7 @@ use cqrsx_core::{
     },
     journal::{repository::EventRepository, serialized_event::SerializedEvent, store::EventSourcedStore},
     memory::event_repository::MemoryEventRepository,
-    task::{NewTask, Task, attempt::TaskAttempt, format::TaskFormat},
+    task::{NewTask, attempt::TaskAttempt, format::TaskFormat, task},
     worker::{
         TaskResult, adapter::boxed::BoxedTaskAdapter, context::TaskCommand, dispatcher::TaskDispatcher, handlers::TaskHandlers,
         task_handler,
@@ -170,21 +170,21 @@ impl Aggregate for Mailbox {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "record_in_wallet", version = 1)]
 struct RecordInWallet {
     fan: String,
     ticket: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "notify", version = 1)]
 struct Notify {
     fan: String,
     ticket: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "mail_ticket", version = 1)]
 struct MailTicket {
     ticket: String,

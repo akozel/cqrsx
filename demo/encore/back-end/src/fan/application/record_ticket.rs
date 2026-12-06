@@ -8,7 +8,7 @@ use crate::{
     },
 };
 use cqrsx_core::{
-    task::Task,
+    task::task,
     worker::{TaskResult, context::TaskCommand, task_handler},
 };
 use serde::{Deserialize, Serialize};
@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 /// `Concert::SeatBooked` → `Fan.RecordTicket`: step one of ticket delivery
 /// ([`record_ticket`](super::record_ticket)).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Task)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[task(name = "encore_record_ticket", version = 1)]
 pub struct RecordTicketV1 {
     pub booking_id: Uuid,

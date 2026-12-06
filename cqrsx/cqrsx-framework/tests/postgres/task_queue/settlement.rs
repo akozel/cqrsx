@@ -3,7 +3,7 @@ use super::*;
 async fn competing_settlements_apply_exactly_one_transition_for_the_same_token() {
     let db = Database::new().await;
     let queue = Arc::new(PostgresTaskQueue::new(db.pool.clone()));
-    let task = new_task().with_metadata(serde_json::from_value(json!({"operation": "same-effect"})).unwrap());
+    let task = new_task().with_metadata([("operation", "same-effect")]);
     enqueue(&db.pool, vec![task.clone()]).await;
     let claimed = claim(&queue).await.pop().unwrap();
     let mut gate = db.pool.begin().await.unwrap();

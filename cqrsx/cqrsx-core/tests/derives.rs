@@ -1,4 +1,4 @@
-//! The derive macros as a downstream crate uses them: what their expansions do once compiled, on the edges the
+//! The macros as a downstream crate uses them: what their expansions do once compiled, on the edges the
 //! examples leave out (chains of versions, shapes of event types, raw field names, enums without variants, an
 //! overridden code).
 // Test code: a panic is the failed check (rule 8 of .claude/rules/rust-style.md); clippy.toml allows it only inside
@@ -14,11 +14,11 @@ use cqrsx_core::{
     command::{CommandError, CommandExecutor, CommitReport, metadata::CommandMetadata},
     domain::{
         aggregate::Aggregate,
-        command::{Command, CommandId, Decide, Label},
-        event::{DecodeError, Event, EventFormat, Events, Step, Stored},
+        command::{Command, CommandId, Decide},
+        event::{DecodeError, Event, EventFormat, Events, Step, Stored, event},
         rejection::Rejection,
     },
-    task::{NewTask, Task, attempt::TaskAttempt, format::TaskFormat},
+    task::{NewTask, Task, attempt::TaskAttempt, format::TaskFormat, task},
     worker::{
         TaskHandler, TaskResult,
         adapter::{TaskAdapter, json::JsonTaskAdapter},
@@ -37,13 +37,13 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[event(name = "SeatBooked", version = 1)]
 struct SeatBooked {
     seat: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[event(name = "Noted", version = 1)]
 struct Noted {
     note: String,
@@ -85,7 +85,7 @@ mod chain {
     use std::collections::HashMap;
 
     /// Version 1, stored as `TicketSold`: the price in whole euros.
-    #[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Deserialize)]
     #[event(name = "TicketSold", version = 1)]
     pub(super) struct SeatBookedV1 {
         pub(super) seat: String,
@@ -93,7 +93,7 @@ mod chain {
     }
 
     /// Version 2: the price in cents.
-    #[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Deserialize)]
     #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
     pub(super) struct SeatBookedV2 {
         pub(super) seat: String,
@@ -111,7 +111,7 @@ mod chain {
 
     /// Version 3, the current one: the seat as its row and number. A seat that does not parse becomes row `?`,
     /// number 0: the step is total.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "SeatBooked", version = 3, previous = SeatBookedV2)]
     pub(super) struct SeatBooked {
         pub(super) row: char,
@@ -139,13 +139,13 @@ mod chain {
         }
     }
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "ConcertAnnounced", version = 1)]
     pub(super) struct ConcertAnnounced {
         pub(super) artist: String,
     }
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "BookingCancelled", version = 1)]
     pub(super) struct BookingCancelled {
         pub(super) seat: String,
@@ -181,15 +181,15 @@ mod chain {
     }
 
     /// Event types that are not a struct with fields: a unit struct, a tuple struct, an enum.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "DoorsOpened", version = 1)]
     pub(super) struct DoorsOpened;
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "Delta", version = 1)]
     pub(super) struct Delta(pub(super) i64);
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "Access", version = 1)]
     pub(super) enum Access {
         Granted,
@@ -204,7 +204,7 @@ mod chain {
     }
 
     /// A field removed from an event without a new version: `Noted` once had `author`; the stored JSON still has it.
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "Noted", version = 1)]
     pub(super) struct Noted {
         pub(super) text: String,
@@ -214,7 +214,7 @@ mod chain {
     }
 
     /// What a node of an older release still has: the field the newer release removed is required here.
-    #[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Deserialize)]
     #[event(name = "Noted", version = 1)]
     pub(super) struct NotedWithAuthor {
         pub(super) text: String,
@@ -223,13 +223,13 @@ mod chain {
 
     /// A new field that the old payload does not have and its envelope does: the hall, when the doors were closed and
     /// in which shift.
-    #[derive(Debug, Clone, PartialEq, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Deserialize)]
     #[event(name = "DoorsClosed", version = 1)]
     pub(super) struct DoorsClosedV1 {
         pub(super) by: String,
     }
 
-    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Event)]
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[event(name = "DoorsClosed", version = 2, previous = DoorsClosedV1)]
     pub(super) struct DoorsClosed {
         pub(super) by: String,
@@ -560,7 +560,7 @@ mod chain {
     }
 }
 
-#[derive(Serialize, Task)]
+#[derive(Serialize)]
 #[task(name = "send_e_ticket", version = 2)]
 struct SendETicket<'a> {
     seat: &'a str,
@@ -577,40 +577,97 @@ fn a_derived_task_has_its_format_and_publishes() {
     );
 }
 
-/// A refund whose tenant and kind are said of the task, not part of its business data.
-#[derive(Debug, PartialEq, Serialize, Deserialize, Task)]
+/// An event and a task whose attributes stand above their derives and are written by their paths, with nothing of
+/// cqrsx imported: serde reads the type as it is written.
+mod above_the_derives {
+    use serde::{Deserialize, Serialize};
+
+    #[cqrsx_core::domain::event::event(name = "SeatMoved", version = 1)]
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    pub(super) struct SeatMoved {
+        #[serde(default)]
+        pub(super) new_seat: String,
+    }
+
+    #[cqrsx_core::task::task(name = "move_seat", version = 1)]
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    pub(super) struct MoveSeat {
+        #[serde(default)]
+        pub(super) row: String,
+        pub(super) seat: String,
+    }
+}
+
+#[test]
+fn an_attribute_stands_above_the_derives_of_its_type_as_well_as_below_them() {
+    use above_the_derives::{MoveSeat, SeatMoved};
+    assert_eq!((SeatMoved::TYPE, SeatMoved::VERSION), ("SeatMoved", 1));
+    let format = EventFormat {
+        event_type: "SeatMoved",
+        event_version: 1,
+    };
+    assert_eq!(SeatMoved::FORMATS, [format]);
+    let metadata = std::collections::HashMap::new();
+    let command_id = CommandId::generate();
+    let stored = Stored {
+        aggregate_id: "hall-1",
+        sequence: 1,
+        command_id,
+        correlation_id: command_id,
+        recorded_at: chrono::Utc::now(),
+        metadata: &metadata,
+    };
+    let moved = SeatMoved::decode(format, r#"{"newSeat":"C1"}"#, &stored).unwrap();
+    assert_eq!(moved, SeatMoved { new_seat: "C1".into() });
+    assert_eq!(serde_json::to_value(&moved).unwrap(), json!({ "newSeat": "C1" }));
+
+    assert_eq!((MoveSeat::TYPE, MoveSeat::VERSION), ("move_seat", 1));
+    let task = NewTask::try_new(MoveSeat {
+        row: "C".into(),
+        seat: "C1".into(),
+    })
+    .unwrap();
+    assert_eq!(task.payload(), &json!({ "row": "C", "seat": "C1" }));
+    assert_eq!(
+        serde_json::from_value::<MoveSeat>(json!({ "seat": "C1" })).unwrap().row,
+        "",
+        "the serde attributes of the type are kept"
+    );
+}
+
+/// A refund of a tenant.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[task(name = "issue_refund", version = 1)]
 struct IssueRefund {
-    #[label]
     tenant: String,
     amount: u32,
-    #[label]
     r#type: u8,
 }
 
-/// Hands the decoded refund to the test.
-struct Refunds(std::sync::Arc<std::sync::Mutex<Vec<IssueRefund>>>);
+/// Hands the decoded refund and the metadata of its attempt to the test.
+struct Refunds(std::sync::Arc<std::sync::Mutex<Vec<(IssueRefund, serde_json::Value)>>>);
 
 impl TaskHandler<IssueRefund> for Refunds {
-    async fn handle(&self, refund: IssueRefund, _: &TaskContext, _: TaskCommand) -> TaskResult {
-        self.0.lock().unwrap().push(refund);
+    async fn handle(&self, refund: IssueRefund, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
+        self.0.lock().unwrap().push((refund, ctx.attempt().metadata().clone()));
         TaskResult::Done
     }
 }
 
 #[tokio::test]
-async fn a_derived_task_keeps_its_labels_in_the_metadata() {
-    assert_eq!(IssueRefund::LABELS, ["tenant", "type"]);
+async fn the_body_of_a_derived_task_is_its_payload_and_its_metadata_is_what_the_application_gave() {
     let refund = || IssueRefund {
         tenant: "acme".into(),
         amount: 80,
         r#type: 2,
     };
-    let task = NewTask::try_new(refund()).unwrap();
-    assert_eq!(task.payload(), &json!({ "amount": 80 }));
-    assert_eq!(task.metadata(), &json!({ "tenant": "acme", "type": 2 }));
-    // The runtime claims the row as it was written; the adapter puts the labels back before it decodes.
+    let task = NewTask::try_new(refund()).unwrap().with_metadata([("trace_id", "t-1")]);
+    assert_eq!(task.payload(), &json!({ "tenant": "acme", "amount": 80, "type": 2 }));
+    assert_eq!(task.metadata(), &json!({ "trace_id": "t-1" }));
+    // The runtime claims the row as it was written: the handler gets the payload from the body alone.
     let claim = TaskAttempt::try_new(
         task.id(),
         task.format().clone(),
@@ -632,7 +689,10 @@ async fn a_derived_task_keeps_its_labels_in_the_metadata() {
         invoke(TaskAttempt::try_first(&refund(), json!({})).unwrap()).await,
         TaskResult::Done
     );
-    assert_eq!(*decoded.lock().unwrap(), [refund(), refund()]);
+    assert_eq!(
+        *decoded.lock().unwrap(),
+        [(refund(), json!({ "trace_id": "t-1" })), (refund(), json!({}))]
+    );
 }
 
 #[derive(Debug, Serialize)]
@@ -691,9 +751,6 @@ fn derived_rejections_report_their_codes_and_fields() {
 #[derive(Command)]
 struct BookSeat {
     seat: String,
-    #[label]
-    fan_id: String,
-    #[label]
     r#type: u8,
 }
 
@@ -702,45 +759,31 @@ struct Ping;
 
 #[derive(Command)]
 struct Note<T: Display> {
-    #[label]
     note: T,
 }
 
+#[derive(Command)]
+struct r#Move(u8);
+
 #[test]
-fn a_derived_command_reports_its_name_and_labels_in_field_order() {
+fn a_derived_command_reports_the_name_of_its_type() {
     let book = BookSeat {
         seat: "B4".into(),
-        fan_id: "fox".into(),
         r#type: 2,
     };
+    assert_eq!(book.name(), "BookSeat");
     assert_eq!(
-        (book.name(), book.labels()),
-        (
-            "BookSeat",
-            vec![
-                Label {
-                    name: "fan_id",
-                    value: "fox".to_owned()
-                },
-                Label {
-                    name: "type",
-                    value: "2".to_owned()
-                }
-            ]
-        )
+        (book.seat.as_str(), book.r#type),
+        ("B4", 2),
+        "the fields are the command's only"
     );
-    assert_eq!(book.seat, "B4", "a field without an attribute is the command's only");
-    assert_eq!((Ping.name(), Ping.labels()), ("Ping", vec![]));
+    assert_eq!(Ping.name(), "Ping");
     let note = Note { note: 'x' };
+    assert_eq!((note.name(), note.note.to_string()), ("Note", "x".to_owned()));
     assert_eq!(
-        (note.name(), note.labels()),
-        (
-            "Note",
-            vec![Label {
-                name: "note",
-                value: "x".to_owned()
-            }]
-        )
+        (r#Move(1).name(), r#Move(1).0),
+        ("Move", 1),
+        "a raw name is reported without its prefix"
     );
 }
 
@@ -798,10 +841,7 @@ impl Decide<Tally> for Add {
 }
 
 #[derive(Command)]
-struct Reset {
-    #[label]
-    by: String,
-}
+struct Reset;
 
 impl Decide<Tally> for Reset {
     fn decide(self, _: &Tally, _: &u32) -> Result<Counted, OverTheLimit> {
@@ -834,32 +874,11 @@ fn derived_commands_route_every_variant_to_its_decision_and_report_it() {
     };
     assert_eq!(decide(add(2)), Ok(Counted::Added(2)));
     assert_eq!(decide(add(3)), Err(OverTheLimit));
-    assert_eq!(decide(TallyCommand::Reset(Reset { by: "ops".into() })), Ok(Counted::Reset));
-    let reset = TallyCommand::Reset(Reset { by: "ops".into() });
-    assert_eq!(
-        [(add(1).name(), add(1).labels()), (reset.name(), reset.labels())],
-        [
-            ("Add", vec![]),
-            (
-                "Reset",
-                vec![Label {
-                    name: "by",
-                    value: "ops".to_owned()
-                }]
-            )
-        ]
-    );
-    let only = Only::One(Reset { by: "ops".into() });
-    assert_eq!(
-        (only.name(), only.labels()),
-        (
-            "Reset",
-            vec![Label {
-                name: "by",
-                value: "ops".to_owned()
-            }]
-        )
-    );
+    assert_eq!(decide(TallyCommand::Reset(Reset)), Ok(Counted::Reset));
+    let reset = TallyCommand::Reset(Reset);
+    assert_eq!([add(1).name(), reset.name()], ["Add", "Reset"]);
+    let only = Only::One(Reset);
+    assert_eq!(only.name(), "Reset");
     assert_eq!(
         Decide::<Tally>::decide(only, &Tally(4), &5),
         Ok(Counted::Reset),
@@ -878,17 +897,8 @@ enum Reported {
 
 #[test]
 fn a_command_enum_without_decide_still_reports_its_command() {
-    let reported = Reported::Reset(Reset { by: "ops".into() });
-    assert_eq!(
-        (reported.name(), reported.labels()),
-        (
-            "Reset",
-            vec![Label {
-                name: "by",
-                value: "ops".to_owned()
-            }]
-        )
-    );
+    let reported = Reported::Reset(Reset);
+    assert_eq!(reported.name(), "Reset");
 }
 
 /// An enum of commands that only decides: `Decide` on an enum does not need `Command` (its variants may lack it).
@@ -1023,7 +1033,7 @@ impl CommandExecutor<Tally> for RecordingTallies {
 /// Resets the tally of the refund's tenant: the one command of the task.
 #[task_handler]
 async fn reset_tally(refund: IssueRefund, command: TaskCommand) -> TaskResult {
-    let reset = TallyCommand::Reset(Reset { by: "refund".into() });
+    let reset = TallyCommand::Reset(Reset);
     match command.execute::<Tally>(&refund.tenant, reset).await {
         Ok(_) => TaskResult::done(),
         Err(_) => TaskResult::retry("tally"),

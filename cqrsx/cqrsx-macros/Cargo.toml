@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.98"
 license.workspace = true
 repository.workspace = true
-description = "Derive macros of cqrsx (Command, Decide, Event, Events, Task, Rejection) and its #[task_handler] attribute"
+description = "Macros of cqrsx: the derives Command, Decide, Events, Rejection and the attributes #[event], #[task], #[task_handler]"
 keywords = ["cqrs", "event-sourcing", "derive"]
 categories = ["development-tools::procedural-macro-helpers"]
 

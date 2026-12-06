@@ -27,7 +27,7 @@ nothing and calls nobody.
 A task is declared as data, with a name and a version, as an event is:
 
 ```scene demo/ticketing-example/src/fan/application/record_ticket.rs
-@lines Task)] .. pub struct RecordTicketV2 {
+@lines #[task(name = "record_ticket", version = 2)] .. pub struct RecordTicketV2 {
 
 @line #[task(name = "record_ticket", version = 2)]
 **Its name and version**: the queue keeps the task by them.

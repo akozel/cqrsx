@@ -1,4 +1,4 @@
-//! What the expansions of `#[derive(Event)]` and `#[derive(Events)]` call; not an API.
+//! What the expansions of `#[event(…)]` and `#[derive(Events)]` call; not an API.
 use super::{DecodeError, Event, EventFormat, payload_error};
 use serde::{Serialize, de::DeserializeOwned};
 

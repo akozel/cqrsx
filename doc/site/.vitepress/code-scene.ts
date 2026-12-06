@@ -55,7 +55,7 @@ const decorates = (line: string) => /^(#\[|\/\/\/)/.test(line.trimStart())
 const documents = (line: string) => /^\/\/[/!]/.test(line.trimStart())
 
 // The derives of the framework: a scene keeps them and folds the rest of a derive list into `…`.
-const FRAMEWORK_DERIVES = new Set(['Event', 'Events', 'Command', 'Decide', 'Task', 'Rejection'])
+const FRAMEWORK_DERIVES = new Set(['Events', 'Command', 'Decide', 'Rejection'])
 
 /** A derive list as a scene shows it: `#[derive(Debug, Clone, Events)]` becomes `#[derive(Events, …)]`, the derives of
  *  the framework first; a list without one is left out (`undefined`); any other line is shown as it is. */

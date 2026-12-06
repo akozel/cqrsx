@@ -1,12 +1,12 @@
 //! The first version of the fact: the refund in whole euros.
 use crate::shared::domain::{FanId, venue::SeatId};
-use cqrsx_core::domain::event::Event;
+use cqrsx_core::domain::event::event;
 use serde::Deserialize;
 use uuid::Uuid;
 
 /// A cancellation as release 1 stored it. Stored events never change: this struct is only read,
 /// and [`BookingCancelled`](super::BookingCancelled) is the step from it.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Event)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[event(name = "BookingCancelled", version = 1)]
 pub struct BookingCancelledV1 {
     pub seat: SeatId,

@@ -24,13 +24,13 @@ use std::sync::Arc;
 ///
 /// ```
 /// use cqrsx_core::{
-///     task::Task,
+///     task::task,
 ///     worker::{TaskResult, context::TaskContext, handlers::TaskHandlers, task_handler},
 /// };
 /// use serde::{Deserialize, Serialize};
 /// use std::sync::Arc;
 ///
-/// #[derive(Serialize, Deserialize, Task)]
+/// #[derive(Serialize, Deserialize)]
 /// #[task(name = "send_e_ticket", version = 1)]
 /// struct SendETicket {
 ///     seat: String,

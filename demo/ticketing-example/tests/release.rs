@@ -12,7 +12,6 @@ use cqrsx_core::{
     task::NewTask,
     testing::stored::stored_history,
 };
-use serde_json::{Value, json};
 use std::time::Duration;
 use support::{Mailbox, box_office, cancel, events, fan_id};
 use ticketing_example::{
@@ -148,13 +147,10 @@ fn pending_task() -> NewTask {
         fan_id: "dino".parse().unwrap(),
     })
     .unwrap();
-    let Value::Object(metadata) = json!({
-        "command_id": "01a2491d-1ec5-71b2-9fdf-c91047645d1b",
-        "correlation_id": "01a2491d-1ec5-71b2-9fdf-c91047645d1b",
-    }) else {
-        unreachable!()
-    };
-    task.with_metadata(metadata)
+    task.with_metadata([
+        ("command_id", "01a2491d-1ec5-71b2-9fdf-c91047645d1b"),
+        ("correlation_id", "01a2491d-1ec5-71b2-9fdf-c91047645d1b"),
+    ])
 }
 
 fn metallica() -> ConcertId {

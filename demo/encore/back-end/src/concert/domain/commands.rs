@@ -1,6 +1,6 @@
 //! Commands of the `Concert` aggregate, one module per command: the intent and the rules that
 //! decide it (`impl Decide<Concert>`). The enum below is what the aggregate accepts; the derive routes every
-//! variant to its command's decision and reports it to the activity feed (name, `#[label]`).
+//! variant to its command's decision and reports it to the activity feed by its name.
 pub mod announce_concert;
 pub mod book_seat;
 pub mod cancel_booking;
@@ -26,27 +26,17 @@ mod tests {
     use cqrsx_core::domain::command::Command;
     use uuid::Uuid;
 
-    /// What the activity feed names a command by and filters it by.
+    /// What the activity feed names a command by.
     #[test]
-    fn every_command_reports_its_name_and_its_labels() {
+    fn every_command_reports_its_name() {
         let reported = [
             announce(),
             book("B4", "fox", "Fox", Uuid::now_v7()),
             cancel("B4", "fox", Uuid::now_v7()),
         ]
         .iter()
-        .map(|command| {
-            let labels: Vec<(&str, String)> = command.labels().into_iter().map(|label| (label.name, label.value)).collect();
-            (command.name(), labels)
-        })
+        .map(Command::name)
         .collect::<Vec<_>>();
-        assert_eq!(
-            reported,
-            [
-                ("AnnounceConcert", vec![]),
-                ("BookSeat", vec![("fan_id", "fox".to_owned())]),
-                ("CancelBooking", vec![("fan_id", "fox".to_owned())]),
-            ]
-        );
+        assert_eq!(reported, ["AnnounceConcert", "BookSeat", "CancelBooking"]);
     }
 }

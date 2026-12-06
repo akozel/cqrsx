@@ -1,6 +1,6 @@
 //! The path of `tests/in_memory/planning.rs` through modules on the framework in memory: a box office whose bookings go into
 //! the fans' wallets by a step of a chain, whose recorded tickets are mailed through a dependency, with a view of the
-//! halls; the commands, the tasks, the view and the chain's causation, written with the derive macros.
+//! halls; the commands, the tasks, the view and the chain's causation, written with the macros.
 use crate::modules::*;
 #[cfg(feature = "operation-utils")]
 use cqrsx_core::journal::check::{FormatCount, LongestHistory, UnreadableEvent};
@@ -20,6 +20,7 @@ use cqrsx_framework::{
     module::Module,
     setup::{Setup, SetupError},
 };
+use serde_json::json;
 use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
 
@@ -84,9 +85,9 @@ async fn the_box_office_and_the_wallets_run_through_their_modules_in_memory() {
         "one correlation id along the chain"
     );
     assert_eq!(
-        tasks[1].entry.task.metadata()["to"],
-        "fox",
-        "the label is kept in the metadata"
+        (&tasks[1].entry.task.metadata()["template"], tasks[1].entry.task.payload()),
+        (&json!("ticket"), &json!({ "to": "fox", "seat": "A1" })),
+        "the metadata of the application is kept next to the body of the task"
     );
     let recorded = cqrsx.journal().unwrap().events::<Wallet>("fox").await.unwrap();
     assert_eq!(recorded[0].correlation_id, CommandId::from(booking_id));
@@ -129,6 +130,7 @@ async fn the_chain_of_a_booking_is_read_back_from_its_mail_to_its_first_command_
         .map(|task| TaskRow {
             task_type: task.entry.task.format().task_type().to_owned(),
             id: task.entry.task.id(),
+            payload: task.entry.task.payload().clone(),
             metadata: task.entry.task.metadata().clone(),
         })
         .collect();
@@ -481,7 +483,7 @@ async fn a_snapshot_of_another_format_is_not_used_and_the_first_commit_replaces_
     assert_eq!(snapshot.format, "v1;seat_booked.2|seat_booked.1;seat_booked.2");
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&snapshot.payload).unwrap(),
-        serde_json::json!({"seats": {"A1": "fox", "A2": "panda"}})
+        json!({"seats": {"A1": "fox", "A2": "panda"}})
     );
 }
 

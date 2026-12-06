@@ -1,6 +1,6 @@
 use crate::domain::{aggregate::Aggregate, command::CommandId};
 use chrono::{DateTime, Utc};
-pub use cqrsx_macros::{Event, Events};
+pub use cqrsx_macros::{Events, event};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{collections::HashMap, fmt};
 
@@ -201,18 +201,18 @@ pub struct Stored<'a> {
 /// use chrono::{DateTime, Utc};
 /// use cqrsx_core::domain::{
 ///     command::CommandId,
-///     event::{Event, EventFormat, Step, Stored},
+///     event::{Event, EventFormat, Step, Stored, event},
 /// };
 /// use serde::{Deserialize, Serialize};
 /// use std::collections::HashMap;
 ///
-/// #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// #[event(name = "DoorsClosed", version = 1)]
 /// pub struct DoorsClosedV1 {
 ///     pub by: String,
 /// }
 ///
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "DoorsClosed", version = 2, previous = DoorsClosedV1)]
 /// pub struct DoorsClosed {
 ///     pub by: String,
@@ -257,7 +257,7 @@ impl<P, E: From<P>> Step<P> for E {
 }
 
 /// The stored name and version of one event type and how it reads every stored format of its chain: what
-/// `#[derive(Event)]` writes from its `#[event(name = "…", version = N)]` and, for a later version, `previous = Type`.
+/// `#[event(name = "…", version = N)]` writes for its type and, for a later version, with `previous = Type`.
 ///
 /// Both are stored with every event of the type (`event_type`, `event_version`) and read back by
 /// [`decode`](Self::decode), so a published name and version never change: a new meaning is a new version. An
@@ -265,16 +265,16 @@ impl<P, E: From<P>> Step<P> for E {
 /// [`Events`]; the journal stores the JSON of the variant's struct, without the tag of the enum.
 ///
 /// ```
-/// use cqrsx_core::domain::event::{Event, Events};
+/// use cqrsx_core::domain::event::{Event, Events, event};
 /// use serde::{Deserialize, Serialize};
 ///
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatBooked", version = 1)]
 /// pub struct SeatBooked {
 ///     pub seat: String,
 /// }
 ///
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "BookingCancelled", version = 1)]
 /// pub struct BookingCancelled {
 ///     pub seat: String,
@@ -300,9 +300,9 @@ impl<P, E: From<P>> Step<P> for E {
 /// Every variant carries one event type, so a variant with fields of its own does not compile:
 ///
 /// ```compile_fail
-/// # use cqrsx_core::domain::event::{Event, Events};
+/// # use cqrsx_core::domain::event::{Events, event};
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBooked {
 /// #     pub seat: String,
@@ -318,9 +318,9 @@ impl<P, E: From<P>> Step<P> for E {
 /// version of its neighbour:
 ///
 /// ```compile_fail
-/// # use cqrsx_core::domain::event::{Event, Events};
+/// # use cqrsx_core::domain::event::{Events, event};
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBooked {
 /// #     pub seat: String,
@@ -337,12 +337,13 @@ impl<P, E: From<P>> Step<P> for E {
 /// }
 /// ```
 ///
-/// And `Event` needs its attribute:
+/// And the attribute needs both its name and its version:
 ///
 /// ```compile_fail
-/// # use cqrsx_core::domain::event::Event;
+/// # use cqrsx_core::domain::event::event;
 /// # use serde::{Deserialize, Serialize};
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// #[event(name = "SeatBooked")]
 /// pub struct SeatBooked {
 ///     pub seat: String,
 /// }
@@ -355,17 +356,17 @@ impl<P, E: From<P>> Step<P> for E {
 /// event). An event stored as any version of the chain reads as the current one:
 ///
 /// ```
-/// use cqrsx_core::domain::event::Event;
+/// use cqrsx_core::domain::event::event;
 /// use serde::{Deserialize, Serialize};
 ///
-/// #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// #[event(name = "SeatBooked", version = 1)]
 /// pub struct SeatBookedV1 {
 ///     pub seat: String,
 ///     pub price: u32,
 /// }
 ///
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 /// pub struct SeatBooked {
 ///     pub seat: String,
@@ -383,15 +384,15 @@ impl<P, E: From<P>> Step<P> for E {
 /// does not compile: the previous version of an event is exactly one less. A skipped version:
 ///
 /// ```compile_fail,E0080
-/// # use cqrsx_core::domain::event::Event;
+/// # use cqrsx_core::domain::event::event;
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBookedV1 {
 /// #     pub seat: String,
 /// #     pub price: u32,
 /// # }
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatBooked", version = 3, previous = SeatBookedV1)]
 /// pub struct SeatBooked {
 ///     pub seat: String,
@@ -408,15 +409,15 @@ impl<P, E: From<P>> Step<P> for E {
 /// less):
 ///
 /// ```compile_fail,E0080
-/// # use cqrsx_core::domain::event::Event;
+/// # use cqrsx_core::domain::event::event;
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBookedV1 {
 /// #     pub seat: String,
 /// #     pub price: u32,
 /// # }
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatBooked", version = 1, previous = SeatBookedV1)]
 /// pub struct SeatBooked {
 ///     pub seat: String,
@@ -432,15 +433,15 @@ impl<P, E: From<P>> Step<P> for E {
 /// A step that is not written (the step from `SeatBookedV1` to `SeatBooked` is not written):
 ///
 /// ```compile_fail,E0277
-/// # use cqrsx_core::domain::event::Event;
+/// # use cqrsx_core::domain::event::event;
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBookedV1 {
 /// #     pub seat: String,
 /// #     pub price: u32,
 /// # }
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 /// pub struct SeatBooked {
 ///     pub seat: String,
@@ -452,15 +453,15 @@ impl<P, E: From<P>> Step<P> for E {
 /// `SeatBookedV1` to `SeatBooked` is not written):
 ///
 /// ```compile_fail,E0277
-/// # use cqrsx_core::domain::event::Event;
+/// # use cqrsx_core::domain::event::event;
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBookedV1 {
 /// #     pub seat: String,
 /// #     pub price: u32,
 /// # }
-/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 /// # pub struct SeatBooked {
 /// #     pub seat: String,
@@ -477,15 +478,15 @@ impl<P, E: From<P>> Step<P> for E {
 /// The step of one pair of versions written twice, as a `From` and as a `Step`:
 ///
 /// ```compile_fail,E0119
-/// # use cqrsx_core::domain::event::{Event, Step, Stored};
+/// # use cqrsx_core::domain::event::{Step, Stored, event};
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBookedV1 {
 /// #     pub seat: String,
 /// #     pub price: u32,
 /// # }
-/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 /// # pub struct SeatBooked {
 /// #     pub seat: String,
@@ -506,9 +507,9 @@ impl<P, E: From<P>> Step<P> for E {
 /// The first version of an event is 1. This one compiles:
 ///
 /// ```
-/// # use cqrsx_core::domain::event::Event;
+/// # use cqrsx_core::domain::event::event;
 /// # use serde::{Deserialize, Serialize};
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatMoved", version = 1)]
 /// pub struct SeatMoved {
 ///     pub seat: String,
@@ -518,9 +519,9 @@ impl<P, E: From<P>> Step<P> for E {
 /// and this one, a first version that is 2, does not (the first version of an event is 1):
 ///
 /// ```compile_fail,E0080
-/// # use cqrsx_core::domain::event::Event;
+/// # use cqrsx_core::domain::event::event;
 /// # use serde::{Deserialize, Serialize};
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatMoved", version = 2)]
 /// pub struct SeatMoved {
 ///     pub seat: String,
@@ -531,14 +532,14 @@ impl<P, E: From<P>> Step<P> for E {
 /// chain, and the enum compiles:
 ///
 /// ```
-/// # use cqrsx_core::domain::event::{Event, Events};
+/// # use cqrsx_core::domain::event::{Events, event};
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBookedV1 {
 /// #     pub seat: String,
 /// # }
-/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 /// # pub struct SeatBooked {
 /// #     pub seat: String,
@@ -548,7 +549,7 @@ impl<P, E: From<P>> Step<P> for E {
 /// #         Self { seat: v1.seat }
 /// #     }
 /// # }
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatMoved", version = 1)]
 /// pub struct SeatMoved {
 ///     pub seat: String,
@@ -570,14 +571,14 @@ impl<P, E: From<P>> Step<P> for E {
 /// `SeatBooked` v1 (two events of the enum are stored under one name and version):
 ///
 /// ```compile_fail,E0080
-/// # use cqrsx_core::domain::event::{Event, Events};
+/// # use cqrsx_core::domain::event::{Events, event};
 /// # use serde::{Deserialize, Serialize};
-/// # #[derive(Clone, Debug, PartialEq, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 1)]
 /// # pub struct SeatBookedV1 {
 /// #     pub seat: String,
 /// # }
-/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// # #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
 /// # pub struct SeatBooked {
 /// #     pub seat: String,
@@ -587,7 +588,7 @@ impl<P, E: From<P>> Step<P> for E {
 /// #         Self { seat: v1.seat }
 /// #     }
 /// # }
-/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 /// #[event(name = "SeatMoved", version = 2, previous = SeatBookedV1)]
 /// pub struct SeatMoved {
 ///     pub seat: String,
@@ -607,7 +608,7 @@ impl<P, E: From<P>> Step<P> for E {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` has no stored event name and version",
     label = "not an event type",
-    note = "derive `cqrsx_core::domain::event::Event` on it, with `#[event(name = \"…\", version = N)]`"
+    note = "put `#[event(name = \"…\", version = N)]` of `cqrsx_core::domain::event` on it"
 )]
 pub trait Event: Sized {
     /// The name stored with every event of the type: `event_type`.

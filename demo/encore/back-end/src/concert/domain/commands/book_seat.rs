@@ -10,8 +10,6 @@ use uuid::Uuid;
 pub struct BookSeat {
     /// Raw seat text from the UI; the aggregate validates it (rule R3).
     pub seat: String,
-    /// The activity feed shows and filters a booking by its fan.
-    #[label]
     pub fan_id: FanId,
     pub fan_name: String,
     pub booking_id: Uuid,
