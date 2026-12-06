@@ -32,7 +32,7 @@ rejection fails the task.
 @show pub async fn send_e_ticket(
 
 @line pub async fn send_e_ticket(
-**The mail service** is provided by the module.
+**The mail service** is provided by the [module](/getting-started/configuration).
 
 @line Ok(()) => TaskResult::done(),
 **Done**: the task leaves the queue.

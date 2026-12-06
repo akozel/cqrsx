@@ -5,8 +5,9 @@ pageClass: wide
 
 # An event
 
-An **event** is a fact the [aggregate](/getting-started/aggregate/aggregate) accepted: seat B4 was booked by
-Fox. An event is written once and never changed. The state of the aggregate is what its events add up to.
+An **event** is a fact the [aggregate](/getting-started/aggregate/aggregate) accepted, in the words of
+[the business](/getting-started/example-app): seat B4 was booked by Fox. An event is written once and never
+changed. The state of the aggregate is what its events add up to.
 
 <TermPath path="write" lit="event" />
 
@@ -35,15 +36,25 @@ A variant holds the event itself:
 **What was true then.** The fact keeps the price paid: a new price list never rewrites history.
 ```
 
-The aggregate applies its events, one after another, to get its state:
+To get the state of the [aggregate](/getting-started/aggregate/aggregate), the framework loads its last
+snapshot, a saved copy of its state, and the events written after it in the
+[event store](/reference/event-store). It applies these events one after another, in the order they were
+written; the result is the current state:
 
 ```scene demo/ticketing-example/src/concert/domain/aggregate.rs
-@lines fn apply(&mut self .. }) => self.info = Some(ConcertInfo { artist, city, date }),
-@show ConcertEvent::BookingCancelled(BookingCancelled
+@lines impl Aggregate for Concert {
+@show fn apply(&mut self, event: ConcertEvent)
+the name and the types of the aggregate
 
-@line fn apply( .. }) => self.info = Some(
-**One arm per event.** Loading a concert applies its events in order.
+@line fn apply(
+**One arm per event.** `apply` never refuses: a fact has already happened, so no rule is checked here.
 
-@block ConcertEvent::BookingCancelled(BookingCancelled
-**No rules here.** `apply` never refuses: a fact has already happened.
+@block:indigo ConcertEvent::ConcertAnnounced(ConcertAnnounced {
+**ConcertAnnounced** sets the info of the concert: who plays, where and when.
+
+@block:green ConcertEvent::SeatBooked(SeatBooked {
+**SeatBooked** adds a booking for the seat, with the fan and the price the event keeps.
+
+@block:amber ConcertEvent::BookingCancelled(BookingCancelled
+**BookingCancelled** removes the booking: the seat is free again.
 ```

@@ -37,6 +37,9 @@ Its two levels of depth are two parts of the menu:
   code": every name on the model becomes a type; model, declare, run), then a chapter for every kind of part, folded
   in the menu (a chapter of one page is a plain item). A chapter holds only the pages that declare the part, with a
   tiny fragment of the real code, its **Configuration** when it has one and its **Testing** when it has one, last.
+  The configuration of the framework as a whole (register a module, build the process) is not a page of Commands:
+  it is the last item of the part, a service page with a gear before it. What a reader does with a part stays with
+  the part: the call that executes a command closes the page Commands.
   A test that needs the parts of several chapters stands in the last of them (the decision test, in Events).
   Reading Getting started alone, in order, must give a whole picture.
 - **Under the hood** is how the engine works inside: delivery, deduplication, locks, order, retries. It is grouped
@@ -79,10 +82,48 @@ Nothing is committed unless he asks for that commit.
   are left out (the page explains), and a derive list keeps only the derives of cqrsx, first, with the rest folded:
   `#[derive(Events, …)]`; a list without one is left out. A scene of more than about 15 lines asks to be cut. A "what if…"
   page shows code only when one line of it is the answer.
+- **A decision is shown whole.** The 15 lines give way where every line is the idea: `impl Decide` of `BookSeat`
+  stands with all its rules ("it is fine to show all the rules; just mark them with different colours, so that it
+  is easier to read"). Each rule is a block of its own, with one clause for a note (what must hold, or which
+  rejection is the answer). The colours tell the outcomes apart, not the neighbours: every rule ends in a
+  rejection, so the rules are orange, never blue between them, and the one good outcome, the event that ends the
+  decision, is green. The rules that the concert and its hall answer share one orange; the rule that also reads the
+  settings (`ConcertRules`) takes the second shade (`@block:darkorange`), and its note says why it differs. Blocks
+  of one colour touch: a hairline drawn between them was removed at once.
+- **`apply` is shown the same way: whole, one block per arm.** On An event the header `impl Aggregate for Concert {`
+  stands above it, the types folded into one comment of the scene. The arms take the colours of the entities they
+  change on Aggregates: indigo for the concert's info, green for a booking added, amber for a booking removed.
+- **A scene never leaves a statement open.** A shown `impl … {` without its `}` looks careless, the owner said, and
+  asked that it never happen. The engine sees to it: a shown line that begins a statement brings the lines that end
+  it (`}`; `) -> T {` and `}` of a function; the last call of a chain), with `// …` before them for what is skipped,
+  and a fragment that still leaves a bracket without its pair fails the build. So show a statement from its first
+  line, and mark an arm or a body with `@block`, which takes its closing line too.
+- **One scene for one kind of thing.** When a fragment shows parts of different roles, give each its own scene with
+  a sentence before it: on Aggregates, the entities (`ConcertInfo`, `Booking`), then the aggregate itself (the
+  root and its `impl Aggregate`).
+- **`// …` is noise; leave as few as the truth allows.** The owner found the marks of the aggregate's scene "visual
+  noise". Rather show the two lines that would be skipped (`const TYPE`, `type Id`: he missed them). A body that
+  another page shows in full is folded with `@fold`, and the text under the directive stands in the body as a
+  comment that says what the body is about (`// how every event changes the concert`). A text under `@show` or
+  `@lines` is a comment above the fragment (above its first line a reader sees, past a hidden doc comment), for where the fragment stands when its surroundings are not shown
+  (`// an API entry point of the application` over the call that executes a command). Between two whole items of a
+  file the engine puts a blank line by itself; inside a body a `// …` stays, because there it is the truth.
+- **Names of the code that each need a word get a list under the scene**, seen at once, not a note that waits for
+  the pointer: the name in code, a colon, one clause (`Id`: the id of one concert, the key of its events). The six
+  items of `impl Aggregate` are explained so, and the block is not marked as well: one explanation, one place.
+  Say what a name is in the model, not what the aggregate does with it, and show how the names depend on one
+  another: `Command` is a request for a change, and `Event` and `Rejection` stand under it, as a nested list, as
+  the two results of that request ("what the aggregate can be asked for / answer with / refuse" was sent back).
+- **A sentence before a scene says something or is not written.** "What the aggregate holds:" was cut as of
+  doubtful use; "as the entities of an order are in Real-world actions" gave way to the statement itself ("The
+  entities in code: …"). Do not send the reader back to another page for what one clause can say here.
 - **A title is short and true to its page.** It fits one line of the menu and says what the page holds, without
   judging more than the page shows: "Why CRUD is not enough", not "why CRUD is bad"; "Real-world actions", not
   "queries" for a page mostly about actions (a word of the vocabulary keeps its meaning in a title too). Sentence
-  case. Titles are his: propose two or three, with one recommended, and let him pick.
+  case. Titles are his: propose two or three, with one recommended, and let him pick. A page that stands in the
+  menu among chapters is named as they are, in the plural and without an article: "Aggregates" and "Commands"
+  next to "Events" and "Tasks"; a page inside a chapter keeps its article ("An event"), which also tells it from
+  the card of the term ("Event").
 - **A caption of a slide** is the pattern or the action in one sentence, then one line for every element lit on the
   slide: what that element answers for there. Say what it is, not how it works: "is the true state of its
   entities" rather than "gets its state from its events".
@@ -97,10 +138,19 @@ Nothing is committed unless he asks for that commit.
 - **Link a related term once per page**, at its first mention, to the page that explains it, or to its card where
   no page does. The term the page defines is in bold, not linked. Links are welcome in the text and never in a
   figure.
+- **An example that names Fox, Panda or a seat links to Example app**, at that first mention: in "the words of
+  the business: book seat B4 for Fox" the words "the business" are the link. A reader who came from a search does
+  not know who Fox is or what B4 is.
 - **Links inside the site are routes from its root** (`/concepts/view`), never relative: a card also opens in the
   side panel of a diagram on another page, where a relative link leads astray.
 - **The key page of a part is starred in the menu**: its text in `config.mts` is
   `<span class="sidebar-key">…</span>` (bold, a star before it, `theme/custom.css`). One per part at most.
+- **A service page has a gear in the menu**: `<span class="sidebar-gear">…</span>`, drawn in the colour of its
+  text, so it does not call for attention (Configuration, last in Getting started).
+- **A page the reader may skip has a bookmark in the menu**: `<span class="sidebar-bookmark">…</span>`, an outline
+  bookmark in the colour of the site before a title of plain weight. It is quieter than the star on purpose: the
+  star says "the most important page", the bookmark "do not skip this one". The owner found the bold star too loud
+  for this; do not make a second mark bold.
 - **No "next" and no "soon"**: VitePress puts the links to the previous and the next page by the order of the menu.
 
 ## Figures

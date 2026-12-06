@@ -115,9 +115,12 @@ watch(current, paint)
 <style>
 /* The colours of a marked block: its tint, the tint while it is pointed at, and the edge of its note. They are global
    because the marked lines come from the page, outside the component. The named ones are the colours of the entities
-   on the figure of an order; on the dark background a tint needs more strength. */
+   on the figure of an order; `darkorange` is a second shade of orange, for a block of the same kind as its orange
+   neighbours that still differs from them (a rule of a decision that reads the settings, among the rules the state
+   answers). On the dark background a tint needs more strength. */
 .code-scene__tone--blue { --mark: rgba(14, 165, 233, 0.12); --mark-strong: rgba(14, 165, 233, 0.26); --mark-edge: #0284c7; }
 .code-scene__tone--orange { --mark: rgba(245, 158, 11, 0.14); --mark-strong: rgba(245, 158, 11, 0.3); --mark-edge: #d97706; }
+.code-scene__tone--darkorange { --mark: rgba(234, 88, 12, 0.15); --mark-strong: rgba(234, 88, 12, 0.3); --mark-edge: #c2410c; }
 .code-scene__tone--indigo { --mark: rgba(100, 108, 255, 0.14); --mark-strong: rgba(100, 108, 255, 0.3); --mark-edge: var(--vp-c-indigo-3); }
 .code-scene__tone--green { --mark: rgba(16, 185, 129, 0.14); --mark-strong: rgba(16, 185, 129, 0.3); --mark-edge: var(--vp-c-green-3); }
 .code-scene__tone--amber { --mark: rgba(234, 179, 8, 0.16); --mark-strong: rgba(234, 179, 8, 0.32); --mark-edge: var(--vp-c-yellow-3); }
@@ -125,6 +128,7 @@ watch(current, paint)
 .code-scene__tone--grey { --mark: rgba(142, 150, 170, 0.14); --mark-strong: rgba(142, 150, 170, 0.3); --mark-edge: var(--vp-c-text-3); }
 .dark .code-scene__tone--blue { --mark: rgba(56, 189, 248, 0.16); --mark-strong: rgba(56, 189, 248, 0.32); --mark-edge: #38bdf8; }
 .dark .code-scene__tone--orange { --mark: rgba(251, 191, 36, 0.16); --mark-strong: rgba(251, 191, 36, 0.32); --mark-edge: #fbbf24; }
+.dark .code-scene__tone--darkorange { --mark: rgba(249, 115, 22, 0.2); --mark-strong: rgba(249, 115, 22, 0.36); --mark-edge: #fb923c; }
 .dark .code-scene__tone--indigo { --mark: rgba(129, 140, 248, 0.2); --mark-strong: rgba(129, 140, 248, 0.36); }
 .dark .code-scene__tone--green { --mark: rgba(52, 211, 153, 0.16); --mark-strong: rgba(52, 211, 153, 0.32); }
 .dark .code-scene__tone--amber { --mark: rgba(250, 204, 21, 0.16); --mark-strong: rgba(250, 204, 21, 0.32); }

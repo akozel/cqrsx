@@ -5,9 +5,10 @@ pageClass: wide
 
 # Configuration
 
-A [task handler](/getting-started/tasks/handler) is registered in its module with the **policy** of its
-task type: how long a task waits before its next attempt, and how many attempts it gets. A reaction needs
-no line of its own: it belongs to its aggregate, and `.aggregate::<Fan>` takes it along.
+A [task handler](/getting-started/tasks/handler) is registered in its [module](/getting-started/configuration)
+with the **policy** of its task type: how long a task waits before its next attempt, and how many attempts it
+gets. A reaction needs no line of its own: it belongs to its aggregate, and `.aggregate::<Fan>` takes it
+along.
 
 ```scene demo/ticketing-example/src/fan.rs
 @lines Ok(Module::new("fan") .. .task(issue_refund, policies.mail)

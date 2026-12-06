@@ -24,12 +24,13 @@ follows the journal and keeps the view up to date.
 @line const NAME
 **A name**: the collection of its documents, and of its projection.
 
-@line ConcertEvent::SeatBooked(booked) => { .. self.seats.insert(
+@block ConcertEvent::SeatBooked(booked) => {
 **One event at a time**, in the order of the journal: a booked seat enters the hall.
 
 @line self.sold = .. self.revenue =
 **Totals are recomputed** from the seats, never incremented.
 ```
 
-A line in the module registers the view: `.view::<ConcertHallView, Concert>()`. The framework gives the view a
-store and a [projection](/reference/projection) that follows the journal and applies every new event.
+A line in the [module](/getting-started/configuration) registers the view:
+`.view::<ConcertHallView, Concert>()`. The framework gives the view a store and a
+[projection](/reference/projection) that follows the journal and applies every new event.

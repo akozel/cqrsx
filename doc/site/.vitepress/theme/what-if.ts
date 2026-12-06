@@ -4,12 +4,13 @@
 // left from 0. Its `kind` gives its colour, the colour of the part it carries on the map of the engine; its note says
 // what the step does, the first words in bold, as inline HTML.
 import type { PartId } from './parts'
+import { VERSION_SCENES } from './what-if-versions'
 
-export type Kind = 'command' | 'event' | 'read' | 'answer' | 'rejected' | 'failed' | 'task' | 'decide' | 'wait'
+export type Kind = 'command' | 'event' | 'read' | 'answer' | 'rejected' | 'failed' | 'task' | 'decide' | 'wait' | 'view'
 
 // A command is amber, an event green, a read of the journal slate, a task plum, a decision of the aggregate indigo, as
 // on the map; an answer to the caller is neutral, a rejection red, a message that fails (a refused write, a lost
-// answer) red and broken, a wait dashed grey.
+// answer) red and broken, a wait dashed grey; a document of a view sky, as the read side on the map.
 export const KINDS: Record<Kind, { tone: string; broken?: boolean; dashed?: boolean }> = {
   command: { tone: '#d97706' },
   event: { tone: '#16a34a' },
@@ -20,6 +21,7 @@ export const KINDS: Record<Kind, { tone: string; broken?: boolean; dashed?: bool
   task: { tone: '#a3366f' },
   decide: { tone: '#6366f1' },
   wait: { tone: 'var(--vp-c-text-3)', dashed: true },
+  view: { tone: '#0284c7' },
 }
 
 type Said = { kind: Kind; label: string; note: string }
@@ -498,4 +500,6 @@ export const SCENES = {
       },
     ],
   },
+  // DRAFT: the chapter Event versions.
+  ...VERSION_SCENES,
 } satisfies Record<string, Scene>

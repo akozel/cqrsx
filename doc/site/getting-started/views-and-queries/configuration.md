@@ -5,8 +5,9 @@ pageClass: wide
 
 # Configuration
 
-A [view](/getting-started/views-and-queries/view) is registered in the module of the aggregate whose events
-it folds; the framework gives it a projection and keeps its documents in the store of the **projections**.
+A [view](/getting-started/views-and-queries/view) is registered in the
+[module](/getting-started/configuration) of the aggregate whose events it folds; the framework gives it a
+projection and keeps its documents in the store of the **projections**.
 
 **Register.** One line in the module of the box office.
 
