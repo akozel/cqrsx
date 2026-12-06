@@ -1,0 +1,38 @@
+[
+  {
+    "_id": "metallica",
+    "revision": {
+      "$numberLong": "1"
+    },
+    "last_sequence": {
+      "$numberLong": "11"
+    },
+    "payload": {
+      "artist": "Metallica",
+      "date": "2027-06-12",
+      "capacity": {
+        "$numberLong": "40"
+      },
+      "seats": {
+        "A1": {
+          "fan_id": "dino",
+          "price": {
+            "$numberLong": "120"
+          }
+        },
+        "A2": {
+          "fan_id": "dino",
+          "price": {
+            "$numberLong": "120"
+          }
+        }
+      },
+      "sold": {
+        "$numberLong": "2"
+      },
+      "revenue": {
+        "$numberLong": "240"
+      }
+    }
+  }
+]

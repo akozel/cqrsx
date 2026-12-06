@@ -282,3 +282,10 @@ jobs:
       # With the architecture rule and the golden files: a test fails when its golden file differs.
       - name: Run the tests
         run: cargo test --locked --workspace
+
+      # The path of a reader: the databases with the history of release 1, the check of the journal, the server, the views.
+      - name: Run the smoke check
+        if: matrix.project == 'ticketing-example'
+        env:
+          COMPOSE: docker compose
+        run: ./scripts/smoke.sh

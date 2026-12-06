@@ -18,6 +18,7 @@
 #![allow(clippy::result_large_err)]
 pub mod concert;
 pub mod fan;
+pub mod journal_report;
 pub mod shared;
 
 use cqrsx_framework::settings::ApplicationDefaults;

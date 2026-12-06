@@ -52,7 +52,7 @@ cqrsx-framework -> release-1 [feature projections-postgres, operation-utils]
 cqrsx-framework -> release-2 [dev; feature projections-postgres, operation-utils, test-utils]
 cqrsx-framework -> release-2 [feature projections-postgres, operation-utils]
 cqrsx-framework -> ticketing-example [dev; feature test-utils]
-cqrsx-framework -> ticketing-example [feature projections-mongodb, axum]
+cqrsx-framework -> ticketing-example [feature projections-mongodb, axum, operation-utils]
 cqrsx-macros -> cqrsx-core
 ```
 
