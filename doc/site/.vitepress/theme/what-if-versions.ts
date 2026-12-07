@@ -9,11 +9,11 @@ const say = (from: number, to: number, kind: Kind, label: string, note: string):
 export const VERSION_SCENES = {
   // An old event read today: the chain of SeatBooked, version 2 over version 1.
   'old-event': {
-    lanes: [{ name: 'A reader' }, { name: 'SeatBooked', part: 'event' }, { name: 'SeatBookedV1', part: 'event' }],
+    lanes: [{ name: 'Concert', part: 'aggregate' }, { name: 'SeatBooked', part: 'event' }, { name: 'SeatBookedV1', part: 'event' }],
     cases: [
       {
-        name: 'STORED AS V2',
-        outcome: '<strong>An event of the current version is parsed as it is</strong>: no step runs.',
+        name: 'CURRENT VERSION',
+        outcome: '<strong>An event of the current version is parsed as it is</strong>: no upcast runs.',
         steps: [
           act(
             0,
@@ -34,14 +34,14 @@ export const VERSION_SCENES = {
             0,
             'event',
             'SeatBooked · 12 000 cents',
-            '<strong>The current event</strong> goes to the reader: <code>apply</code>, a view, the history.',
+            '<strong>The current event</strong> goes to the aggregate, and <code>apply</code> folds it into the state. A view and the history get it the same way.',
           ),
         ],
       },
       {
-        name: 'STORED AS V1',
+        name: 'OLD VERSION',
         outcome:
-          '<strong>An old event goes down the chain to the struct that reads it and comes back up by the steps.</strong> The reader gets the same event as for a row of version 2.',
+          '<strong>An old event goes down the chain to the struct that reads it and comes back up by the upcasts.</strong> The aggregate gets the same event as for a row of version 2.',
         steps: [
           act(
             0,
@@ -67,20 +67,20 @@ export const VERSION_SCENES = {
           act(
             1,
             'decide',
-            'step: 120 → 12 000',
-            '<strong>The step</strong> <code>From&lt;SeatBookedV1&gt;</code> makes the current event: 120 euros × 100 = 12 000 cents. A <code>Step</code> may also read the envelope of the row: its instant, its aggregate, its metadata.',
+            'upcast: 120 → 12 000',
+            '<strong>The upcast</strong> <code>From&lt;SeatBookedV1&gt;</code> makes the current event: 120 euros × 100 = 12 000 cents. A full upcast, <code>Step</code>, may also read the envelope of the row: its instant, its aggregate, its metadata.',
           ),
           say(
             1,
             0,
             'event',
             'SeatBooked · 12 000 cents',
-            '<strong>The current event</strong>: no reader ever sees version 1.',
+            '<strong>The current event</strong>: the aggregate never sees version 1.',
           ),
         ],
       },
       {
-        name: 'STORED AS V3',
+        name: 'UNKNOWN VERSION',
         outcome:
           '<strong>A format the build does not know is refused, never guessed</strong>: <code>unknown_format</code>, with the type and the version named.',
         steps: [
@@ -100,7 +100,7 @@ export const VERSION_SCENES = {
             0,
             'rejected',
             'unknown_format',
-            '<strong>Refused</strong>: <code>DecodeError::UnknownFormat</code>, SeatBooked v3. What the reader does with it is the next page.',
+            '<strong>Refused</strong>: <code>DecodeError::UnknownFormat</code>, SeatBooked v3. The concert is not loaded, and its command fails with <code>Unavailable</code>.',
           ),
         ],
       },

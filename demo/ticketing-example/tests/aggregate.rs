@@ -8,6 +8,7 @@ use cqrsx_framework::{
     Cqrsx,
     memory::InMemory,
     module::Module,
+    settings::Settings,
     setup::{Setup, SetupError},
 };
 use support::{announce, book, concert_id, events};
@@ -19,7 +20,7 @@ fn concert(_: &Setup) -> Result<Module, SetupError> {
 }
 
 async fn box_office() -> Cqrsx {
-    Cqrsx::from_lookup("TICKETING", |_| None)
+    Cqrsx::with_settings(Settings::default())
         .event_store(InMemory)
         .module(concert)
         .build()
@@ -65,7 +66,7 @@ async fn the_same_command_id_is_applied_once() {
         .await
         .unwrap();
 
-    // The caller did not get the first answer and sends the command again, under the same id.
+    // Fox books B4; the answer is lost on the way, so the caller sends the same command again, under the same id.
     let command_id = CommandId::generate();
     let booking = book("B4", "fox");
     let first = cqrsx
@@ -76,10 +77,13 @@ async fn the_same_command_id_is_applied_once() {
         .execute::<Concert>(&concert, command_id, booking)
         .await;
 
-    let sequence = first.events[0].sequence;
-    assert!(
-        matches!(again, Err(CommandError::Duplicate { sequence: applied }) if applied == sequence)
+    let booked = first.events[0].sequence;
+    assert_eq!(
+        again.unwrap_err(),
+        CommandError::Duplicate { sequence: booked }
     );
+    let written = events::<Concert>(&cqrsx, &concert).await;
+    assert_eq!(written.len(), 2, "the announcement and one booking");
 }
 
 #[tokio::test]

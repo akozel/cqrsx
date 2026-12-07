@@ -14,6 +14,8 @@ its state and answers with one [event](/getting-started/events/event) or a refus
 
 <TermPath path="write" lit="aggregate" />
 
+## In code
+
 The entities in code: the concert, marked indigo, and a booking, marked green.
 
 ```scene demo/ticketing-example/src/concert/domain/aggregate.rs

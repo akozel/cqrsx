@@ -40,7 +40,8 @@ Its two levels of depth are two parts of the menu:
   The configuration of the framework as a whole (register a module, build the process) is not a page of Commands:
   it is the last item of the part, a service page with a gear before it. What a reader does with a part stays with
   the part: the call that executes a command closes the page Commands.
-  A test that needs the parts of several chapters stands in the last of them (the decision test, in Events).
+  The tests of the aggregate with its commands and events (the decision test, the module in memory) are a page of
+  their own, Testing the aggregate, right after the chapter Events: they test no single chapter.
   Reading Getting started alone, in order, must give a whole picture.
 - **Under the hood** is how the engine works inside: delivery, deduplication, locks, order, retries. It is grouped
   by the paths of the map of the engine (write path, read path, task path, the process), as `doc/guarantees.md` and
@@ -73,6 +74,12 @@ Nothing is committed unless he asks for that commit.
 - **A page opens with its terms.** First the definition of every term the page introduces, the term in bold,
   then a figure that shows where it stands (`TermPath`: its path with it lit), then the code. A story about the
   box office comes after the terms, not instead of them.
+- **The common format of a page.** A title (`#`), then an introduction: the idea of the page and its terms, in
+  bold, in one or two paragraphs; then its figure (`TermPath` on the page of a part). The rest stands in sections
+  (`##`), each a sentence or two and a scene or a figure. On a page that declares a part, the first section shows
+  its code and is called **In code**, the same on every page, so that the reader knows it; what a reader does with
+  the part (Executing a command) or how it is kept (In the event store) is a section of its own after it. A section
+  title follows the rules of a title below; the owner may rename them.
 - **One idea per page.** He split a page in two "so that it is easier to read", and later merged two that said one
   thing.
 - **Code only as a scene over a real file.** None in Why and none in the cards: names of commands and events only.

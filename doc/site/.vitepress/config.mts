@@ -72,8 +72,9 @@ export default defineConfig({
           chapter('Events', 'getting-started/events', [
             ['An event', 'event'],
             ['An event changes', 'versions'],
-            ['Testing', 'testing'],
           ]),
+          // The aggregate with its commands and events, tested: after the three chapters it needs.
+          { text: 'Testing the aggregate', link: '/getting-started/testing' },
           chapter('Views and queries', 'getting-started/views-and-queries', [
             ['A view', 'view'],
             ['A query', 'query'],

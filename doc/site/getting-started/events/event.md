@@ -11,6 +11,8 @@ changed. The state of the aggregate is what its events add up to.
 
 <TermPath path="write" lit="event" />
 
+## In code
+
 The events of an aggregate are one enum, a variant each:
 
 ```scene demo/ticketing-example/src/concert/domain/events.rs
@@ -20,22 +22,17 @@ The events of an aggregate are one enum, a variant each:
 **One type for all its facts.** The aggregate writes a `ConcertEvent`; the derive finds the name and the
 version of every variant.
 
-@line SeatBooked(SeatBooked),
+@line:green SeatBooked(SeatBooked),
 **A variant per event**, holding the event's own type.
 ```
 
-A variant holds the event itself. The box office first kept its prices in whole euros, and this is the first version
-of `SeatBooked`. The application now writes a second version, in cents; the next page,
-[An event changes](/getting-started/events/versions), shows how an event changes without rewriting the journal.
+A variant holds the event itself:
 
-```scene demo/ticketing-example/src/concert/domain/events/seat_booked/v1.rs
-@show pub struct SeatBookedV1
+```scene demo/ticketing-example/src/concert/domain/events/seat_booked.rs
+@lines #[event(name = "SeatBooked", version = 1)] .. pub price: u32,
 
 @line #[event(name = "SeatBooked", version = 1)]
-**A name and a version.** The journal keeps them with every event, so an old event can still be read.
-
-@line pub price: u32
-**What was true then.** The fact keeps the price paid: a new price list never rewrites history.
+**A name and a version.** The event store keeps them with every event: by them it knows how to read the event.
 ```
 
 To get the state of the [aggregate](/getting-started/aggregate/aggregate), the framework loads its last
@@ -60,3 +57,11 @@ the name and the types of the aggregate
 @block:amber ConcertEvent::BookingCancelled(BookingCancelled
 **BookingCancelled** removes the booking: the seat is free again.
 ```
+
+## In the event store
+
+The event store keeps every event as one row of an ordinary PostgreSQL table, `events`. Three of its columns are the
+event itself: its name, its version and its JSON. The others are what the event store keeps with it: whose event it
+is, its number, when it was written and which command wrote it.
+
+<StoredEvent />

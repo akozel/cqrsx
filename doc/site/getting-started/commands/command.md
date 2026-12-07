@@ -12,6 +12,8 @@ answer the command with one [event](/getting-started/events/event) or a rejectio
 
 <TermPath path="write" lit="command" />
 
+## In code
+
 The commands of an aggregate are one enum, a variant each:
 
 ```scene demo/ticketing-example/src/concert/domain/commands.rs
@@ -65,6 +67,8 @@ gives the concert.
 @block:green Ok(ConcertEvent::SeatBooked
 **One event**, when no rule was broken.
 ```
+
+## Executing a command
 
 A command runs nothing itself: the application hands it to the [framework](/getting-started/configuration)
 with the id of the concert and a [command id](/reference/command-id).
