@@ -6,8 +6,6 @@ use crate::{
     scenario::{a_booking_of_an_older_version_is_read_as_the_current_one, older_booking},
 };
 #[cfg(feature = "operation-utils")]
-use cqrsx_core::journal::feed::Position;
-#[cfg(feature = "operation-utils")]
 use cqrsx_core::{
     domain::command::CommandId,
     task::{attempt::TaskAttempt, format::TaskFormat},
@@ -120,7 +118,6 @@ async fn book_and_follow_the_chain(cqrsx: &Cqrsx, outbox: &Outbox) {
     #[cfg(feature = "operation-utils")]
     {
         assert_eq!(views.verify("halls").await.unwrap().differences, vec![]);
-        assert_eq!(views.count_after("show", Position::START, 10).await.unwrap(), 1);
         assert_eq!(
             views.totals().await.unwrap(),
             JournalTotals {

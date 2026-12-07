@@ -1,5 +1,5 @@
-//! `/api/concerts`: the box office, its one write endpoint and its hall. A handler lies in the
-//! directory of the kind of framework entry it uses.
+//! `/api/concerts`: the box office, its one write endpoint, its concerts and the hall of each. A
+//! handler lies in the directory of the kind of framework entry it uses.
 use axum::{
     Router,
     routing::{get, post},
@@ -14,6 +14,7 @@ pub mod commands {
 /// Read a view: `cqrsx.view::<V>()`.
 pub mod queries {
     pub mod get;
+    pub mod list;
 }
 
 pub fn routes() -> Router<Arc<Cqrsx>> {
@@ -22,5 +23,6 @@ pub fn routes() -> Router<Arc<Cqrsx>> {
             "/api/concerts/{concert_id}/commands",
             post(commands::execute::handle),
         )
+        .route("/api/concerts", get(queries::list::handle))
         .route("/api/concerts/{concert_id}", get(queries::get::handle))
 }

@@ -384,11 +384,8 @@ mod tests {
     }
 
     impl ViewRepository<Total, Counter> for CommitAfterListing {
-        async fn load(&self, id: &str) -> Result<Option<Total>, PersistenceError> {
+        async fn load(&self, id: &str) -> Result<Option<StoredView<Total>>, PersistenceError> {
             self.documents.load(id).await
-        }
-        async fn load_stored(&self, id: &str) -> Result<Option<StoredView<Total>>, PersistenceError> {
-            self.documents.load_stored(id).await
         }
         async fn update_view(&self, view: Total, context: ViewMeta) -> Result<(), PersistenceError> {
             self.documents.update_view(view, context).await

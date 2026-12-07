@@ -250,7 +250,7 @@ impl Stand {
             .load(aggregate_id)
             .await
             .unwrap()
-            .map(|balance| balance.total)
+            .map(|stored| stored.view.total)
     }
 
     async fn next_total(&self, aggregate_id: &str) -> Option<i64> {
@@ -258,7 +258,7 @@ impl Stand {
             .load(aggregate_id)
             .await
             .unwrap()
-            .map(|balance| balance.total)
+            .map(|stored| stored.view.total)
     }
 
     async fn request_rebuild(&self, pace: Duration) {

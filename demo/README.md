@@ -6,8 +6,7 @@ run and tested from its directory. Its `README.md` is its entry.
 
 | Project | What it shows |
 |---|---|
-| [`encore/`](encore/README.md) | Encore, an online box office for a concert hall with a UI: two aggregates and their rules, a chain of outbox tasks with retries, read models in MongoDB and their rebuild while the box office stays open, an X-ray of both databases, k6 load tests and chaos scenes |
-| [`ticketing-example/`](ticketing-example/README.md) | the box office as small as it gets, the application the documentation walks through: Encore's business logic without what only shows the architecture at work; an aggregate, a view and tasks added step by step, each step with a test in memory, then PostgreSQL, MongoDB and HTTP; one release that moves its prices from euros to cents, with the history of the release before in its database |
+| [`ticketing-example/`](ticketing-example/README.md) | the box office as small as it gets, the application the documentation walks through, with a small UI: two aggregates and their rules, a chain of tasks with retries, views in MongoDB; an aggregate, a view and tasks added step by step, each step with a test in memory, then PostgreSQL, MongoDB and HTTP; one release that moves its prices from euros to cents, with the history of the release before in its database |
 
 ## What the projects share
 
@@ -18,8 +17,6 @@ run and tested from its directory. Its `README.md` is its entry.
 - **CI** (`.github/workflows/ci.yml`): the job `Fmt` checks the formatting of every project; the job `Demo` runs clippy
   and the tests of each project of its matrix. The crate graph of [`doc/crates.md`](../doc/crates.md#dependency-graph)
   holds the edges of every project, which `.github/scripts/check-crate-graph.py` finds by `demo/*/Cargo.toml`.
-- **Images**: their build context is the repository's root, since an image needs the library's workspace next to the
-  project; the root `.dockerignore` keeps the build artifacts out of it.
 
 ## A new project
 

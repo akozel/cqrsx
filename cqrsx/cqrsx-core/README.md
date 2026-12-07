@@ -183,7 +183,7 @@ of their own:
 - [Command path](https://github.com/akozel/cqrsx/blob/main/doc/command-path.html), [read path](https://github.com/akozel/cqrsx/blob/main/doc/read-path.html), [task path](https://github.com/akozel/cqrsx/blob/main/doc/task-path.html): how
   a command, an event and a task travel through the framework, step by step, with their guarantees and weak spots.
 - [`demo/`](https://github.com/akozel/cqrsx/blob/main/demo/README.md): the demo projects, among them
-  [Encore](https://github.com/akozel/cqrsx/blob/main/demo/encore/README.md), a complete application on the library, with a
-  UI, an X-ray of both databases and load tests.
+  [the box office](https://github.com/akozel/cqrsx/blob/main/demo/ticketing-example/README.md), a complete application on
+  the library, with a UI.
 - [The repository's README](https://github.com/akozel/cqrsx/blob/main/README.md): building, the local database, the test suite and coverage.
 - [`cqrsx-framework/sql/`](https://github.com/akozel/cqrsx/tree/main/cqrsx/cqrsx-framework/sql): the canonical schemas and the operator script that requeues a failed task.

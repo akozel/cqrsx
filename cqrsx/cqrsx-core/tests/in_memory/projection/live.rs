@@ -550,9 +550,12 @@ async fn the_metadata_of_an_event_reaches_the_projection() {
     h.execute_with_metadata("a", Command::Adjust(1), metadata.clone()).await;
     h.execute_with_metadata("a", Command::Adjust(2), metadata).await;
     h.commit("a", 3).await;
-    h.until(async || sources.load("a").await.unwrap().is_some_and(|seen| seen.0.len() == 3))
+    h.until(async || sources.load("a").await.unwrap().is_some_and(|seen| seen.view.0.len() == 3))
         .await;
-    assert_eq!(sources.load("a").await.unwrap().unwrap().0, ["box office", "box office", ""]);
+    assert_eq!(
+        sources.load("a").await.unwrap().unwrap().view.0,
+        ["box office", "box office", ""]
+    );
     shutdown.cancel();
     running.await.unwrap();
 }

@@ -7,8 +7,7 @@ paths:
 
 How application code uses cqrsx: its modules, aggregates, tasks, command ids, events, their versions and metadata, and
 entry points.
-The demo follows these rules; a rule marked *checked* is enforced by the named test of
-`demo/encore/back-end/tests/architecture.rs`. A decision about how an application uses cqrsx is written here as a rule in the
+The demo follows these rules. A decision about how an application uses cqrsx is written here as a rule in the
 same change, and a changed decision edits its rule. Rust code style is `.claude/rules/rust-style.md`.
 
 ## Modules and layers
@@ -17,7 +16,7 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
    and a root file next to it (`concert.rs`). The root registers what the module plugs into the framework, one line each:
    `Module::new("fan").aggregate::<Fan>(rules).provide(..).task(handler, policy).view::<V, A>().routes(..)`.
 2. Inside a module a layer sees the layers below it and the same layers of `shared`; one module reaches another only
-   through `crate::` and only where the rules allow. *Checked:* `every_layer_imports_only_what_it_may`.
+   through `crate::` and only where the rules allow.
 3. The tree reads as the business model: one file per command, event, task handler, view and endpoint. A file is named
    by its role, never by what its path already says (`concert/domain/aggregate.rs`, not `concert/domain/concert.rs`).
 
@@ -41,8 +40,7 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     delivered again is answered `CommandError::Duplicate`, which `.into()` turns into done: an aggregate has no rule
     against a repeated delivery. Two commands to two aggregates are two tasks planned from one event. What another
     aggregate must react to is an event, whose reaction plans the next task; a rejection writes nothing, so nothing
-    follows it. A handler names no `Cqrsx` and no command executor. *Checked:*
-    `a_task_handler_names_no_other_way_to_run_a_command`.
+    follows it. A handler names no `Cqrsx` and no command executor.
 
 ## Command ids
 
@@ -117,18 +115,17 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     | `maintenance` | serves the read side | `cqrsx.views()`, `cqrsx.view::<V>().rebuild(..)` |
 
     `history` reads a stream without a bound and `maintenance` changes the read side or counts without a bound, so their
-    calls (`history`, `views().{request_rebuild, request_rebuild_key, verify, count_after, totals}`,
+    calls (`history`, `views().{request_rebuild, request_rebuild_key, verify, totals}`,
     `view::<V>().rebuild(..)`) exist only with the framework's feature `operation-utils`, which the application enables in
     its `Cargo.toml`; `views().{keys, status, lag}` need no feature. The criterion is the framework's API rule in
     `doc/components.md`.
 
     An endpoint that uses none of the four (health, settings, an event stream) lies directly in `presentation/http/`.
-    Another transport (a queue, a scheduler) is a sibling directory of `http`. *Checked:*
-    `a_presentation_file_names_only_the_framework_entry_of_its_kind`.
+    Another transport (a queue, a scheduler) is a sibling directory of `http`.
 11. The input and the answer of an endpoint are types named `<Subject><Action>Request` and `<Subject><Action>Response`:
     the subject is a noun of the domain (the aggregate or the view the endpoint serves), the action is added only when
-    the subject has several endpoints: `ConcertCommandRequest`, `ConcertHallResponse`, `FanWalletResponse`,
-    `ProjectionRebuildRequest`. A request type exists for a body or a query string; an id in the path stays
+    the subject has several endpoints: `ConcertCommandRequest`, `ConcertHallResponse`, `ConcertHallListResponse`,
+    `FanWalletResponse`. A request type exists for a body or a query string; an id in the path stays
     `Path<String>`, parsed by `parse_*_id`. Every endpoint answers with its response type: a `#[derive(Serialize)]`
     body, or, where the outcome picks the status, a type with `impl IntoResponse` over a private body; errors go
     through `ApiError`. A part of a body is a private type named after the field it fills (`last_result` → `LastResult`,

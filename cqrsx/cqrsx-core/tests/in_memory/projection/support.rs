@@ -282,7 +282,7 @@ impl Views {
         self.panics.lock().unwrap().insert(key.to_owned());
     }
 
-    /// Drops the document of `key`, as the demo's wipe does.
+    /// Drops the document of `key`, as a wipe of the read side does.
     pub(crate) async fn delete(&self, key: &str) {
         let kept: Vec<_> = self
             .inner
@@ -315,12 +315,8 @@ impl Views {
 }
 
 impl ViewRepository<Balance, Ledger> for Views {
-    async fn load(&self, view_id: &str) -> Result<Option<Balance>, PersistenceError> {
+    async fn load(&self, view_id: &str) -> Result<Option<StoredView<Balance>>, PersistenceError> {
         self.inner.load(view_id).await
-    }
-
-    async fn load_stored(&self, view_id: &str) -> Result<Option<StoredView<Balance>>, PersistenceError> {
-        self.inner.load_stored(view_id).await
     }
 
     async fn update_view(&self, view: Balance, context: ViewMeta) -> Result<(), PersistenceError> {
@@ -907,7 +903,7 @@ impl Harness {
     }
 
     pub(crate) async fn view(&self, key: &str) -> Option<StoredView<Balance>> {
-        self.views.load_stored(key).await.unwrap()
+        self.views.load(key).await.unwrap()
     }
 
     pub(crate) async fn status(&self) -> CheckpointStatus {

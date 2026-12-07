@@ -1,5 +1,5 @@
 //! The HTTP API of the box office on the framework in memory: the five answers of a command, the
-//! input the API refuses itself, and the two views.
+//! input the API refuses itself, the two views and the list of the concerts.
 #![allow(clippy::unwrap_used)]
 mod support;
 
@@ -164,5 +164,32 @@ async fn the_views_answer_once_they_have_followed_the_journal() {
             &wallet["view"]["spent_cents"]
         ),
         (&json!("fox"), &json!(1), &json!(8000))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_concerts_are_listed_by_their_id_once_their_halls_exist() {
+    let (cqrsx, router) = api().await;
+    let (status, concerts) = answer(&router, get("/api/concerts")).await;
+    assert_eq!((status, concerts), (StatusCode::OK, json!([])));
+
+    let muse = json!({ "type": "AnnounceConcert", "artist": "Muse", "city": "Oslo", "date": "2027-01-16" });
+    answer(&router, post(COMMANDS, None, &announce())).await;
+    answer(&router, post(COMMANDS, None, &book("B4", "fox"))).await;
+    answer(
+        &router,
+        post("/api/concerts/muse-2027-01-16/commands", None, &muse),
+    )
+    .await;
+    cqrsx.catch_up().await.unwrap();
+
+    let (status, concerts) = answer(&router, get("/api/concerts")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        concerts,
+        json!([
+            { "concert_id": "muse-2027-01-16", "artist": "Muse", "date": "2027-01-16", "capacity": 40, "sold": 0 },
+            { "concert_id": "radiohead-2026-11-21", "artist": "Radiohead", "date": "2026-11-21", "capacity": 40, "sold": 1 },
+        ])
     );
 }

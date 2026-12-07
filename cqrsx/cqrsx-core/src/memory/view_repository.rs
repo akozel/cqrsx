@@ -122,11 +122,7 @@ where
     V: View<A>,
     A: Aggregate,
 {
-    async fn load(&self, view_id: &str) -> Result<Option<V>, PersistenceError> {
-        Ok(self.load_stored(view_id).await?.map(|stored| stored.view))
-    }
-
-    async fn load_stored(&self, view_id: &str) -> Result<Option<StoredView<V>>, PersistenceError> {
+    async fn load(&self, view_id: &str) -> Result<Option<StoredView<V>>, PersistenceError> {
         let Some(document) = self.documents().get(view_id).cloned() else {
             return Ok(None);
         };
@@ -219,13 +215,13 @@ mod tests {
             format!("{repository:?}"),
             "MemoryViewRepository { documents: Mutex { data: {}, poisoned: false, .. } }"
         );
-        assert_eq!(repository.load("a").await.unwrap(), None);
+        assert_eq!(repository.load("a").await.unwrap().map(|stored| stored.view), None);
         repository
             .update_view(Sequences(vec![1]), ViewMeta::new("a".into(), 0, 1))
             .await
             .unwrap();
         assert_eq!(
-            repository.load_stored("a").await.unwrap(),
+            repository.load("a").await.unwrap(),
             Some(StoredView {
                 id: "a".into(),
                 revision: 1,
@@ -251,7 +247,10 @@ mod tests {
             .update_view(Sequences(vec![1, 2]), ViewMeta::new("a".into(), 1, 2))
             .await
             .unwrap();
-        assert_eq!(repository.load("a").await.unwrap(), Some(Sequences(vec![1, 2])));
+        assert_eq!(
+            repository.load("a").await.unwrap().map(|stored| stored.view),
+            Some(Sequences(vec![1, 2]))
+        );
         assert_eq!(listed(&repository).await, [("a".into(), 2, 2, Sequences(vec![1, 2]))]);
     }
 
@@ -277,7 +276,7 @@ mod tests {
         };
         projection.handle("b", &[event]).await.unwrap();
         assert_eq!(
-            repository.load_stored("b").await.unwrap(),
+            repository.load("b").await.unwrap(),
             Some(StoredView {
                 id: "b".into(),
                 revision: 5,

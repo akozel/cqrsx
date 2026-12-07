@@ -32,15 +32,11 @@ checks the list against `cargo metadata`.
 ```text
 cqrsx-core -> cqrsx-core [dev; feature test-utils]
 cqrsx-core -> cqrsx-framework
-cqrsx-core -> encore-backend
-cqrsx-core -> encore-backend [dev; feature test-utils]
 cqrsx-core -> ticketing-example
 cqrsx-core -> ticketing-example [dev; feature test-utils]
 cqrsx-fixtures -> cqrsx-core [dev]
 cqrsx-fixtures -> cqrsx-framework [dev]
 cqrsx-framework -> cqrsx-framework [dev; no-default; feature test-utils]
-cqrsx-framework -> encore-backend [dev; feature projections-mongodb, axum, operation-utils, test-utils]
-cqrsx-framework -> encore-backend [feature projections-mongodb, axum, operation-utils]
 cqrsx-framework -> ticketing-example [dev; feature test-utils]
 cqrsx-framework -> ticketing-example [feature projections-mongodb, axum, operation-utils]
 cqrsx-macros -> cqrsx-core

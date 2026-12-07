@@ -719,16 +719,16 @@ mod tests {
             )
             .unwrap()
         };
-        // The demo's settings: 2·3 + 5 + 5 + 1·(5 + 3) s.
-        let demo = sized(2, 2, 5000, 30_000);
-        assert_eq!(demo.required_lease(Duration::from_secs(3)), Ok(Duration::from_secs(24)));
+        // A small pool: 2·3 + 5 + 5 + 1·(5 + 3) s.
+        let small = sized(2, 2, 5000, 30_000);
+        assert_eq!(small.required_lease(Duration::from_secs(3)), Ok(Duration::from_secs(24)));
         // More than one wave: 2·1.5 + 2 + 5 + 3·(2 + 1.5) s.
         let waves = sized(2, 5, 2000, 60_000);
         assert_eq!(
             waves.required_lease(Duration::from_millis(1500)),
             Ok(Duration::from_millis(20_500))
         );
-        for (config, storage) in [(demo.clone(), Duration::from_secs(3)), (waves, Duration::from_millis(1500))] {
+        for (config, storage) in [(small.clone(), Duration::from_secs(3)), (waves, Duration::from_millis(1500))] {
             let required = config.required_lease(storage).unwrap();
             let with_lease = |lease| {
                 pool(
@@ -745,11 +745,11 @@ mod tests {
             assert_eq!(with_lease(required + Duration::from_nanos(1)), Ok(()));
         }
         assert_eq!(
-            demo.required_lease(Duration::ZERO),
+            small.required_lease(Duration::ZERO),
             Err(TaskWorkerPoolConfigError::ZeroStorageTimeout)
         );
         assert_eq!(
-            demo.required_lease(Duration::MAX),
+            small.required_lease(Duration::MAX),
             Err(TaskWorkerPoolConfigError::LeaseBudgetOverflow)
         );
     }

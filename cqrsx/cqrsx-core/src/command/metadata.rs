@@ -84,7 +84,7 @@ mod tests {
     fn attempt(metadata: Value) -> TaskAttempt {
         TaskAttempt::try_new(
             Uuid::new_v4(),
-            TaskFormat::try_new("encore_record_ticket", 1).unwrap(),
+            TaskFormat::try_new("record_ticket", 1).unwrap(),
             serde_json::json!({}),
             metadata,
             1,

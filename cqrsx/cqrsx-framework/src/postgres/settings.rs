@@ -293,16 +293,19 @@ mod tests {
         assert_eq!(settings.url(), "postgresql://cqrsx:s3cret@localhost:5433/cqrsx");
     }
 
-    /// `value` as the variable of the statement timeout under the prefix `ENCORE` (`None`: absent; blank counts as a
+    /// `value` as the variable of the statement timeout under the prefix `TICKETING` (`None`: absent; blank counts as a
     /// value here, as the configuration's parser saw it).
     fn statement_timeout(value: Option<String>) -> Result<StatementTimeout, SettingsError> {
         let lookup = |_: &str| None;
-        checked_timeout(&VariableReader::over("ENCORE", &lookup, &ApplicationDefaults::LIBRARY), value)
+        checked_timeout(
+            &VariableReader::over("TICKETING", &lookup, &ApplicationDefaults::LIBRARY),
+            value,
+        )
     }
 
     fn settings(pairs: &[(&str, &str)]) -> Result<Settings, SettingsError> {
         let pairs: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Settings::from_lookup("ENCORE", |name| pairs.get(name).cloned(), &ApplicationDefaults::LIBRARY)
+        Settings::from_lookup("TICKETING", |name| pairs.get(name).cloned(), &ApplicationDefaults::LIBRARY)
     }
 
     #[test]
@@ -316,7 +319,7 @@ mod tests {
         for invalid in ["-1", "x", "2147483648", ""] {
             let error = statement_timeout(Some(invalid.into())).unwrap_err();
             assert!(
-                error.to_string().contains("ENCORE_DATABASE_STATEMENT_TIMEOUT_MS"),
+                error.to_string().contains("TICKETING_DATABASE_STATEMENT_TIMEOUT_MS"),
                 "{invalid}"
             );
         }
@@ -325,8 +328,8 @@ mod tests {
     #[test]
     fn the_pool_size_defaults_to_ten_and_rejects_zero() {
         assert_eq!(settings(&[]).unwrap().postgres().main_pool_size().get(), 10);
-        let error = settings(&[("ENCORE_DATABASE_MAIN_POOL_SIZE", "0")]).unwrap_err();
-        assert!(error.to_string().contains("ENCORE_DATABASE_MAIN_POOL_SIZE"), "{error}");
+        let error = settings(&[("TICKETING_DATABASE_MAIN_POOL_SIZE", "0")]).unwrap_err();
+        assert!(error.to_string().contains("TICKETING_DATABASE_MAIN_POOL_SIZE"), "{error}");
     }
 
     #[test]
@@ -339,7 +342,7 @@ mod tests {
             NonZeroU32::new(3).unwrap(),
         )
         .unwrap();
-        let plan = config.pool_plan("encore-backend");
+        let plan = config.pool_plan("ticketing-example");
         let ping = ConnectionPingPolicy::Idle(Duration::from_millis(100));
         let capped = |size| PoolSpec {
             max_connections: NonZeroU32::new(size).unwrap(),
@@ -359,7 +362,7 @@ mod tests {
                 statement_timeout: StatementTimeout::Unlimited,
             }
         );
-        assert_eq!(plan.application_name, "encore-backend");
+        assert_eq!(plan.application_name, "ticketing-example");
         let (main, history) = (plan.main.options(), plan.history.options());
         assert_eq!(
             (

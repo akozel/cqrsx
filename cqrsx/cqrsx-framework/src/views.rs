@@ -64,11 +64,8 @@ pub(crate) trait ViewQueries<V>: Send + Sync {
     fn range<'a>(&'a self, lower: &'a str, upper: &'a str) -> PersistenceFuture<'a, Vec<StoredView<V>>>;
 }
 
-/// What the operations need of a view, its types erased. Its aggregate type is a constant: finding a view by it allocates
-/// nothing; the key of its checkpoint is built only for a request.
+/// What the operations need of a view, its types erased. The key of its checkpoint is built only for a request.
 pub(crate) trait ViewOperations: Send + Sync {
-    #[cfg(feature = "operation-utils")]
-    fn aggregate_type(&self) -> &'static str;
     fn key(&self) -> CheckpointKey;
     /// The checkpoint rows of the view, its name the projection: one, or none before its processor registers it.
     fn status(&self) -> CheckpointFuture<'_, Vec<CheckpointStatus>>;
@@ -104,7 +101,7 @@ where
     K: Send + Sync,
 {
     fn get<'a>(&'a self, id: &'a str) -> PersistenceFuture<'a, Option<StoredView<V>>> {
-        Box::pin(async move { self.documents.load_stored(id).await })
+        Box::pin(async move { self.documents.load(id).await })
     }
 
     fn list(&self) -> PersistenceFuture<'_, Vec<StoredView<V>>> {
@@ -125,11 +122,6 @@ where
     H: Send + Sync + 'static,
     K: JournalLag + 'static,
 {
-    #[cfg(feature = "operation-utils")]
-    fn aggregate_type(&self) -> &'static str {
-        A::TYPE
-    }
-
     fn key(&self) -> CheckpointKey {
         CheckpointKey::of::<V, A>()
     }
@@ -287,9 +279,6 @@ impl<V: 'static> ViewQuery<'_, V> {
 pub enum ViewsError {
     #[error("the view `{0}` is not registered")]
     Unknown(String),
-    /// Only the operations of the feature `operation-utils` that count a journal by its aggregate type produce it.
-    #[error("no view of the aggregate type `{0}` is registered")]
-    UnknownAggregateType(String),
     /// The view's processor has not registered its checkpoint yet (it is starting, or the framework's processors are
     /// not running): a rebuild request (feature `operation-utils`) has no row to wait on. Repeat it later.
     #[error("the view's processor has not started: its checkpoint is not registered yet")]
@@ -401,6 +390,19 @@ mod tests {
             errors.iter().all(|error| matches!(error, ViewsError::Unknown(_))
                 && error.to_string() == "the view `alloc::string::String` is not registered"),
             "{errors:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_lag_is_counted_up_to_the_cap_of_the_settings() {
+        let settings = Settings::default().with_lag_cap(std::num::NonZeroU64::new(2).unwrap());
+        let builder = Cqrsx::with_settings(settings).event_store(InMemory).projections(InMemory);
+        let cqrsx = builder.module(shows).build().await.unwrap();
+        book_every(&cqrsx, &[("s-1", "A1", "fox"), ("s-1", "A2", "panda"), ("s-2", "A1", "fox")]).await;
+        assert_eq!(
+            cqrsx.views().lag("halls").await.unwrap(),
+            2,
+            "three events behind, counted up to the cap"
         );
     }
 

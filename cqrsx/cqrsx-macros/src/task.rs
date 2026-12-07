@@ -48,14 +48,14 @@ mod tests {
     fn a_task_gets_the_type_and_the_version_of_its_attribute() {
         let expanded = expand(parse_quote! {
             #[derive(Serialize)]
-            #[task(name = "encore_record_cancellation", version = 1)]
+            #[task(name = "record_cancellation", version = 1)]
             pub struct RecordCancellation { pub refund: u32 }
         })
         .unwrap();
         let expected = quote! {
             #[automatically_derived]
             impl ::cqrsx_core::task::Task for RecordCancellation {
-                const TYPE: &'static str = "encore_record_cancellation";
+                const TYPE: &'static str = "record_cancellation";
                 const VERSION: i32 = 1;
             }
         };

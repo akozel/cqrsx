@@ -1,10 +1,9 @@
 # Ticketing example: a box office on `cqrsx`
 
-The application the documentation walks through: a box office for a concert hall, as small as it gets. It is
-[Encore](../encore/README.md) without everything that only shows the architecture at work (the UI, the activity feed,
-the X-ray, the time machine, the operations): what is left is the business logic and the three things an application
-gives the framework, an aggregate, a view and a task. The application has already lived through one release (the
-prices went from euros to cents), and its databases start with the history of the release before.
+The application the documentation walks through: a box office for a concert hall, as small as it gets. It holds the
+business logic and the three things an application gives the framework, an aggregate, a view and a task, with a small
+UI over its HTTP API. The application has already lived through one release (the prices went from euros to cents), and
+its databases start with the history of the release before.
 
 ```
 POST a command → Concert decides → event + task          (one commit)
@@ -26,6 +25,7 @@ POST a command → Concert decides → event + task          (one commit)
 | `db/` | the clean databases and the operating history of the release before: the journal, the task queue, the views and the checkpoints that `compose.yaml` loads |
 | `tests/` | the application in memory, one file per step of the documentation, and its HTTP API; `tests/release.rs` continues the history of release 1 in release 2 in memory, `tests/samples.rs` holds a sample of every stored format |
 | `scripts/smoke.sh` | the path of a reader, checked: the databases, `check-journal`, the server and the requests below |
+| `front-end/` | the UI (Vue 3, Vite, Tailwind): the concerts, the hall of one, the wallet of Fox or Panda; `src/` has a directory per module of the back-end and `box-office.ts`, the state of the screen |
 
 A module is a directory with its layers (`domain`, `application`, `presentation`) and a root file next to it, which
 registers what the module plugs into the framework. The tree reads as the business model: one file per command, event,
@@ -161,6 +161,9 @@ curl $api/concerts/metallica | jq -c .view
 
 A document that no event touched stays in euros until its view is rebuilt. The ids in your answers differ from these.
 
+`GET $api/concerts` lists the announced concerts, ordered by their id: the id, the artist, the date, the capacity and
+the seats sold of each.
+
 A command sent again under the same `Idempotency-Key` (a UUID) is applied once: the second answer is `200` with
 `"outcome": "duplicate"`.
 
@@ -171,6 +174,30 @@ A command sent again under the same `Idempotency-Key` (a UUID) is applied once: 
 | `rejected` | 422 | a rule refused the command; nothing was written |
 | `conflict` | 409 | another writer won every attempt; repeat later |
 | `unavailable` | 503 | not run, or its outcome is unknown; repeat under the same id |
+
+### The UI
+
+With the server running, in another terminal (Node 22.12 or later):
+
+```bash
+cd front-end
+npm install
+npm run dev                 # http://localhost:5174
+```
+
+The page is the box office of the documentation: the concerts and the way to announce one more, the hall of the
+chosen concert, and the wallet of the visitor. There is no sign-in: the visitor is Fox or Panda, by a click. A click on
+a seat is a command: `BookSeat` for a seat that is free or somebody else's, `CancelBooking`, once confirmed, for the
+visitor's own. The page checks no rule: the aggregate refuses, and the page shows its words (`Seat D1 is already
+taken.`).
+
+A view follows the journal a moment after the command: the page reads the hall again until its `last_sequence` reaches
+the `sequence` of the command's answer, and the wallet until it moves. It reads everything again every 2.5 seconds,
+so what a second tab or a `curl` request did shows up by itself. Money is read by the rule above: the field in cents
+where a document has it, the field in euros, times 100, otherwise.
+
+The dev server proxies `/api` to `http://127.0.0.1:8081`, so the box office needs no CORS; `BOX_OFFICE_URL` names
+another address.
 
 ## Configuration
 
@@ -193,3 +220,10 @@ cargo test --locked --workspace
 ```
 
 `rustfmt.toml` narrows the lines to 100 columns: the documentation shows these files in a column of text.
+
+The UI, from `front-end/`:
+
+```bash
+npm run build               # the types (vue-tsc), then the bundle
+npm test                    # vitest: the state of the screen, the prices of both releases, the id of a concert
+```

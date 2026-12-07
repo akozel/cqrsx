@@ -8,12 +8,9 @@ where
     V: View<A>,
     A: Aggregate,
 {
-    /// The document of `view_id`, or `None` when the view has none yet.
-    fn load(&self, view_id: &str) -> impl Future<Output = Result<Option<V>, PersistenceError>> + Send;
-
-    /// The document of `view_id` with what a write needs next to it (id, revision, last applied event): the
-    /// projection's read before it applies events.
-    fn load_stored(&self, view_id: &str) -> impl Future<Output = Result<Option<StoredView<V>>, PersistenceError>> + Send;
+    /// The document of `view_id` with what a write needs next to it (id, revision, last applied event), or `None`
+    /// when the view has none yet: the read of a query and the projection's read before it applies events.
+    fn load(&self, view_id: &str) -> impl Future<Output = Result<Option<StoredView<V>>, PersistenceError>> + Send;
 
     /// Writes `view` as the document `context.id` with `context.last_sequence`, if the stored revision is still
     /// `context.revision` (0: no document yet); otherwise `PersistenceError::Conflict`, and the projection reloads.

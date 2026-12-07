@@ -258,15 +258,15 @@ mod tests {
             source: io::Error::new(kind, text),
         };
         let errors = [
-            ServeError::Build(BuildError::Settings(invalid("ENCORE_SNAPSHOT_EVERY"))),
+            ServeError::Build(BuildError::Settings(invalid("TICKETING_SNAPSHOT_EVERY"))),
             ServeError::Build(BuildError::Setup(SetupError::Variable {
-                name: "ENCORE_TICKET_LIMIT".into(),
+                name: "TICKETING_TICKET_LIMIT".into(),
                 message: "must be positive".into(),
             })),
             ServeError::Build(BuildError::Setup(SetupError::failed(io::Error::other("no client")))),
             ServeError::Build(BuildError::AggregateTwice("show")),
             ServeError::Build(BuildError::DescribedTwice {
-                key: "ENCORE_TICKET_LIMIT".into(),
+                key: "TICKETING_TICKET_LIMIT".into(),
                 first: "4".into(),
                 second: "5".into(),
             }),
@@ -289,16 +289,22 @@ mod tests {
         let read: Vec<(String, FailureCause)> = errors.iter().map(|error| (error.to_string(), error.cause())).collect();
         let expected = [
             (
-                "invalid configuration: ENCORE_SNAPSHOT_EVERY: must be positive",
+                "invalid configuration: TICKETING_SNAPSHOT_EVERY: must be positive",
                 Configuration,
             ),
-            ("invalid configuration: ENCORE_TICKET_LIMIT: must be positive", Configuration),
+            (
+                "invalid configuration: TICKETING_TICKET_LIMIT: must be positive",
+                Configuration,
+            ),
             ("no client", Runtime),
             (
                 "the aggregate type `show` is registered twice: one executor per aggregate type",
                 Defect,
             ),
-            ("the key `ENCORE_TICKET_LIMIT` is described twice, as `4` and as `5`", Defect),
+            (
+                "the key `TICKETING_TICKET_LIMIT` is described twice, as `4` and as `5`",
+                Defect,
+            ),
             (
                 "invalid configuration: the views in MongoDB need the journal in PostgreSQL",
                 Configuration,

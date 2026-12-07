@@ -66,8 +66,8 @@ the library below are relative to `cqrsx/`.
   published on crates.io.
   `doc/components.md` — the components and the naming contract: read both before adding a component or a crate.
 - `demo/` — the demo projects on the library, a directory and a Cargo workspace each; `demo/README.md` lists them.
-  `demo/encore/` is Encore, the box office: `demo/encore/README.md` is its entry and the map of its documents,
-  `demo/encore/DESIGN.md` its design.
+  `demo/ticketing-example/` is the box office the documentation walks through, with its UI in `front-end/`:
+  `demo/ticketing-example/README.md` is its entry.
 
 ## Documentation
 
@@ -77,7 +77,7 @@ the library below are relative to `cqrsx/`.
 | Architecture and naming, crates and their boundaries, an application step by step, guarantees | `doc/components.md`, `doc/crates.md`, `doc/typical_scenario.md`, `doc/guarantees.md` |
 | How the mechanisms work, explained with diagrams: command path, read path, task path | `doc/*.html` |
 | A crate | its `README.md` (`cqrsx-core`, `cqrsx-framework`, `cqrsx-macros`) or one `//!` in its `lib.rs` (the others) |
-| The demo projects; Encore: entry and map of its documents, design, load tests | `demo/README.md`; `demo/encore/README.md`, `demo/encore/DESIGN.md`, `demo/encore/load/README.md` |
+| The demo projects; the box office: its layout, steps, how to run it and its UI | `demo/README.md`; `demo/ticketing-example/README.md` |
 | Unfinished work, findings without an epic, what was decided not to do; the journal of finished work | `doc/backlog/`, `doc/backlog/journal.md` (ignored by git) |
 | Known problems and inaccuracies of the present code, why they stay | `doc/known_issues/` |
 
@@ -90,7 +90,7 @@ The documentation stays true only if it changes with the code:
 - **A document describes the present.** No history ("since task 10", "formerly", "was renamed"), no plans: the history
   is git and the journal, plans are the backlog.
 - **What mirrors the code is checked by a test** where it can be: the doctests of the crate READMEs (compiled, not
-  `ignore`), the golden files of the demo, the crate graph of `doc/crates.md`. A new table of names or defaults gets such
+  `ignore`), the samples of the demo's stored formats, the crate graph of `doc/crates.md`. A new table of names or defaults gets such
   a test or is not written.
 - **Links resolve:** `python3 .github/scripts/check-links.py` (also run by CI) checks every relative link and anchor in
   the tracked `.md` and `.html`; run it before every commit that touches a document or moves a file. A tracked file
@@ -163,15 +163,16 @@ cargo llvm-cov --locked -p cqrsx-framework --all-features --fail-under-lines 97
 ```
 
 A demo project is a workspace of its own with a CI job of its own; a change that touches one also needs, from its
-directory (`demo/encore/`):
+directory (`demo/ticketing-example/`):
 
 ```bash
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked --workspace -- -D warnings   # lib and bins alone: no test-utils
-cargo test --locked --workspace   # with the architecture rule and the golden files
-git diff --stat -- back-end/tests/golden   # empty
+cargo clippy --locked --workspace -- -D warnings   # lib and bin alone: no test-utils
+cargo test --locked --workspace
 ```
+
+Its README lists the checks of its UI (`front-end/`) and the smoke check (`scripts/smoke.sh`).
 
 Before finishing: fmt, clippy (also without features and the docs), the link check, full tests, all coverage runs and,
 for a change that touches the demo, its checks must pass.

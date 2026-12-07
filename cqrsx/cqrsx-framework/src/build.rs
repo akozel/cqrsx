@@ -6,7 +6,7 @@ pub(crate) mod install;
 use self::assembly::Assembly;
 #[cfg(feature = "projections-mongodb")]
 use crate::mongodb::{MongoDb, MongoDbOpenError};
-#[cfg(feature = "event-store-postgres")]
+#[cfg(all(feature = "event-store-postgres", feature = "test-utils"))]
 use crate::postgres::PostgresPools;
 #[cfg(feature = "event-store-postgres")]
 use crate::postgres::{Postgres, PostgresOpenError};
@@ -20,7 +20,7 @@ use crate::{
 };
 use cqrsx_core::{
     task::policy::{Policies, PolicyError},
-    worker::{dependencies::Dependencies, dispatcher::TaskDispatcherError, handlers::TaskHandlers},
+    worker::{dependencies::Dependencies, dispatcher::TaskDispatcherError},
 };
 use std::{
     collections::{BTreeMap, HashSet, btree_map::Entry},
@@ -229,16 +229,18 @@ impl Builder {
         self
     }
 
-    /// The pools of the framework over PostgreSQL as the application opened them (e.g. pools that connect lazily, for a
-    /// test over a database nobody listens on): the framework opens none.
-    #[cfg(feature = "event-store-postgres")]
+    /// The pools of the framework over PostgreSQL as a test opened them (e.g. pools that connect lazily, over a database
+    /// nobody listens on): the framework opens none, and the plan of the settings (sizes, the statement timeout, the
+    /// ping) does not apply to them. Feature `test-utils`.
+    #[cfg(all(feature = "event-store-postgres", feature = "test-utils"))]
     pub fn postgres_pools(mut self, pools: PostgresPools) -> Self {
         self.store_choice.pools = Some(pools);
         self
     }
 
-    /// The client of the views in MongoDB as the application made it: the framework makes none.
-    #[cfg(feature = "projections-mongodb")]
+    /// The client of the views in MongoDB as a test made it: the framework makes none, and the plan of the settings (the
+    /// pool, the timeouts, the application's name) does not apply to it. Feature `test-utils`.
+    #[cfg(all(feature = "projections-mongodb", feature = "test-utils"))]
     pub fn mongodb_client(mut self, client: ::mongodb::Client) -> Self {
         self.store_choice.client = Some(client);
         self
@@ -254,13 +256,6 @@ impl Builder {
     pub fn provide<T: ?Sized + Send + Sync + 'static>(mut self, dependency: Arc<T>) -> Self {
         self.dependencies = self.dependencies.provide(dependency);
         self
-    }
-
-    /// The task handlers of the modules with their dependencies (the builder's winning), checked as `build` checks
-    /// them, without the framework: for a runtime or a test of one's own, which adds the command executors and builds them.
-    pub fn task_handlers(self) -> Result<TaskHandlers, BuildError> {
-        let mut assembly = self.assemble()?;
-        Ok(assembly.take_task_handlers())
     }
 
     /// The framework: its settings, its modules set up and checked, its stores opened (or taken from the application),
@@ -695,13 +690,6 @@ mod tests {
         let commands_only = |_: &Setup| Ok(Module::new("commands").aggregate::<Show>(()));
         let built = ready(memory_event_store().module(commands_only).build());
         assert!(built.is_ok(), "{:?}", built.err());
-        // The task handlers need no store at all.
-        assert!(
-            Cqrsx::with_settings(Settings::default())
-                .module(shows)
-                .task_handlers()
-                .is_ok()
-        );
     }
 
     #[test]

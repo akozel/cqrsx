@@ -77,8 +77,8 @@ const MAIN_POOL: &str = "main";
 const HISTORY_POOL: &str = "history";
 const PROJECTION_POOL: &str = "projection";
 
-/// The three pools of a framework over PostgreSQL, opened by the framework as the settings plan them, or by the application
-/// (`Builder::postgres_pools`).
+/// The three pools of a framework over PostgreSQL, opened by the framework as the settings plan them, or by a test
+/// (`Builder::postgres_pools`, feature `test-utils`).
 #[derive(Clone, Debug)]
 pub struct PostgresPools {
     /// Commands, the task queue, the checkpoints and the views in PostgreSQL, the count of a lag: short statements under

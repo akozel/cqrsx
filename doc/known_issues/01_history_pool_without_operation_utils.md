@@ -21,16 +21,15 @@ feature uses.
 
 ## Open: the value of the pool's three readers
 
-The pool exists for three methods, and the value of each in the framework is not established. If none of them belongs in
-the framework, the pool, its variable and this issue go with them.
+The pool exists for three methods, and no application in the repository calls any of them: the demo that did is gone.
+The value of each in the framework is not established. If none of them belongs in the framework, the pool, its variable
+and this issue go with them.
 
-- **`Cqrsx::history`**: every event of one aggregate, without a bound. Its one user is the demo's time machine
-  (`concert/application/time_travel.rs`). The use case it serves in general is an audit trail of an entity; whether an
-  application needs it from the framework rather than from a view of its own is open.
+- **`Cqrsx::history`**: every event of one aggregate, without a bound. The use case it serves in general is an audit
+  trail of an entity; whether an application needs it from the framework rather than from a view of its own is open.
 - **`Views::totals`**: `count(*)` and `count(DISTINCT aggregate_id)` over the whole journal of every aggregate type
-  with a view, on each call. Its one user is the demo's Encore! (`operations/application/rebuild.rs`): `aggregates` is
-  the denominator of the rebuild's progress (`keys_total`), `events` goes into the activity entry `rebuild.started`
-  (`events_total`), and a failed count becomes zero. The most expensive form for a progress figure.
-- **`Views::verify`**: every document of a view against the fold of the part of its history it applied (D-20). Its one
-  user is the demo's `GET /api/projections/verify`. It checks the read side as a whole, the only reader of the three
-  that is not one application's display.
+  with a view, on each call: the denominator of a rebuild's progress. The most expensive form for a progress figure.
+- **`Views::verify`**: every document of a view against the fold of the part of its history it applied (D-20). It
+  checks the read side as a whole, the only reader of the three that is not one application's display.
+
+`Cqrsx::check_journal` and `check_journals` read the same pool and have a user: the demo's `check-journal` mode.

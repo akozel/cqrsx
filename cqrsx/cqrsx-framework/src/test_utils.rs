@@ -60,6 +60,14 @@ impl Cqrsx {
         self.stores.memory_projections()?.find::<V, A>()
     }
 
+    /// The task handlers of every module in one dispatcher, with their dependencies and the executors of every
+    /// aggregate type; `None` without a task type. A test hands it an attempt of its own making (a second delivery of
+    /// a task, an attempt number the queue would not give yet). The dispatcher claims nothing and settles nothing: the
+    /// row of the task in the outbox stays as it was.
+    pub fn dispatcher(&self) -> Option<&TaskDispatcher<BoxedTaskAdapter>> {
+        self.dispatcher.as_deref()
+    }
+
     /// Runs the tasks until none is due: every task due now, those they publish included, one at a time, by type in the
     /// order of their registration, then by when they became due, each attempt as the task runtime runs it (the
     /// handler's timeout, the pause of a retry by the policy of its type), on the framework's queue: in memory or in

@@ -1,6 +1,6 @@
 //! The settings of a framework: what it builds its components with. The library's defaults are the `DEFAULT_*` constants
 //! (and the defaults of the components' own settings); [`Settings::from_lookup`] reads every setting from a variable
-//! under the application's prefix (`ENCORE_SNAPSHOT_EVERY` for the prefix `ENCORE`), the task runtime's from its own
+//! under the application's prefix (`TICKETING_SNAPSHOT_EVERY` for the prefix `TICKETING`), the task runtime's from its own
 //! `OUTBOX_*` variables, and takes the [`ApplicationDefaults`] where a variable is absent.
 #[cfg(feature = "projections-mongodb")]
 use crate::mongodb::MongoDbSettings;
@@ -26,7 +26,7 @@ use thiserror::Error;
 mod read;
 pub(crate) mod variables;
 
-use read::{below_handler_timeout, command_lock_limits, projection_config, view_operations};
+use read::{below_handler_timeout, command_lock_limits, lag_cap, projection_config};
 pub use variables::duration_text;
 use variables::{VariableReader, variable};
 
@@ -53,8 +53,6 @@ pub fn redacted(url: &str) -> String {
 pub const DEFAULT_SNAPSHOT_EVERY: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 /// Events counted at most for how far a view is behind its journal: the cap of `count_after` on PostgreSQL.
 pub const DEFAULT_PROJECTION_LAG_CAP: NonZeroU64 = NonZeroU64::new(100_000).unwrap();
-/// How long an operator's status waits for the checkpoints before it answers with what it saw last.
-pub const DEFAULT_PROJECTION_STATUS_TIMEOUT: Duration = Duration::from_secs(1);
 /// The name the framework gives its connections (PostgreSQL's `application_name`, MongoDB's `appName`) and its log lines.
 pub const DEFAULT_APPLICATION_NAME: &str = "cqrsx";
 /// Where [`Builder::serve`](crate::build::Builder::serve) listens.
@@ -74,7 +72,6 @@ const PROJECTION_MAX_BATCH: &str = "PROJECTION_MAX_BATCH";
 const PROJECTION_REBUILD_KEYS: &str = "PROJECTION_REBUILD_KEYS";
 const PROJECTION_WAKE_DELAY_MS: &str = "PROJECTION_WAKE_DELAY_MS";
 const PROJECTION_LAG_CAP: &str = "PROJECTION_LAG_CAP";
-const PROJECTION_STATUS_TIMEOUT_MS: &str = "PROJECTION_STATUS_TIMEOUT_MS";
 const NODE_NAME: &str = "NODE_NAME";
 const HTTP_ADDR: &str = "HTTP_ADDR";
 /// The task runtime's own variables, read without the prefix and untrimmed (`TaskRuntimeConfig::from_lookup`).
@@ -108,7 +105,6 @@ pub(crate) fn variables() -> Vec<&'static str> {
         PROJECTION_REBUILD_KEYS,
         PROJECTION_WAKE_DELAY_MS,
         PROJECTION_LAG_CAP,
-        PROJECTION_STATUS_TIMEOUT_MS,
         NODE_NAME,
     ];
     names.extend(StoreSettings::variables());
@@ -173,8 +169,7 @@ pub enum SettingsError {
 /// - Every executor: a snapshot every [`snapshot_every`](Self::snapshot_every) events, the conflict retry, the lock
 ///   limits.
 /// - Every projection processor: the [`processor`](Self::processor) configuration, this node as the owner of its
-///   checkpoint; the operations over the views count a lag up to [`lag_cap`](Self::lag_cap) and an operator's status
-///   waits [`status_timeout`](Self::status_timeout) for the checkpoints.
+///   checkpoint; the operations over the views count a lag up to [`lag_cap`](Self::lag_cap).
 /// - The task runtime: [`task_runtime`](Self::task_runtime).
 /// - The stores: `postgres` (pools), `mongodb` (the client and the database of the views); the process: `http_addr`
 ///   (`postgres` and `mongodb` exist with the feature that enables them: `event-store-postgres`, `projections-mongodb`);
@@ -190,7 +185,6 @@ pub struct Settings {
     processor: ProcessorConfig,
     node_name: Option<String>,
     lag_cap: NonZeroU64,
-    status_timeout: Duration,
     task_runtime: TaskRuntimeConfig,
     stores: StoreSettings,
     http_addr: SocketAddr,
@@ -207,7 +201,6 @@ impl Default for Settings {
             processor: ProcessorConfig::default(),
             node_name: None,
             lag_cap: DEFAULT_PROJECTION_LAG_CAP,
-            status_timeout: DEFAULT_PROJECTION_STATUS_TIMEOUT,
             task_runtime: TaskRuntimeConfig::default(),
             stores: StoreSettings::default(),
             http_addr: DEFAULT_HTTP_ADDR,
@@ -258,7 +251,7 @@ impl Settings {
         let snapshot_every = NonZeroUsize::new(snapshot_every).ok_or_else(|| read.invalid(SNAPSHOT_EVERY, "must be positive"))?;
         let lock_limits = command_lock_limits(&read, task_runtime.worker_pool().handler_timeout())?;
         let processor = projection_config(&read)?;
-        let (lag_cap, status_timeout) = view_operations(&read)?;
+        let lag_cap = lag_cap(&read)?;
         let stores = StoreSettings::read(&read)?;
         Ok(Self {
             prefix: prefix.to_owned(),
@@ -269,7 +262,6 @@ impl Settings {
             processor,
             node_name: read.text(NODE_NAME),
             lag_cap,
-            status_timeout,
             task_runtime,
             stores,
             http_addr: read.value(HTTP_ADDR, DEFAULT_HTTP_ADDR)?,
@@ -297,12 +289,6 @@ impl Settings {
     /// The same settings with the operations over the views counting a lag up to `cap` events.
     pub fn with_lag_cap(mut self, cap: NonZeroU64) -> Self {
         self.lag_cap = cap;
-        self
-    }
-
-    /// The same settings with an operator's status waiting `timeout` for the checkpoints.
-    pub fn with_status_timeout(mut self, timeout: Duration) -> Self {
-        self.status_timeout = timeout;
         self
     }
 
@@ -361,11 +347,6 @@ impl Settings {
     /// Events counted at most for how far a view is behind its journal.
     pub fn lag_cap(&self) -> NonZeroU64 {
         self.lag_cap
-    }
-
-    /// How long an operator's status waits for the checkpoints.
-    pub fn status_timeout(&self) -> Duration {
-        self.status_timeout
     }
 
     /// The task runtime: its workers, its buffer, its poll, every attempt's handler timeout and lease, the storage
@@ -449,7 +430,6 @@ impl Settings {
                 projection.pages_in_flight().to_string(),
             ),
             (name(PROJECTION_LAG_CAP), self.lag_cap.to_string()),
-            (name(PROJECTION_STATUS_TIMEOUT_MS), duration_text(self.status_timeout)),
             (name(NODE_NAME), self.node_name.clone().unwrap_or_else(|| "none".to_owned())),
             ("OUTBOX_WORKER_CONCURRENCY".to_owned(), worker.concurrency().to_string()),
             ("OUTBOX_BUFFER_CAPACITY".to_owned(), worker.buffer_capacity().to_string()),
@@ -512,10 +492,10 @@ mod tests {
         }
     }
 
-    /// What the demo of the repository sets where its variables are absent: the task runtime and the wake delay the moved
-    /// tests of its configuration were written with.
+    /// The defaults of an application that sets a small task runtime and a wake delay of its own where its variables
+    /// are absent: what the tests of the settings are written with.
     pub(super) const DEMO: ApplicationDefaults = ApplicationDefaults::new(
-        "encore-backend",
+        "ticketing-example",
         &[
             ("OUTBOX_WORKER_CONCURRENCY", "2"),
             ("OUTBOX_BUFFER_CAPACITY", "2"),
@@ -527,17 +507,17 @@ mod tests {
         ],
     );
 
-    // The variables by their names under the demo's prefix, as its configuration's tests named them.
+    // The variables by their names under the application's prefix.
     #[cfg(feature = "event-store-postgres")]
-    const STATEMENT_TIMEOUT: &str = "ENCORE_DATABASE_STATEMENT_TIMEOUT_MS";
+    const STATEMENT_TIMEOUT: &str = "TICKETING_DATABASE_STATEMENT_TIMEOUT_MS";
     #[cfg(feature = "event-store-postgres")]
-    const PROJECTION_WAKE_DELAY_MS: &str = "ENCORE_PROJECTION_WAKE_DELAY_MS";
+    const PROJECTION_WAKE_DELAY_MS: &str = "TICKETING_PROJECTION_WAKE_DELAY_MS";
 
-    /// The settings of the variables `pairs` (full names) under the prefix `ENCORE`, the demo's defaults elsewhere.
+    /// The settings of the variables `pairs` (full names) under the prefix `TICKETING`, the application's defaults elsewhere.
     #[cfg(feature = "event-store-postgres")]
     fn from_pairs(pairs: &[(&str, &str)]) -> Result<Settings, SettingsError> {
         let pairs: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Settings::from_lookup("ENCORE", |name| pairs.get(name).cloned(), &DEMO)
+        Settings::from_lookup("TICKETING", |name| pairs.get(name).cloned(), &DEMO)
     }
 
     #[test]
@@ -635,18 +615,8 @@ mod tests {
             .unwrap()
             .with_node_name("node-b");
         assert_eq!(
-            (
-                settings.snapshot_every().get(),
-                settings.node_name(),
-                settings.lag_cap(),
-                settings.status_timeout()
-            ),
-            (
-                3,
-                Some("node-b"),
-                DEFAULT_PROJECTION_LAG_CAP,
-                DEFAULT_PROJECTION_STATUS_TIMEOUT
-            )
+            (settings.snapshot_every().get(), settings.node_name(), settings.lag_cap()),
+            (3, Some("node-b"), DEFAULT_PROJECTION_LAG_CAP)
         );
         #[cfg(feature = "event-store-postgres")]
         assert_eq!(settings.postgres(), &PostgresSettings::default());
@@ -661,22 +631,15 @@ mod tests {
         let settings = Settings::default()
             .with_http_addr(addr)
             .with_application_name("shop-by-hand")
-            .with_lag_cap(NonZeroU64::new(7).unwrap())
-            .with_status_timeout(Duration::from_millis(250));
+            .with_lag_cap(NonZeroU64::new(7).unwrap());
         assert_eq!(
-            (
-                settings.http_addr(),
-                settings.application_name(),
-                settings.lag_cap().get(),
-                settings.status_timeout()
-            ),
-            (addr, "shop-by-hand", 7, Duration::from_millis(250))
+            (settings.http_addr(), settings.application_name(), settings.lag_cap().get()),
+            (addr, "shop-by-hand", 7)
         );
         let described = settings.description();
         let value = |key: &str| described.get(key).map(String::as_str);
         assert_eq!(value("HTTP_ADDR"), Some("0.0.0.0:9090"));
         assert_eq!(value("PROJECTION_LAG_CAP"), Some("7"));
-        assert_eq!(value("PROJECTION_STATUS_TIMEOUT_MS"), Some("250 ms"));
         assert_eq!(settings.snapshot_every(), DEFAULT_SNAPSHOT_EVERY, "the rest is the library's");
         #[cfg(feature = "event-store-postgres")]
         {

@@ -62,7 +62,7 @@ pub fn derive_events(input: TokenStream) -> TokenStream {
     run(event::expand_events, input.into()).into()
 }
 
-/// The wire format of a task's payload: `#[task(name = "encore_record_cancellation", version = 1)]` on the type
+/// The wire format of a task's payload: `#[task(name = "record_cancellation", version = 1)]` on the type
 /// implements `cqrsx_core::task::Task` with them (`TYPE`, `VERSION`). A queued task keeps them, so
 /// they never change. The attribute stands above or below the type's `#[derive(…)]`, and the type stays as it is
 /// written. A missing key, another key, a key given twice, the attribute given twice, a type that is not a string or

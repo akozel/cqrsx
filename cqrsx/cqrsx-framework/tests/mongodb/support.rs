@@ -260,7 +260,7 @@ pub(crate) async fn caught_up<R: EventRepository>(journal: &R, database: &Databa
             {
                 let mut same = true;
                 for id in keys {
-                    same &= views.load(id).await.unwrap() == fold(journal, id).await;
+                    same &= views.load(id).await.unwrap().map(|stored| stored.view) == fold(journal, id).await;
                 }
                 if same {
                     return status;

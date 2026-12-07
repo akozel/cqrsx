@@ -1,6 +1,6 @@
 // Code scenes: a fragment of a real source file with its important blocks marked, each with a note.
 //
-//     ```scene demo/encore/back-end/src/concert/domain/commands/book_seat.rs
+//     ```scene demo/ticketing-example/src/concert/domain/commands/book_seat.rs
 //     @show impl Decide<Concert> for BookSeat
 //
 //     @line fn decide(

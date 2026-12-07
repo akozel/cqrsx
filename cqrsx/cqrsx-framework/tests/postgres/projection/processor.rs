@@ -178,7 +178,7 @@ async fn caught_up(pool: &PgPool, keys: &[&str]) -> CheckpointStatus {
             {
                 let mut same = true;
                 for id in keys {
-                    same &= views.load(id).await.unwrap() == fold(pool, id).await;
+                    same &= views.load(id).await.unwrap().map(|stored| stored.view) == fold(pool, id).await;
                 }
                 if same {
                     return status;
@@ -222,7 +222,7 @@ async fn forty_commands_over_five_ledgers_reach_the_checkpointed_view_in_order()
     );
     let views = PostgresViewRepository::<Balance, Ledger>::new(db.pool.clone());
     for id in keys {
-        let balance = views.load(id).await.unwrap().unwrap();
+        let balance = views.load(id).await.unwrap().unwrap().view;
         assert_eq!(balance.history, (1..=8).map(|n| (n, n as i32)).collect::<Vec<_>>());
     }
     shutdown.cancel();
@@ -263,7 +263,8 @@ async fn forty_parallel_commands_to_one_key_reach_the_view_in_commit_order() {
         .load("hot")
         .await
         .unwrap()
-        .unwrap();
+        .unwrap()
+        .view;
     assert_eq!(
         balance.history.iter().map(|(sequence, _)| *sequence).collect::<Vec<_>>(),
         (1..=40).collect::<Vec<_>>()
@@ -370,7 +371,7 @@ async fn an_idle_writing_transaction_pauses_the_projection_without_skipping() {
     open.rollback().await.unwrap();
     let after = caught_up(&db.pool, &["l1", "l2"]).await;
     assert!(after.position > before.position);
-    assert_eq!(views.load("l2").await.unwrap().unwrap().history, [(1, 1), (2, 2)]);
+    assert_eq!(views.load("l2").await.unwrap().unwrap().view.history, [(1, 1), (2, 2)]);
     assert!(views.load("slow").await.unwrap().is_none());
     shutdown.cancel();
     running.await.unwrap();
@@ -573,7 +574,7 @@ async fn the_view_passes_to_the_node_that_reads_the_event_on_postgres() {
     .expect("the next release takes the row and reads the event");
     assert_eq!((status.failures, status.last_error), (0, None));
     let views = PostgresViewRepository::<BalanceNext, LedgerNext>::new(db.pool.clone());
-    assert_eq!(views.load("l3").await.unwrap().unwrap().history, [(1, 7)]);
+    assert_eq!(views.load("l3").await.unwrap().unwrap().view.history, [(1, 7)]);
 
     // The previous node goes on asking for the row, finds it taken and does not stop.
     tokio::time::sleep(Duration::from_millis(500)).await;

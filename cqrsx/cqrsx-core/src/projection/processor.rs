@@ -94,11 +94,11 @@
 //! // The processor applies the journal in the background; the document and the checkpoint follow.
 //! let mut total = None;
 //! for _ in 0..100 {
-//!     total = totals.load("c-1").await?.filter(|total| total.count == 3);
+//!     total = totals.load("c-1").await?.filter(|stored| stored.view.count == 3);
 //!     if total.is_some() { break; }
 //!     tokio::time::sleep(Duration::from_millis(10)).await;
 //! }
-//! assert_eq!(total.map(|total| total.count), Some(3));
+//! assert_eq!(total.map(|stored| stored.view.count), Some(3));
 //! shutdown.cancel();
 //! running.await?;
 //! let status = checkpoints.status(Some("totals")).await?;

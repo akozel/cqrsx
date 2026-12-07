@@ -148,11 +148,7 @@ where
     V: View<A>,
     A: Aggregate,
 {
-    async fn load(&self, view_id: &str) -> Result<Option<V>, PersistenceError> {
-        self.row(view_id).await?.as_ref().map(document).transpose()
-    }
-
-    async fn load_stored(&self, view_id: &str) -> Result<Option<StoredView<V>>, PersistenceError> {
+    async fn load(&self, view_id: &str) -> Result<Option<StoredView<V>>, PersistenceError> {
         let Some(row) = self.row(view_id).await? else {
             return Ok(None);
         };

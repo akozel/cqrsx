@@ -10,7 +10,7 @@ services:
       POSTGRES_PASSWORD: cqrsx
       POSTGRES_DB: ticketing
     ports:
-      - "127.0.0.1:${TICKETING_POSTGRES_PORT:-5435}:5432"   # 5433 belongs to cqrsx/compose.yaml, 5434 to Encore
+      - "127.0.0.1:${TICKETING_POSTGRES_PORT:-5435}:5432"   # 5433 belongs to cqrsx/compose.yaml
     tmpfs:
       - /var/lib/postgresql
     volumes:
@@ -26,7 +26,7 @@ services:
   mongo:
     image: docker.io/library/mongo:8.2
     ports:
-      - "127.0.0.1:${TICKETING_MONGODB_PORT:-27019}:27017"   # 27018 belongs to Encore
+      - "127.0.0.1:${TICKETING_MONGODB_PORT:-27019}:27017"
     tmpfs:
       - /data/db
       - /data/configdb

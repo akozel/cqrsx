@@ -292,39 +292,28 @@ the entries next to the task's body, where its handler reads them with `ctx.atte
 
 ## Running on PostgreSQL
 
-The complete [`demo/encore/back-end/src/main.rs`](https://github.com/akozel/cqrsx/blob/main/demo/encore/back-end/src/main.rs) below uses the `projections-mongodb`
-and `axum` features; it is application source, not a standalone example. `DEMO_DEFAULTS` and the module roots
-are defined by `encore_backend`. The framework opens PostgreSQL pools and configures the MongoDB read side, then
-serves the module routes alongside the workers and projection processors. It creates no tables: the schemas are
-applied before the first start ([Applying the schemas](#applying-the-schemas)).
+The function `serve` of [`demo/ticketing-example/src/main.rs`](https://github.com/akozel/cqrsx/blob/main/demo/ticketing-example/src/main.rs) below uses the
+`projections-mongodb` and `axum` features; it is application source, not a standalone example. `DEFAULTS` and the module
+roots are defined by `ticketing_example`. The framework reads its settings from the `TICKETING_*` variables (and the
+library's `OUTBOX_*`), opens PostgreSQL pools and configures the MongoDB read side, then serves the module routes
+alongside the workers and projection processors until a signal. It creates no tables: the schemas are applied before
+the first start ([Applying the schemas](#applying-the-schemas)). The exit code tells the supervisor whether a new start
+can help: 0 after the signal, 78 for the configuration, 70 for a defect, 75 for a failure of the moment.
 
 ```text
-//! Encore back-end: the box office on the cqrsx framework. The framework reads its settings from the `ENCORE_*` variables
-//! (and the library's `OUTBOX_*`), keeps the journal in PostgreSQL and the read models in MongoDB, and serves the HTTP
-//! API of the modules next to the task runtime and the projection processors until a signal.
-use cqrsx_framework::{Cqrsx, mongodb::MongoDb, postgres::Postgres};
-use encore_backend::{DEMO_DEFAULTS, concert, fan, operations};
-use std::process::ExitCode;
-
-/// The exit code tells the supervisor whether a new start can help: 0 after the signal, 78 for the configuration, 70 for
-/// a defect, 75 for a failure of the moment.
-#[tokio::main]
-async fn main() -> ExitCode {
-    dotenvy::dotenv().ok();
-    let served = Cqrsx::from_env("ENCORE")
-        .defaults(DEMO_DEFAULTS)
+async fn serve() -> ExitCode {
+    let served = Cqrsx::from_env("TICKETING")
+        .defaults(DEFAULTS)
         .event_store(Postgres)
         .projections(MongoDb)
         .module(concert::module)
         .module(fan::module)
-        .module(operations::module)
         .serve(cqrsx_framework::axum::server)
         .await;
     let Err(error) = served else {
         return ExitCode::SUCCESS;
     };
-    tracing::error!(cause = %error.cause(), "{error}");
-    eprintln!("encore-backend: {error}");
+    eprintln!("{}: {error}", env!("CARGO_PKG_NAME"));
     error.exit_code()
 }
 ```
@@ -337,8 +326,8 @@ async fn main() -> ExitCode {
 | `projections-postgres` | the views and the checkpoints of their processors in PostgreSQL: the marker `Postgres` of `Builder::projections`; includes `event-store-postgres` | no |
 | `projections-mongodb` | the views and the checkpoints of their processors in MongoDB: the marker `MongoDb` of `Builder::projections`, and the module `mongodb`; includes `event-store-postgres` | no |
 | `axum` | the HTTP API over axum 0.8: `Module::routes`, `Cqrsx::router` (with `TraceLayer`) and the server `axum::server`; the process (logger, shutdown signals, the coordinated stop of the server, the task runtime and the processors) is the crate's own, whatever the feature. `Cqrsx::run` takes any server (or `Cqrsx::no_server()` for a process without one), and `Module::endpoints` holds a module's endpoints in the type of a server the application brings (gRPC, MQTT); the routes of the modules are merged when the framework is assembled, so two modules routing one path fail `build` with axum's panic before any store is opened | no |
-| `operation-utils` | the operations that read without a bound or change the read side: `Cqrsx::{history, check_journal, check_journals, dispatcher}` (the check of a journal: whether this build decodes every event of an aggregate type, or of every type the modules name; for a release pipeline); `Views::{totals, verify, count_after, request_rebuild, request_rebuild_key}`; `ViewQuery::rebuild`. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
-| `test-utils` | the framework in memory: the marker `memory::InMemory` for `Builder::event_store` and `Builder::projections`, and the helpers of a test that drives it: `Cqrsx::{run_tasks, catch_up}` and the raw stores, `journal`, `outbox`, `checkpoints`, `documents::<V, A>` (the stores themselves come with the core's feature `test-utils`, which this one enables). An application enables it in `[dev-dependencies]`; the crate's own tests have it. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
+| `operation-utils` | the operations that read without a bound or change the read side: `Cqrsx::{history, check_journal, check_journals}` (the check of a journal: whether this build decodes every event of an aggregate type, or of every type the modules name; for a release pipeline); `Views::{totals, verify, request_rebuild, request_rebuild_key}`; `ViewQuery::rebuild`. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
+| `test-utils` | the framework in memory: the marker `memory::InMemory` for `Builder::event_store` and `Builder::projections`, and the helpers of a test that drives it: `Cqrsx::{run_tasks, catch_up}`, `Cqrsx::dispatcher` (the task handlers, for an attempt a test makes by hand), `Builder::{postgres_pools, mongodb_client}` (stores a test opened itself, outside the plan of the settings) and the raw stores, `journal`, `outbox`, `checkpoints`, `documents::<V, A>` (the stores themselves come with the core's feature `test-utils`, which this one enables). An application enables it in `[dev-dependencies]`; the crate's own tests have it. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
 
 The framework needs a store feature, `event-store-postgres` (the default) or `test-utils`: without both it does not compile
 (`compile_error!`), for there would be nothing to give `event_store(..)`. A builder has no default stores either:
@@ -361,7 +350,7 @@ module reads its own variables through its `Setup`, under the same prefix.
 
 Settings can also be built by hand, without a variable: `Settings::try_new(..)` checks the lock limits against the handler
 timeout, and the `with_*` methods set the rest (`with_postgres`, `with_mongodb`, `with_application_name`, `with_http_addr`,
-`with_lag_cap`, `with_status_timeout`, `with_conflict_retry`, `with_node_name`). They check nothing, since their values
+`with_lag_cap`, `with_conflict_retry`, `with_node_name`). They check nothing, since their values
 come already checked (`PostgresSettings::try_new`, `NonZeroU64`).
 
 ```rust
@@ -411,7 +400,6 @@ The table lists every variable with the library's default, as `Settings::descrip
 | `PROJECTION_REBUILD_KEYS` | `100` | keys per page of a rebuild, between two live pages |
 | `PROJECTION_WAKE_DELAY_MS` | `0 s` | how long a processor waits after a commit woke it, so that the commits of a burst land in one page |
 | `PROJECTION_LAG_CAP` | `100000` | events counted at most for how far a view is behind its journal |
-| `PROJECTION_STATUS_TIMEOUT_MS` | `1 s` | how long an operator's status waits for the checkpoints before it answers with what it saw last |
 | `NODE_NAME` | `none` | the owner of this node's checkpoints; absent, a fresh id every start ([Several nodes](#several-nodes)) |
 | `OUTBOX_WORKER_CONCURRENCY` | `128` | task workers of the process |
 | `OUTBOX_BUFFER_CAPACITY` | `128` | claimed tasks waiting for a worker |
@@ -469,7 +457,7 @@ The framework creates no tables. Before the first start apply the schemas of
 gives. MongoDB needs nothing: a collection appears with its first document. At start the framework asks the database it
 opened for every table it will use with its columns, and MongoDB for the collections of its database: a schema not
 applied, a table of a view not created or a store that refuses fails the build instead of every command after the
-start. Pools and a client the application hands over (`postgres_pools`, `mongodb_client`) are its own and are not asked.
+start. Pools and a client a test hands over (`postgres_pools`, `mongodb_client`, feature `test-utils`) are not asked.
 `events` keeps the id of the committing command (`command_id`), the id of the first command of its chain
 (`correlation_id`) and the time of the write (`recorded_at`) in columns of their own; its `metadata` is the
 application's map alone. The `payload` and `metadata` of `events` and the `payload` of `snapshots` are `json`: the
@@ -497,7 +485,7 @@ compresses a little less; it needs a server built with it, as the official image
 (`ALTER DATABASE … SET default_toast_compression = lz4`) or for the snapshots alone
 (`ALTER TABLE snapshots ALTER COLUMN payload SET COMPRESSION lz4`). The server and the database setting also reach every
 other large value (the outbox, the views kept in PostgreSQL); the column's own method limits it to the snapshots. The
-values written before keep their method and read as before. The demo Encore runs its PostgreSQL with `lz4`.
+values written before keep their method and read as before.
 
 ### Retrying a failed task
 
@@ -530,8 +518,8 @@ ORDER BY task_type, task_version, status;
 
 ### Rebuilding and verifying views
 
-`cqrsx.views()` operates the views by name; the application exposes what it needs (the demo routes them over HTTP).
-`keys()`, `status()` and `lag(name)` are always there; the requests of a rebuild, `verify`, `count_after` and `totals`, and
+`cqrsx.views()` operates the views by name; the application exposes what it needs.
+`keys()`, `status()` and `lag(name)` are always there; the requests of a rebuild, `verify` and `totals`, and
 `cqrsx.view::<V>().rebuild(&id)`, need the feature `operation-utils`.
 
 - `status()`: the checkpoint rows of the framework's views, with position, owner and lease, `failures` and `last_error` of
@@ -591,7 +579,7 @@ Each of the three errors names its `FailureCause` with `cause()`, and `exit_code
 - `Runtime`, code 75: a database not reachable, an address in use, a module's resource it could not make, and every
   failure of the running process.
 
-The demo's `main` logs the cause and returns the code (above). A panic that reaches `main` (a module's code at
+The demo's `main` prints the error and returns the code (above). A panic that reaches `main` (a module's code at
 assembly) exits with Rust's 101, a defect too. Under systemd, `Restart=on-failure` with
 `RestartPreventExitStatus=78 70 101` restarts the process only when a new start can help; Kubernetes restarts a pod of a
 Deployment whatever the code, which `kubectl describe` and the alerts still show.
@@ -603,6 +591,6 @@ Deployment whatever the code, which `kubectl describe` and the alerts still show
 - [`doc/guarantees.md`](https://github.com/akozel/cqrsx/blob/main/doc/guarantees.md): every guarantee of the framework, with the code that holds it and its
   tests.
 - [`demo/`](https://github.com/akozel/cqrsx/blob/main/demo/README.md): the demo projects, among them
-  [Encore](https://github.com/akozel/cqrsx/blob/main/demo/encore/README.md), a complete application on the framework, with
-  a UI, an X-ray of both databases and load tests.
+  [the box office](https://github.com/akozel/cqrsx/blob/main/demo/ticketing-example/README.md), a complete application on
+  the framework, with a UI.
 - [The repository's README](https://github.com/akozel/cqrsx/blob/main/README.md): building, the local database, the test suite and coverage.

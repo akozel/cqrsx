@@ -26,7 +26,7 @@ async fn a_view_is_inserted_updated_and_loaded_with_its_context() {
         .await
         .unwrap();
     assert_eq!(
-        views.load_stored("l1").await.unwrap(),
+        views.load("l1").await.unwrap(),
         Some(StoredView {
             id: "l1".into(),
             revision: 1,
@@ -42,9 +42,8 @@ async fn a_view_is_inserted_updated_and_loaded_with_its_context() {
         .update_view(second.clone(), ViewMeta::new("l1".into(), 1, 2))
         .await
         .unwrap();
-    assert_eq!(views.load("l1").await.unwrap(), Some(second.clone()));
     assert_eq!(
-        views.load_stored("l1").await.unwrap(),
+        views.load("l1").await.unwrap(),
         Some(StoredView {
             id: "l1".into(),
             revision: 2,
@@ -102,7 +101,7 @@ async fn a_duplicate_insert_a_stale_version_and_an_overflow_are_explicit() {
         Err(PersistenceError::Unexpected(_))
     ));
     assert_eq!(
-        views.load_stored("l1").await.unwrap(),
+        views.load("l1").await.unwrap(),
         Some(StoredView {
             id: "l1".into(),
             revision: 1,
@@ -120,7 +119,6 @@ async fn missing_and_corrupt_documents_are_explicit() {
     let mongo = Mongo::start().await;
     let views = views(&mongo.database);
     assert!(views.load("none").await.unwrap().is_none());
-    assert!(views.load_stored("none").await.unwrap().is_none());
     let valid = doc! { "total": 1_i64, "history": [[1_i64, 1_i32]] };
     mongo
         .database
@@ -139,13 +137,9 @@ async fn missing_and_corrupt_documents_are_explicit() {
             matches!(views.load(id).await, Err(PersistenceError::Deserialization(_))),
             "{id}"
         );
-        assert!(
-            matches!(views.load_stored(id).await, Err(PersistenceError::Deserialization(_))),
-            "{id}"
-        );
     }
     assert_eq!(
-        views.load("valid").await.unwrap(),
+        views.load("valid").await.unwrap().map(|stored| stored.view),
         Some(Balance {
             total: 1,
             history: vec![(1, 1)]
@@ -283,7 +277,7 @@ async fn stress_concurrent_writers_of_one_mongo_document_converge() {
                 while let Some(result) = tasks.join_next().await {
                     result.unwrap().unwrap();
                 }
-                let stored = repository.load_stored(&id).await.unwrap().unwrap();
+                let stored = repository.load(&id).await.unwrap().unwrap();
                 let expected: Vec<_> = (1..=total).map(|sequence| (sequence, sequence as i32)).collect();
                 assert_eq!(
                     stored.view.history, expected,

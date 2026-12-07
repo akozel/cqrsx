@@ -212,7 +212,7 @@ mod tests {
                 .unwrap(),
             4
         );
-        let stored = views.load_stored("a").await.unwrap().unwrap();
+        let stored = views.load("a").await.unwrap().unwrap();
         assert_eq!(
             (stored.view, stored.revision, stored.last_sequence),
             (Sequences(vec![1, 2, 3, 4]), 1, 4)
@@ -257,7 +257,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                let stored = views.load_stored("a").await.unwrap().unwrap();
+                let stored = views.load("a").await.unwrap().unwrap();
                 assert_eq!(
                     (stored.view, stored.revision, stored.last_sequence),
                     (Sequences(vec![1]), 6, 1)
@@ -268,12 +268,15 @@ mod tests {
         assert_eq!(rebuilder.rebuild("a", pace, CancellationToken::new()).await.unwrap(), 3);
         assert_eq!(started.elapsed(), pace * 2, "a pause before each event after the first");
         running.await.unwrap();
-        let stored = views.load_stored("a").await.unwrap().unwrap();
+        let stored = views.load("a").await.unwrap().unwrap();
         assert_eq!(
             (stored.view, stored.revision, stored.last_sequence),
             (Sequences(vec![1, 2, 3]), 8, 3)
         );
-        assert_eq!(views.load("b").await.unwrap(), Some(Sequences(vec![1])));
+        assert_eq!(
+            views.load("b").await.unwrap().map(|stored| stored.view),
+            Some(Sequences(vec![1]))
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -287,7 +290,7 @@ mod tests {
         let error = rebuilder.rebuild("a", Duration::from_millis(80), stop).await.unwrap_err();
         assert!(matches!(error, PersistenceError::Unexpected(_)));
         assert_eq!(error.to_string(), "rebuild interrupted: the owner stopped");
-        let stored = views.load_stored("a").await.unwrap().unwrap();
+        let stored = views.load("a").await.unwrap().unwrap();
         assert_eq!(
             (stored.view, stored.last_sequence),
             (Sequences(vec![1]), 1),
@@ -325,7 +328,10 @@ mod tests {
             .await,
             Err(PersistenceError::Conflict)
         ));
-        assert_eq!(views.load("a").await.unwrap(), Some(Sequences(vec![1, 2])));
+        assert_eq!(
+            views.load("a").await.unwrap().map(|stored| stored.view),
+            Some(Sequences(vec![1, 2]))
+        );
     }
 
     #[tokio::test]

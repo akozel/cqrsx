@@ -314,7 +314,7 @@ async fn while_the_view_is_rebuilt_a_live_event_heals_the_document_the_rebuild_h
     tokio::time::sleep(POLL * 3).await;
     assert_eq!(stand.seen.lines("healed"), ["rebuilt z events=2 healed"]);
     assert_eq!(
-        stand.documents.load("z").await.unwrap(),
+        stand.documents.load("z").await.unwrap().map(|stored| stored.view),
         Some(Balance {
             total: 20,
             of_the_old_release: false
@@ -330,14 +330,14 @@ async fn while_the_view_is_rebuilt_a_live_event_heals_the_document_the_rebuild_h
     assert!(stand.seen.lines("FAILED").is_empty());
     assert_eq!((status.failures, status.last_error), (0, None));
     assert_eq!(
-        stand.documents.load("a").await.unwrap(),
+        stand.documents.load("a").await.unwrap().map(|stored| stored.view),
         Some(Balance {
             total: 30,
             of_the_old_release: false
         })
     );
     assert_eq!(
-        stand.documents.load("z").await.unwrap(),
+        stand.documents.load("z").await.unwrap().map(|stored| stored.view),
         Some(Balance {
             total: 20,
             of_the_old_release: false
@@ -425,7 +425,7 @@ async fn a_full_rebuild_ends_when_every_document_is_of_another_shape() {
     assert_eq!((status.failures, status.last_error), (0, None));
     for key in keys {
         assert_eq!(
-            stand.documents.load(key).await.unwrap(),
+            stand.documents.load(key).await.unwrap().map(|stored| stored.view),
             Some(Balance {
                 total: 20,
                 of_the_old_release: false

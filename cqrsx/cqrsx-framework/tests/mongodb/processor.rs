@@ -56,7 +56,7 @@ async fn forty_commands_over_five_ledgers_reach_the_mongo_views_in_order() {
         (40, Some("node-a"), 0)
     );
     for id in keys {
-        let balance = views(&mongo.database).load(id).await.unwrap().unwrap();
+        let balance = views(&mongo.database).load(id).await.unwrap().unwrap().view;
         assert_eq!(balance.history, (1..=8).map(|n| (n, n as i32)).collect::<Vec<_>>());
     }
     node.stop().await;
@@ -110,7 +110,7 @@ async fn a_rebuild_under_concurrent_commits_ends_in_the_fold_of_the_journal() {
     mongo.close().await;
 }
 
-/// The read side dropped as a whole, as the demo's wipe and reset do: the documents first, the checkpoint
+/// The read side dropped as a whole, as a wipe of the read side does: the documents first, the checkpoint
 /// after them. The processor loses its row, registers it again and reads the journal from the start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wipe_of_both_collections_is_healed_by_a_full_self_rebuild() {
@@ -140,7 +140,7 @@ async fn a_wipe_of_both_collections_is_healed_by_a_full_self_rebuild() {
         (12, 0),
         "the journal was read again from the start"
     );
-    let first: Balance = views(&mongo.database).load("l1").await.unwrap().unwrap();
+    let first: Balance = views(&mongo.database).load("l1").await.unwrap().unwrap().view;
     assert_eq!(first.history, [(1, 1), (2, 2), (3, 3), (4, 1)]);
     assert_eq!(observer.count("failed:"), 0);
     node.stop().await;
@@ -263,7 +263,7 @@ async fn the_view_passes_to_the_node_that_reads_the_event_on_mongodb() {
     .expect("the next release takes the row and reads the event");
     assert_eq!((status.failures, status.last_error), (0, None));
     let views = MongoDbViewRepository::<BalanceNext, LedgerNext>::new(&mongo.database);
-    assert_eq!(views.load("l3").await.unwrap().unwrap().history, [(1, 7)]);
+    assert_eq!(views.load("l3").await.unwrap().unwrap().view.history, [(1, 7)]);
 
     // The previous node goes on asking for the row, finds it taken and does not stop.
     tokio::time::sleep(Duration::from_millis(500)).await;

@@ -231,7 +231,6 @@ mod tests {
                 .get(),
             6
         );
-        #[cfg(feature = "operation-utils")]
         assert!(cqrsx.dispatcher().is_some());
     }
 
