@@ -29,7 +29,7 @@ by its format before its JSON is read.
 
 The test of the example's release starts from the snapshot of release 1 and expects the one of release 2:
 
-```scene demo/ticketing-example/tests/release.rs
+```scene demo/ticketing-example/back-end/tests/release.rs
 @lines format: "v1|ConcertAnnounced.1;SeatBooked.1;BookingCancelled.1".into(),
 @lines "v2;BookingCancelled.2;SeatBooked.2|ConcertAnnounced.1;SeatBooked.1;BookingCancelled.1;BookingCancelled.2",
 

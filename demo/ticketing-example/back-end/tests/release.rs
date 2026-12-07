@@ -1,5 +1,5 @@
 //! Release 2 on the history release 1 left: the journal of `metallica` and `dino` as it lies in
-//! `db/` (the events, the snapshot, the pending task of the seat A2), written into a journal in memory
+//! `../db/` (the events, the snapshot, the pending task of the seat A2), written into a journal in memory
 //! and continued by the code of release 2. A task, a command and a view of release 2 meet events,
 //! a snapshot and a task of version 1.
 #![allow(clippy::unwrap_used)]
@@ -26,7 +26,7 @@ use ticketing_example::{
     shared::domain::{ConcertId, venue::VENUE},
 };
 
-/// The events of `metallica` as release 1 stored them (`db/postgres/20-history.sql`).
+/// The events of `metallica` as release 1 stored them (`../db/postgres/20-history.sql`).
 const METALLICA: &[(&str, i32, &str)] = &[
     (
         "ConcertAnnounced",

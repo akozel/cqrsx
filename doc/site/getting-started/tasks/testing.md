@@ -11,7 +11,7 @@ often as the test says.
 
 <TermPath path="tasks" :lit="['task', 'handler']" />
 
-```scene demo/ticketing-example/tests/tasks.rs
+```scene demo/ticketing-example/back-end/tests/tasks.rs
 @lines #[tokio::test(start_paused = true)] .. async fn a_booked_seat_reaches_the_wallet_and_the_mailbox
 @lines let mailbox = Mailbox::refusing(2);
 @lines assert_eq!(cqrsx.run_tasks().await.unwrap(), 2); .. assert!(mailbox.subjects().is_empty());

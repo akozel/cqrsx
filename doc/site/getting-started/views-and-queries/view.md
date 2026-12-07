@@ -11,7 +11,7 @@ follows the journal and keeps the view up to date.
 
 <TermPath path="read" :lit="['view', 'projection']" />
 
-```scene demo/ticketing-example/src/concert/application/views/concert_hall.rs
+```scene demo/ticketing-example/back-end/src/concert/application/views/concert_hall.rs
 @show pub struct ConcertHallView
 @lines impl View<Concert> for ConcertHallView .. match &envelope.payload {
 @lines ConcertEvent::SeatBooked(booked) => {

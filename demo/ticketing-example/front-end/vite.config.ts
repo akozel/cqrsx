@@ -4,7 +4,7 @@ import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
 
-// The box office of `cargo run` (`TICKETING_HTTP_ADDR`, by default 127.0.0.1:8081).
+// The back-end of the box office (`TICKETING_HTTP_ADDR`, by default 127.0.0.1:8081).
 const boxOffice = process.env.BOX_OFFICE_URL ?? 'http://127.0.0.1:8081'
 
 // One origin for the UI and the API: the dev server proxies `/api`, so the box office needs no CORS.

@@ -11,7 +11,7 @@ projection and keeps its documents in the store of the **projections**.
 
 **Register.** One line in the module of the box office.
 
-```scene demo/ticketing-example/src/concert.rs
+```scene demo/ticketing-example/back-end/src/concert.rs
 @lines Ok(Module::new("concert") .. .view::<ConcertHallView, Concert>()
 
 @line .view::<ConcertHallView, Concert>()
@@ -20,7 +20,7 @@ projection and keeps its documents in the store of the **projections**.
 
 **Build.** The process names the store of the views, apart from the journal.
 
-```scene demo/ticketing-example/src/main.rs
+```scene demo/ticketing-example/back-end/src/main.rs
 @lines .event_store(Postgres) .. .projections(MongoDb)
 
 @line .projections(MongoDb)

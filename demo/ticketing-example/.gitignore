@@ -1,3 +1,5 @@
-# Node: the UI in front-end/
-node_modules/
+# The logs and the process ids of run.sh
+.run/
+# Node: the UI
+front-end/node_modules/
 front-end/dist/

@@ -6,8 +6,8 @@ description: Check Rust code of this repository (cqrsx-core, cqrsx-framework, cq
 # Rust style review
 
 The rules are in `.claude/rules/rust-style.md`; read them first and cite their numbers in every finding.
-Argument: a path, a crate or `diff` (changed lines and their callers only); default `cqrsx-core`. Each demo project is
-a Cargo workspace of its own: run its commands from its directory (`demo/ticketing-example/`), those of the library from `cqrsx/`.
+Argument: a path, a crate or `diff` (changed lines and their callers only); default `cqrsx-core`. The back-end of each
+demo project is a Cargo workspace of its own: run its commands from its directory (`demo/ticketing-example/back-end/`), those of the library from `cqrsx/`.
 
 ## 1. Lints
 

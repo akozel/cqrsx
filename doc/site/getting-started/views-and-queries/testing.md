@@ -11,7 +11,7 @@ process does, a step behind, until the test calls `catch_up`.
 
 <TermPath path="read" :lit="['view', 'projection']" />
 
-```scene demo/ticketing-example/src/concert/application/views/concert_hall.rs
+```scene demo/ticketing-example/back-end/src/concert/application/views/concert_hall.rs
 @show let view = hall(vec![
 @lines assert_eq!((view.sold, view.revenue_cents), (2, Some(20_000)));
 
@@ -22,7 +22,7 @@ process does, a step behind, until the test calls `catch_up`.
 **A document out**, with its totals.
 ```
 
-```scene demo/ticketing-example/tests/view.rs
+```scene demo/ticketing-example/back-end/tests/view.rs
 @lines let before = cqrsx
 @show assert!(
 @lines cqrsx.catch_up().await.unwrap();

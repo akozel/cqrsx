@@ -10,7 +10,7 @@ this concert. A query asks for one document by the id of the concert and never t
 
 <TermPath path="read" lit="query" />
 
-```scene demo/ticketing-example/src/concert/presentation/http/queries/get.rs
+```scene demo/ticketing-example/back-end/src/concert/presentation/http/queries/get.rs
 @lines let found = cqrsx
 @show match found.map_err(
 

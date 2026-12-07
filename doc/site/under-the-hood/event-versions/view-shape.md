@@ -32,7 +32,7 @@ changes takes one of three roads:
 The first road in code. The document of release 1 reads, because `revenue_cents` has a default. When the booking
 of `D1` at 50.90 reaches it, the document holds `"revenue_cents":29090`, and `revenue` and `price` are gone:
 
-```scene demo/ticketing-example/src/concert/application/views/concert_hall.rs
+```scene demo/ticketing-example/back-end/src/concert/application/views/concert_hall.rs
 @lines pub sold: u32, .. pub revenue_cents: Option<u64>,
 @lines for seat in self.seats.values_mut() .. seat.price_cents.get_or_insert(
 

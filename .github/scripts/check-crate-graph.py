@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Checks the crate graph of `doc/crates.md` against `cargo metadata` of the library and of every demo project.
 
-For every package of the library's workspace (`cqrsx/`) and of the workspace of every demo project (`demo/*/`) and
+For every package of the library's workspace (`cqrsx/`) and of the workspace of every demo project's back-end
+(`demo/*/back-end/`) and
 every dependency of it whose name starts with `cqrsx`, one edge line is computed: `<dependency> -> <package>`,
 followed by a bracket with `dev` for a dev-dependency,
 `no-default` when the dependant turns the default features off and `feature <f1>, <f2>` for the features it asks for,
@@ -21,9 +22,9 @@ from pathlib import Path
 
 DOCUMENT = "doc/crates.md"
 HEADING = "## Dependency graph"
-# The library's workspace, then each demo project's: `demo/<project>/Cargo.toml`.
+# The library's workspace, then the back-end of each demo project: `demo/<project>/back-end/Cargo.toml`.
 LIBRARY_MANIFEST = "cqrsx/Cargo.toml"
-DEMO_MANIFESTS = "demo/*/Cargo.toml"
+DEMO_MANIFESTS = "demo/*/back-end/Cargo.toml"
 CRATE_PREFIX = "cqrsx"
 FENCE = re.compile(r"^\s{0,3}(```|~~~)")
 

@@ -12,7 +12,7 @@ an [aggregate](/getting-started/aggregate/aggregate), **when** a command, **then
 
 ## A command that succeeds
 
-```scene demo/ticketing-example/src/concert/domain/commands/book_seat.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/commands/book_seat.rs
 @show fn a_free_seat_is_booked_at_the_price_of_its_row
 
 @line TestFramework::<Concert>::new(rules())
@@ -30,7 +30,7 @@ an [aggregate](/getting-started/aggregate/aggregate), **when** a command, **then
 
 ## A command that is refused
 
-```scene demo/ticketing-example/src/concert/domain/commands/book_seat.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/commands/book_seat.rs
 @show fn a_taken_seat_is_refused
 
 @line TestFramework::<Concert>::new(rules())
@@ -54,7 +54,7 @@ runs them all in a moment.
 A test can also run the whole [module](/getting-started/configuration), as the application does, with the event
 store in memory. It builds the framework:
 
-```scene demo/ticketing-example/tests/aggregate.rs
+```scene demo/ticketing-example/back-end/tests/aggregate.rs
 @show fn concert
 @show async fn box_office
 
@@ -71,7 +71,7 @@ store in memory. It builds the framework:
 and executes commands on it as an entry point of the application does. A command sent twice under one command id
 is applied once:
 
-```scene demo/ticketing-example/tests/aggregate.rs
+```scene demo/ticketing-example/back-end/tests/aggregate.rs
 @show async fn the_same_command_id_is_applied_once
 
 @line let command_id = CommandId::generate();

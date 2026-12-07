@@ -56,7 +56,7 @@ onUnmounted(() => {
       class="rounded-xl border border-danger/40 bg-danger-soft px-4 py-3 text-sm"
     >
       The box office does not answer. Start it in <code class="font-mono">demo/ticketing-example</code>:
-      <code class="font-mono">podman compose up -d</code>, then <code class="font-mono">cargo run</code>.
+      <code class="font-mono">./run.sh start</code>.
     </p>
 
     <ConcertTabs />

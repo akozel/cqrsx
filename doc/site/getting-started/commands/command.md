@@ -16,7 +16,7 @@ answer the command with one [event](/getting-started/events/event) or a rejectio
 
 The commands of an aggregate are one enum, a variant each:
 
-```scene demo/ticketing-example/src/concert/domain/commands.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/commands.rs
 @show pub enum ConcertCommand
 
 @line #[derive(Command, Decide, …)]
@@ -29,7 +29,7 @@ to the decision of its own command.
 
 A variant holds the command itself:
 
-```scene demo/ticketing-example/src/concert/domain/commands/book_seat.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/commands/book_seat.rs
 @show pub struct BookSeat
 
 @line #[derive(Command, …)] .. pub struct BookSeat
@@ -39,7 +39,7 @@ A variant holds the command itself:
 The decision of the command stands next to the command. Its rules run from the most fundamental to the
 most specific: the first rule broken is the answer, and when no rule is broken, the answer is one event.
 
-```scene demo/ticketing-example/src/concert/domain/commands/book_seat.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/commands/book_seat.rs
 @show impl Decide<Concert> for BookSeat
 
 @line fn decide(
@@ -73,7 +73,7 @@ gives the concert.
 A command runs nothing itself: the application hands it to the [framework](/getting-started/configuration)
 with the id of the concert and a [command id](/reference/command-id).
 
-```scene demo/ticketing-example/src/concert/presentation/http/commands/execute.rs
+```scene demo/ticketing-example/back-end/src/concert/presentation/http/commands/execute.rs
 @lines let answer = cqrsx .. .await;
 an API entry point of the application
 

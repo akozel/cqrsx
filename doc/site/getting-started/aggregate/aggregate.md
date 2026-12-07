@@ -18,7 +18,7 @@ its state and answers with one [event](/getting-started/events/event) or a refus
 
 The entities in code: the concert, marked indigo, and a booking, marked green.
 
-```scene demo/ticketing-example/src/concert/domain/aggregate.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
 @lines pub struct ConcertInfo { .. }
 @lines pub struct Booking { .. }
 
@@ -32,7 +32,7 @@ The entities in code: the concert, marked indigo, and a booking, marked green.
 The aggregate itself is the root that owns both entities: they change only through the aggregate, and
 only by its rules.
 
-```scene demo/ticketing-example/src/concert/domain/aggregate.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
 @lines pub struct Concert { .. }
 @lines impl Aggregate for Concert { .. type Rules = ConcertRules
 @fold fn apply(&mut self, event: ConcertEvent) {

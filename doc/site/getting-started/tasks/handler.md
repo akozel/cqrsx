@@ -13,7 +13,7 @@ command to another aggregate, or one effect outside: an e-mail.
 
 ## A command to another aggregate
 
-```scene demo/ticketing-example/src/fan/application/record_ticket.rs
+```scene demo/ticketing-example/back-end/src/fan/application/record_ticket.rs
 @lines #[task_handler] .. pub async fn record_ticket(
 @show async fn record(
 
@@ -28,7 +28,7 @@ rejection fails the task.
 
 ## An effect: an e-mail
 
-```scene demo/ticketing-example/src/fan/application/send_e_ticket.rs
+```scene demo/ticketing-example/back-end/src/fan/application/send_e_ticket.rs
 @show pub async fn send_e_ticket(
 
 @line pub async fn send_e_ticket(

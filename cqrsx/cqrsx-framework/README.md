@@ -292,7 +292,7 @@ the entries next to the task's body, where its handler reads them with `ctx.atte
 
 ## Running on PostgreSQL
 
-The function `serve` of [`demo/ticketing-example/src/main.rs`](https://github.com/akozel/cqrsx/blob/main/demo/ticketing-example/src/main.rs) below uses the
+The function `serve` of [`demo/ticketing-example/back-end/src/main.rs`](https://github.com/akozel/cqrsx/blob/main/demo/ticketing-example/back-end/src/main.rs) below uses the
 `projections-mongodb` and `axum` features; it is application source, not a standalone example. `DEFAULTS` and the module
 roots are defined by `ticketing_example`. The framework reads its settings from the `TICKETING_*` variables (and the
 library's `OUTBOX_*`), opens PostgreSQL pools and configures the MongoDB read side, then serves the module routes

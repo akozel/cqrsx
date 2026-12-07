@@ -11,8 +11,8 @@ domain (aggregate, commands, events and rules), application (reactions, tasks, v
 (HTTP routes by transport and kind of framework entry). A file inside a module is named by its role (`domain/aggregate.rs`,
 `domain/commands/`, `domain/events/`), never by a name its path already says. A module root registers its pieces. Shared
 contracts and infrastructure live outside the modules; modules do not reach into each other's
-internals. The framework assembles their components; it does not decide business rules. See the [concert root](../demo/ticketing-example/src/concert.rs)
-and the [fan root](../demo/ticketing-example/src/fan.rs).
+internals. The framework assembles their components; it does not decide business rules. See the [concert root](../demo/ticketing-example/back-end/src/concert.rs)
+and the [fan root](../demo/ticketing-example/back-end/src/fan.rs).
 
 ## Aggregate, events and typed ID
 
@@ -20,8 +20,8 @@ An `Aggregate` has an `Id`, command, event, error and rules type. It starts with
 folds a committed event into its state. A typed ID's `Display` supplies the journal key. `#[event(…)]` gives a fact its
 persisted name and version, and `Events` derives them for the aggregate's enum. A snapshot and the
 events after it restore the state. How an event changes after it has been stored is
-[An event changes](#an-event-changes). See [Concert](../demo/ticketing-example/src/concert/domain/aggregate.rs)
-and [Fan](../demo/ticketing-example/src/fan/domain/aggregate.rs).
+[An event changes](#an-event-changes). See [Concert](../demo/ticketing-example/back-end/src/concert/domain/aggregate.rs)
+and [Fan](../demo/ticketing-example/back-end/src/fan/domain/aggregate.rs).
 
 ## Commands and decisions
 
@@ -34,7 +34,7 @@ task, `command.execute::<A>` of its `TaskCommand` continues the task's chain und
 serializes commands per key in a process; an optimistic conflict across processes reloads and retries the decision. A
 command id the aggregate's journal already holds is answered `CommandError::Duplicate { sequence }` and writes nothing;
 a task handler turns it into done (`TaskResult::from`). See
-[BookSeat](../demo/ticketing-example/src/concert/domain/commands/book_seat.rs).
+[BookSeat](../demo/ticketing-example/back-end/src/concert/domain/commands/book_seat.rs).
 
 ## Reactions and commit
 
@@ -44,8 +44,8 @@ body goes into the task's metadata, `then.with_metadata([("tenant", tenant)]).ta
 (`cqrsx.with_metadata(..).execute::<A>(..)`). The framework plans again on a conflict and
 commits the event, optional snapshot and tasks atomically. Rejections and duplicates publish no tasks. Every event
 stores the command's id, the id of its chain and the time of its commit; the tasks carry the ids of the command and of
-the chain. See [concert reactions](../demo/ticketing-example/src/concert/application/reactions.rs) and [fan
-reactions](../demo/ticketing-example/src/fan/application/reactions.rs).
+the chain. See [concert reactions](../demo/ticketing-example/back-end/src/concert/application/reactions.rs) and [fan
+reactions](../demo/ticketing-example/back-end/src/fan/application/reactions.rs).
 
 ## Task handlers, policies and dependencies
 
@@ -53,12 +53,12 @@ A versioned `Task` and its `#[task_handler]` live near the step they describe. T
 `TaskCommand` when it runs a command, a `TaskContext` when needed, and dependencies by type. Module roots supply
 dependencies and register every handler with its policy (`module.task(handler, policy)`): the policy provides the
 attempt budget and the retry pause. A policy is a `Copy` value, so tasks of one module or of several share one by
-passing it (the fan module keeps its two in [policies](../demo/ticketing-example/src/fan/application/policies.rs)). The shared
+passing it (the fan module keeps its two in [policies](../demo/ticketing-example/back-end/src/fan/application/policies.rs)). The shared
 handler returns done, retry or fail; an external effect must be repeat-safe because delivery is at least once. The
 task ID is suitable as an idempotency key, and it is the id of the task's command: a task delivered again is answered
 a duplicate, so the aggregate applies the command once. See
-[record_cancellation](../demo/ticketing-example/src/fan/application/record_cancellation.rs),
-[issue_refund](../demo/ticketing-example/src/fan/application/issue_refund.rs), and [fan module](../demo/ticketing-example/src/fan.rs).
+[record_cancellation](../demo/ticketing-example/back-end/src/fan/application/record_cancellation.rs),
+[issue_refund](../demo/ticketing-example/back-end/src/fan/application/issue_refund.rs), and [fan module](../demo/ticketing-example/back-end/src/fan.rs).
 
 ## Views and queries
 
@@ -68,8 +68,8 @@ duplicate delivery is skipped and a gap stops the write; the processor can rebui
 One collection has one projection. The framework offers get, list and range queries and operations such
 as status, rebuild and verify. Verify compares each document with the fold of its applied history. Rebuild and
 verify are behind the framework's feature `operation-utils`; status and lag are not.
-See [concert hall](../demo/ticketing-example/src/concert/application/views/concert_hall.rs) and
-[fan wallet](../demo/ticketing-example/src/fan/application/views/fan_wallet.rs).
+See [concert hall](../demo/ticketing-example/back-end/src/concert/application/views/concert_hall.rs) and
+[fan wallet](../demo/ticketing-example/back-end/src/fan/application/views/fan_wallet.rs).
 
 ## Bootstrap and configuration
 
@@ -80,7 +80,7 @@ application, `Cqrsx::from_env("TICKETING")` reads framework and module keys with
 remain unprefixed. `.defaults(DEFAULTS)` supplies application defaults only when a variable is
 absent. Register `Postgres`, `MongoDb` and module roots, then `serve(cqrsx_framework::axum::server)` with the `axum` feature (any other server fits `serve` too). `Setup`
 provides module-local configuration and framework settings, not shared infrastructure. The exact running
-assembly is [main.rs](../demo/ticketing-example/src/main.rs); configuration and feature flags are in the
+assembly is [main.rs](../demo/ticketing-example/back-end/src/main.rs); configuration and feature flags are in the
 [README](../cqrsx/cqrsx-framework/README.md#configuration).
 
 ## Cancellation to refund
@@ -93,11 +93,11 @@ assembly is [main.rs](../demo/ticketing-example/src/main.rs); configuration and 
    determines retry pauses and budget. Read-model processors independently fold the journal into the
    hall and wallet; retrying a task or rebuilding a view must not send duplicate effects.
 
-The code is in [cancel booking](../demo/ticketing-example/src/concert/domain/commands/cancel_booking.rs),
-[concert reactions](../demo/ticketing-example/src/concert/application/reactions.rs),
-[record cancellation](../demo/ticketing-example/src/fan/application/record_cancellation.rs),
-[fan reactions](../demo/ticketing-example/src/fan/application/reactions.rs), and
-[issue refund](../demo/ticketing-example/src/fan/application/issue_refund.rs).
+The code is in [cancel booking](../demo/ticketing-example/back-end/src/concert/domain/commands/cancel_booking.rs),
+[concert reactions](../demo/ticketing-example/back-end/src/concert/application/reactions.rs),
+[record cancellation](../demo/ticketing-example/back-end/src/fan/application/record_cancellation.rs),
+[fan reactions](../demo/ticketing-example/back-end/src/fan/application/reactions.rs), and
+[issue refund](../demo/ticketing-example/back-end/src/fan/application/issue_refund.rs).
 
 ## An event changes
 

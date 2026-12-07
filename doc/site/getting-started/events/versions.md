@@ -24,7 +24,7 @@ with its upcast:
 
 <div class="scene-pair"><div class="scene-pair__grid">
 
-```scene demo/ticketing-example/src/concert/domain/events/seat_booked/v1.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/events/seat_booked/v1.rs
 @show pub struct SeatBookedV1
 
 @line #[event(name = "SeatBooked", version = 1)]
@@ -34,7 +34,7 @@ with its upcast:
 **Whole euros**: what the first release wrote.
 ```
 
-```scene demo/ticketing-example/src/concert/domain/events/seat_booked.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/events/seat_booked.rs
 @show pub struct SeatBooked
 @show impl From<SeatBookedV1> for SeatBooked
 
@@ -86,7 +86,7 @@ its upcast takes the instant the event was written:
 
 <div class="scene-pair"><div class="scene-pair__grid">
 
-```scene demo/ticketing-example/src/concert/domain/events/seat_booked.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/events/seat_booked.rs
 @show impl From<SeatBookedV1> for SeatBooked
 
 @line fn from(v1: SeatBookedV1) -> Self {
@@ -96,7 +96,7 @@ its upcast takes the instant the event was written:
 **The price in cents** comes from the price in euros: × 100.
 ```
 
-```scene demo/ticketing-example/src/concert/domain/events/seat_booked.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/events/seat_booked.rs
 @show impl Step<SeatBookedV2> for SeatBooked
 
 @line fn step(v2: SeatBookedV2, stored: &Stored<'_>) -> Self {
@@ -120,7 +120,7 @@ Test every upcast, and test it on real JSON: copy a stored event from the databa
 Never build the old event in code and serialize it: such a test still passes after a field of `v1.rs` is renamed,
 while the events in the database no longer read.
 
-```scene demo/ticketing-example/tests/samples.rs
+```scene demo/ticketing-example/back-end/tests/samples.rs
 @lines const SEAT_BOOKED_V1
 @lines const SEAT_BOOKED_V2
 @show fn every_format_of_the_concert_events_has_a_sample

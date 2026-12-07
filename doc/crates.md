@@ -1,6 +1,7 @@
 # Crates and their boundaries
 
-The library's workspace (`cqrsx/Cargo.toml`) has four crates; each demo project in `demo/` is a workspace of its own.
+The library's workspace (`cqrsx/Cargo.toml`) has four crates; the back-end of each demo project
+(`demo/<project>/back-end/`) is a workspace of its own.
 `cqrsx-macros`, `cqrsx-core` and `cqrsx-framework` are published on crates.io ([Publishing](#publishing)); `cqrsx-fixtures` is
 `publish = false`.
 

@@ -15,7 +15,7 @@ changed. The state of the aggregate is what its events add up to.
 
 The events of an aggregate are one enum, a variant each:
 
-```scene demo/ticketing-example/src/concert/domain/events.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/events.rs
 @show pub enum ConcertEvent
 
 @line #[derive(Events, …)]
@@ -28,7 +28,7 @@ version of every variant.
 
 A variant holds the event itself:
 
-```scene demo/ticketing-example/src/concert/domain/events/seat_booked.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/events/seat_booked.rs
 @lines #[event(name = "SeatBooked", version = 1)] .. pub price: u32,
 
 @line #[event(name = "SeatBooked", version = 1)]
@@ -40,7 +40,7 @@ snapshot, a saved copy of its state, and the events written after it in the
 [event store](/reference/event-store). It applies these events one after another, in the order they were
 written; the result is the current state:
 
-```scene demo/ticketing-example/src/concert/domain/aggregate.rs
+```scene demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
 @lines impl Aggregate for Concert {
 @show fn apply(&mut self, event: ConcertEvent)
 the name and the types of the aggregate

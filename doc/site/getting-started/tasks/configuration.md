@@ -10,7 +10,7 @@ with the **policy** of its task type: how long a task waits before its next atte
 gets. A reaction needs no line of its own: it belongs to its aggregate, and `.aggregate::<Fan>` takes it
 along.
 
-```scene demo/ticketing-example/src/fan.rs
+```scene demo/ticketing-example/back-end/src/fan.rs
 @lines Ok(Module::new("fan") .. .task(issue_refund_v1, policies.mail)
 
 @line .provide(mailer)

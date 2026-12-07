@@ -8,8 +8,8 @@ a transactional outbox, and a durable task queue with retries. PostgreSQL stores
 hold the read side), Tokio runs background tasks. No binary: `cargo run` is unavailable.
 
 The repository has three parts: the documentation `doc/`, the library `cqrsx/` (a Cargo workspace of four crates, with
-`Cargo.toml`, `Cargo.lock` and `compose.yaml`) and the demo projects `demo/` (each a workspace of its own). The paths of
-the library below are relative to `cqrsx/`.
+`Cargo.toml`, `Cargo.lock` and `compose.yaml`) and the demo projects `demo/` (each with a back-end that is a Cargo
+workspace of its own). The paths of the library below are relative to `cqrsx/`.
 
 - `cqrsx-core/src/domain` — aggregates, events, how a command decides, rejections.
 - `cqrsx-core/src/journal` — the aggregate store, event repositories, snapshots, feed, commit wake-up, the check of a journal.
@@ -65,8 +65,9 @@ the library below are relative to `cqrsx/`.
 - `doc/crates.md` — the crates, what each may and must not know, the rules of their boundaries, how three of them are
   published on crates.io.
   `doc/components.md` — the components and the naming contract: read both before adding a component or a crate.
-- `demo/` — the demo projects on the library, a directory and a Cargo workspace each; `demo/README.md` lists them.
-  `demo/ticketing-example/` is the box office the documentation walks through, with its UI in `front-end/`:
+- `demo/` — the demo projects on the library, a directory each; `demo/README.md` lists them.
+  `demo/ticketing-example/` is the box office the documentation walks through: the application in `back-end/` (a Cargo
+  workspace), its UI in `front-end/`, the databases in `db/`, and `run.sh`, which starts, resets and stops them;
   `demo/ticketing-example/README.md` is its entry.
 
 ## Documentation
@@ -162,8 +163,8 @@ cargo llvm-cov --locked -p cqrsx-core --fail-under-lines 97
 cargo llvm-cov --locked -p cqrsx-framework --all-features --fail-under-lines 97
 ```
 
-A demo project is a workspace of its own with a CI job of its own; a change that touches one also needs, from its
-directory (`demo/ticketing-example/`):
+The back-end of a demo project is a workspace of its own with a CI job of its own; a change that touches one also
+needs, from its directory (`demo/ticketing-example/back-end/`):
 
 ```bash
 cargo fmt --all --check
@@ -172,7 +173,7 @@ cargo clippy --locked --workspace -- -D warnings   # lib and bin alone: no test-
 cargo test --locked --workspace
 ```
 
-Its README lists the checks of its UI (`front-end/`) and the smoke check (`scripts/smoke.sh`).
+Its README lists the checks of its UI (`front-end/`) and the smoke check (`./run.sh smoke`).
 
 Before finishing: fmt, clippy (also without features and the docs), the link check, full tests, all coverage runs and,
 for a change that touches the demo, its checks must pass.

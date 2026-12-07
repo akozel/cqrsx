@@ -9,7 +9,7 @@ const props = defineProps<{ file: string; steps: { tone?: string; note: string }
 
 // The path shown over the code. A file of the example is named from the example's own root, the sources from `src`:
 // `/concert/domain/events/seat_booked.rs`, `/tests/samples.rs`; a file of the library keeps its path in the repository.
-const EXAMPLE = 'demo/ticketing-example'
+const EXAMPLE = 'demo/ticketing-example/back-end'
 const shownPath = computed(() => {
   if (props.file.startsWith(`${EXAMPLE}/src/`)) return props.file.slice(`${EXAMPLE}/src`.length)
   if (props.file.startsWith(`${EXAMPLE}/`)) return props.file.slice(EXAMPLE.length)

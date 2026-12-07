@@ -22,7 +22,7 @@ of version 1 only.
 A [task](/reference/task) that carries a changed value gets a version of its own, and the handler of the old version
 stays:
 
-```scene demo/ticketing-example/src/fan/application/record_ticket.rs
+```scene demo/ticketing-example/back-end/src/fan/application/record_ticket.rs
 @lines #[task(name = "record_ticket", version = 2)]
 @lines #[task(name = "record_ticket", version = 1)]
 @lines pub async fn record_ticket_v1(

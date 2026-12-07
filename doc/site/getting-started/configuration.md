@@ -10,7 +10,7 @@ assembles the modules over a store and runs their commands. Two steps put the bo
 
 **Register.** The module of the box office names its aggregate and the rules it is given.
 
-```scene demo/ticketing-example/src/concert.rs
+```scene demo/ticketing-example/back-end/src/concert.rs
 @lines Ok(Module::new("concert") .. .aggregate::<Concert>(ConcertRules { ticket_limit })
 
 @line .aggregate::<Concert>(ConcertRules { ticket_limit })
@@ -19,7 +19,7 @@ assembles the modules over a store and runs their commands. Two steps put the bo
 
 **Build.** The process gives the framework its modules and the store of the journal.
 
-```scene demo/ticketing-example/src/main.rs
+```scene demo/ticketing-example/back-end/src/main.rs
 @lines let served = Cqrsx::from_env("TICKETING") .. .serve(cqrsx_framework::axum::server)
 
 @line .event_store(Postgres)

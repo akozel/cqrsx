@@ -19,7 +19,7 @@ env:
   RUST_TEST_THREADS: 2
   PROPTEST_RNG_SEED: '42'
 
-# The library's workspace is `cqrsx/`; a demo project is a workspace of its own in `demo/<project>/`.
+# The library's workspace is `cqrsx/`; the back-end of a demo project is a workspace of its own in `demo/<project>/back-end/`.
 defaults:
   run:
     shell: bash
@@ -45,7 +45,7 @@ jobs:
       - name: Check the formatting of the demo projects
         working-directory: demo
         run: |
-          for manifest in */Cargo.toml; do
+          for manifest in */back-end/Cargo.toml; do
             (cd "$(dirname "$manifest")" && cargo fmt --all --check)
           done
 
@@ -259,7 +259,7 @@ jobs:
         project: [ticketing-example]
     defaults:
       run:
-        working-directory: demo/${{ matrix.project }}
+        working-directory: demo/${{ matrix.project }}/back-end
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
@@ -270,7 +270,7 @@ jobs:
       - name: Cache the build
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: demo/${{ matrix.project }} -> target
+          workspaces: demo/${{ matrix.project }}/back-end -> target
 
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -282,9 +282,8 @@ jobs:
       - name: Run the tests
         run: cargo test --locked --workspace
 
-      # The path of a reader: the databases with the history of release 1, the check of the journal, the server, the views.
+      # The path of a reader: the databases with the history of release 1, the check of the journal, the back-end, the views.
       - name: Run the smoke check
         if: matrix.project == 'ticketing-example'
-        env:
-          COMPOSE: docker compose
-        run: ./scripts/smoke.sh
+        working-directory: demo/${{ matrix.project }}
+        run: ./run.sh smoke

@@ -29,7 +29,7 @@ The example runs no rollback. In its test of release 2 the first command on `met
 `metallica #12 BookingCancelled v2: unknown_format`, a line of the form `<aggregate> #<event> <type> v<version>: <kind>`.
 The check is a mode of the example's process:
 
-```scene demo/ticketing-example/src/main.rs
+```scene demo/ticketing-example/back-end/src/main.rs
 @lines async fn check_journal() -> ExitCode {
 @lines match check_journals().await {
 @lines Ok(checks) => {

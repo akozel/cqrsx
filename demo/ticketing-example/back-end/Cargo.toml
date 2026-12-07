@@ -10,8 +10,8 @@ license = "Apache-2.0"
 description = "A box office on the cqrsx library, as small as it gets: the application the documentation walks through"
 
 [dependencies]
-cqrsx-core = { path = "../../cqrsx/cqrsx-core" }
-cqrsx-framework = { path = "../../cqrsx/cqrsx-framework", features = ["projections-mongodb", "axum", "operation-utils"] }
+cqrsx-core = { path = "../../../cqrsx/cqrsx-core" }
+cqrsx-framework = { path = "../../../cqrsx/cqrsx-framework", features = ["projections-mongodb", "axum", "operation-utils"] }
 async-trait = "0.1"
 axum = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
@@ -23,8 +23,8 @@ tracing = "0.1"
 uuid = { version = "1", features = ["v7", "serde"] }
 
 [dev-dependencies]
-cqrsx-core = { path = "../../cqrsx/cqrsx-core", features = ["test-utils"] }
-cqrsx-framework = { path = "../../cqrsx/cqrsx-framework", features = ["test-utils"] }
+cqrsx-core = { path = "../../../cqrsx/cqrsx-core", features = ["test-utils"] }
+cqrsx-framework = { path = "../../../cqrsx/cqrsx-framework", features = ["test-utils"] }
 http-body-util = "0.1"
 tokio = { version = "1", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }
