@@ -1,10 +1,10 @@
 //! The settings read from their variables: the lock limits, the projection processors and the operations over the views,
 //! each with the bounds that name the variable they refuse.
 use super::{
-    COMMAND_LOCK_MAX_WAIT_MS, COMMAND_LOCK_MAX_WAITERS, DEFAULT_PROJECTION_LAG_CAP, DEFAULT_PROJECTION_STATUS_TIMEOUT,
-    PROJECTION_KEY_BUFFER, PROJECTION_LAG_CAP, PROJECTION_LEASE_MS, PROJECTION_MAX_BATCH, PROJECTION_PAGE, PROJECTION_POLL_MS,
-    PROJECTION_REBUILD_KEYS, PROJECTION_RETRY_BASE_MS, PROJECTION_RETRY_MAX_MS, PROJECTION_STATUS_TIMEOUT_MS,
-    PROJECTION_WAKE_DELAY_MS, PROJECTION_WRITE_CONCURRENCY, SettingsError, VariableReader,
+    COMMAND_LOCK_MAX_WAIT_MS, COMMAND_LOCK_MAX_WAITERS, DEFAULT_PROJECTION_LAG_CAP, PROJECTION_KEY_BUFFER, PROJECTION_LAG_CAP,
+    PROJECTION_LEASE_MS, PROJECTION_MAX_BATCH, PROJECTION_PAGE, PROJECTION_POLL_MS, PROJECTION_REBUILD_KEYS,
+    PROJECTION_RETRY_BASE_MS, PROJECTION_RETRY_MAX_MS, PROJECTION_WAKE_DELAY_MS, PROJECTION_WRITE_CONCURRENCY, SettingsError,
+    VariableReader,
 };
 use cqrsx_core::{
     command::locks::{DEFAULT_LOCK_MAX_WAIT, DEFAULT_LOCK_MAX_WAITERS, LockLimits, LockLimitsError},
@@ -90,15 +90,10 @@ pub(super) fn projection_config(read: &VariableReader) -> Result<ProcessorConfig
         .map_err(named)
 }
 
-/// The operations over the views: a lag is counted up to a cap, a status waits a while for the checkpoints.
-pub(super) fn view_operations(read: &VariableReader) -> Result<(NonZeroU64, Duration), SettingsError> {
-    let lag_cap = read.value(PROJECTION_LAG_CAP, DEFAULT_PROJECTION_LAG_CAP.get())?;
-    let status_timeout = read.millis(PROJECTION_STATUS_TIMEOUT_MS, DEFAULT_PROJECTION_STATUS_TIMEOUT)?;
-    let lag_cap = NonZeroU64::new(lag_cap).ok_or_else(|| read.invalid(PROJECTION_LAG_CAP, "must be positive"))?;
-    if status_timeout.is_zero() {
-        return Err(read.invalid(PROJECTION_STATUS_TIMEOUT_MS, "must be positive"));
-    }
-    Ok((lag_cap, status_timeout))
+/// The operations over the views: a lag is counted up to a cap.
+pub(super) fn lag_cap(read: &VariableReader) -> Result<NonZeroU64, SettingsError> {
+    let cap = read.value(PROJECTION_LAG_CAP, DEFAULT_PROJECTION_LAG_CAP.get())?;
+    NonZeroU64::new(cap).ok_or_else(|| read.invalid(PROJECTION_LAG_CAP, "must be positive"))
 }
 
 #[cfg(test)]
@@ -107,27 +102,26 @@ mod tests {
     use crate::settings::tests::DEMO;
     use std::collections::HashMap;
 
-    // The variables by their names under the demo's prefix, as its configuration's tests named them.
-    const LOCK_MAX_WAIT: &str = "ENCORE_COMMAND_LOCK_MAX_WAIT_MS";
-    const LOCK_MAX_WAITERS: &str = "ENCORE_COMMAND_LOCK_MAX_WAITERS";
-    const PROJECTION_POLL: &str = "ENCORE_PROJECTION_POLL_MS";
-    const PROJECTION_PAGE: &str = "ENCORE_PROJECTION_PAGE";
-    const PROJECTION_LEASE: &str = "ENCORE_PROJECTION_LEASE_MS";
-    const PROJECTION_RETRY_BASE: &str = "ENCORE_PROJECTION_RETRY_BASE_MS";
-    const PROJECTION_RETRY_MAX: &str = "ENCORE_PROJECTION_RETRY_MAX_MS";
-    const PROJECTION_WRITE_CONCURRENCY: &str = "ENCORE_PROJECTION_WRITE_CONCURRENCY";
-    const PROJECTION_KEY_BUFFER: &str = "ENCORE_PROJECTION_KEY_BUFFER";
-    const PROJECTION_MAX_BATCH: &str = "ENCORE_PROJECTION_MAX_BATCH";
-    const PROJECTION_REBUILD_KEYS: &str = "ENCORE_PROJECTION_REBUILD_KEYS";
-    const PROJECTION_WAKE_DELAY_MS: &str = "ENCORE_PROJECTION_WAKE_DELAY_MS";
-    const LAG_CAP: &str = "ENCORE_PROJECTION_LAG_CAP";
-    const STATUS_TIMEOUT: &str = "ENCORE_PROJECTION_STATUS_TIMEOUT_MS";
+    // The variables by their names under the application's prefix.
+    const LOCK_MAX_WAIT: &str = "TICKETING_COMMAND_LOCK_MAX_WAIT_MS";
+    const LOCK_MAX_WAITERS: &str = "TICKETING_COMMAND_LOCK_MAX_WAITERS";
+    const PROJECTION_POLL: &str = "TICKETING_PROJECTION_POLL_MS";
+    const PROJECTION_PAGE: &str = "TICKETING_PROJECTION_PAGE";
+    const PROJECTION_LEASE: &str = "TICKETING_PROJECTION_LEASE_MS";
+    const PROJECTION_RETRY_BASE: &str = "TICKETING_PROJECTION_RETRY_BASE_MS";
+    const PROJECTION_RETRY_MAX: &str = "TICKETING_PROJECTION_RETRY_MAX_MS";
+    const PROJECTION_WRITE_CONCURRENCY: &str = "TICKETING_PROJECTION_WRITE_CONCURRENCY";
+    const PROJECTION_KEY_BUFFER: &str = "TICKETING_PROJECTION_KEY_BUFFER";
+    const PROJECTION_MAX_BATCH: &str = "TICKETING_PROJECTION_MAX_BATCH";
+    const PROJECTION_REBUILD_KEYS: &str = "TICKETING_PROJECTION_REBUILD_KEYS";
+    const PROJECTION_WAKE_DELAY_MS: &str = "TICKETING_PROJECTION_WAKE_DELAY_MS";
+    const LAG_CAP: &str = "TICKETING_PROJECTION_LAG_CAP";
 
-    /// `lookup` read as the settings of the prefix `ENCORE` read it, the demo's defaults elsewhere.
+    /// `lookup` read as the settings of the prefix `TICKETING` read it, the application's defaults elsewhere.
     fn reading<T>(pairs: &[(&'static str, &str)], read: impl FnOnce(&VariableReader) -> T) -> T {
         let pairs: HashMap<&str, String> = pairs.iter().map(|(k, v)| (*k, v.to_string())).collect();
         let lookup = |name: &str| pairs.get(name).cloned();
-        read(&VariableReader::over("ENCORE", &lookup, &DEMO))
+        read(&VariableReader::over("TICKETING", &lookup, &DEMO))
     }
 
     fn lock_limits(pairs: &[(&'static str, &str)], handler_timeout_secs: u64) -> Result<LockLimits, SettingsError> {
@@ -161,7 +155,7 @@ mod tests {
         }
         assert_eq!(
             lock_limits(&[(LOCK_MAX_WAIT, "5000")], 5).unwrap_err().to_string(),
-            "ENCORE_COMMAND_LOCK_MAX_WAIT_MS: must be below OUTBOX_HANDLER_TIMEOUT_MS"
+            "TICKETING_COMMAND_LOCK_MAX_WAIT_MS: must be below OUTBOX_HANDLER_TIMEOUT_MS"
         );
     }
 
@@ -169,7 +163,7 @@ mod tests {
         reading(pairs, projection_config)
     }
 
-    /// The demo's pause between a commit's wake-up and the processor's read.
+    /// The application's pause between a commit's wake-up and the processor's read.
     const DEFAULT_PROJECTION_WAKE_DELAY: Duration = Duration::from_millis(10);
 
     #[test]
@@ -180,7 +174,7 @@ mod tests {
                 .wake_delay(DEFAULT_PROJECTION_WAKE_DELAY)
                 .build()
                 .unwrap(),
-            "the library's defaults, but a wake delay of the demo's own"
+            "the library's defaults, but a wake delay of the application's own"
         );
         assert_eq!(
             projection(&[(PROJECTION_WAKE_DELAY_MS, "0")]).unwrap(),
@@ -244,33 +238,26 @@ mod tests {
         }
         assert_eq!(
             projection(&[(PROJECTION_RETRY_BASE, "0")]).unwrap_err().to_string(),
-            "ENCORE_PROJECTION_RETRY_BASE_MS: must be positive"
+            "TICKETING_PROJECTION_RETRY_BASE_MS: must be positive"
         );
         assert_eq!(
             projection(&[(PROJECTION_KEY_BUFFER, "1")]).unwrap_err().to_string(),
-            "ENCORE_PROJECTION_KEY_BUFFER: must be at least 2"
+            "TICKETING_PROJECTION_KEY_BUFFER: must be at least 2"
         );
         assert_eq!(
             projection(&[(PROJECTION_LEASE, "999")]).unwrap_err().to_string(),
-            "ENCORE_PROJECTION_LEASE_MS: must be at least 1000 ms"
+            "TICKETING_PROJECTION_LEASE_MS: must be at least 1000 ms"
         );
     }
 
-    fn settings(pairs: &[(&'static str, &str)]) -> Result<(NonZeroU64, Duration), SettingsError> {
-        reading(pairs, view_operations)
+    fn settings(pairs: &[(&'static str, &str)]) -> Result<NonZeroU64, SettingsError> {
+        reading(pairs, lag_cap)
     }
 
     #[test]
     fn the_read_side_defaults_to_the_library_cap_and_names_the_variable_it_rejects() {
-        assert_eq!(
-            settings(&[]).unwrap(),
-            (DEFAULT_PROJECTION_LAG_CAP, DEFAULT_PROJECTION_STATUS_TIMEOUT)
-        );
-        for (pairs, name) in [
-            (vec![(LAG_CAP, "0")], LAG_CAP),
-            (vec![(LAG_CAP, "-1")], LAG_CAP),
-            (vec![(STATUS_TIMEOUT, "0")], STATUS_TIMEOUT),
-        ] {
+        assert_eq!(settings(&[]).unwrap(), DEFAULT_PROJECTION_LAG_CAP);
+        for (pairs, name) in [(vec![(LAG_CAP, "0")], LAG_CAP), (vec![(LAG_CAP, "-1")], LAG_CAP)] {
             let error = settings(&pairs).unwrap_err().to_string();
             assert!(error.starts_with(&format!("{name}: ")), "{pairs:?}: {error}");
         }

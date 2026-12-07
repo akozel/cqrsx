@@ -2,7 +2,7 @@
 //! until the test lets it through), scripted failures and lost replies, a recording observer, and nodes
 //! that can be stopped or crashed. A crash is `JoinHandle::abort`: the key lanes of the crashed node
 //! finish their current job, like a slow owner that lost its lease, so every check holds for both outcomes.
-use crate::support::ledger::{Command, Delta, Ledger, Services};
+use crate::support::ledger::{Command, Delta, Ledger, LedgerEvent, Services};
 use chrono::{SubsecRound, Utc};
 use cqrsx_core::{
     command::{
@@ -13,7 +13,7 @@ use cqrsx_core::{
         AggregateStore, PersistenceError,
         feed::{FeedEntry, Position},
         repository::EventRepository,
-        serialized_event::{EventFormat, SerializedEvent},
+        serialized_event::SerializedEvent,
         snapshot::SerializedSnapshot,
         store::EventSourcedStore,
         wakeup::CommitWakeup,
@@ -39,15 +39,86 @@ use cqrsx_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    cell::RefCell,
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Once,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
+
+/// The events the current thread logs while the value lives, one text per event: its fields as `name=value`, the
+/// message first. The tests of the processor run on one thread (`current_thread`), so the tasks the processor spawns
+/// log into it too, and parallel tests do not see each other's lines.
+///
+/// The subscriber is the global one of the test binary, set by the first capture, and it writes into a buffer of the
+/// thread. A subscriber of one thread would lose lines: a test on another thread that is the first to reach a log
+/// line registers its callsite without a subscriber, and `tracing` then holds the line as one nobody reads.
+pub(crate) struct Logged(());
+
+thread_local! {
+    /// The lines of the capture of this thread; `None` while no test of the thread captures.
+    static LINES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+impl Logged {
+    pub(crate) fn capture() -> Self {
+        static INSTALLED: Once = Once::new();
+        INSTALLED.call_once(|| {
+            tracing::subscriber::set_global_default(Collector).expect("no other global subscriber in this test binary");
+            // The callsites registered before the subscriber was the global one are asked again.
+            tracing::callsite::rebuild_interest_cache();
+        });
+        LINES.with(|lines| *lines.borrow_mut() = Some(Vec::new()));
+        Self(())
+    }
+
+    pub(crate) fn lines(&self) -> Vec<String> {
+        LINES.with(|lines| lines.borrow().clone().unwrap_or_default())
+    }
+}
+
+impl Drop for Logged {
+    fn drop(&mut self) {
+        LINES.with(|lines| *lines.borrow_mut() = None);
+    }
+}
+
+struct Collector;
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let separator = if self.0.is_empty() { "" } else { " " };
+        self.0.push_str(&format!("{separator}{}={value:?}", field.name()));
+    }
+}
+
+impl tracing::Subscriber for Collector {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        LINES.with(|lines| {
+            if let Some(lines) = lines.borrow_mut().as_mut() {
+                let mut fields = Fields(String::new());
+                event.record(&mut fields);
+                lines.push(fields.0);
+            }
+        });
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
 
 pub(crate) const NAME: &str = "balances";
 pub(crate) const LEASE: Duration = Duration::from_secs(1);
@@ -64,8 +135,9 @@ pub(crate) struct Balance {
 impl View<Ledger> for Balance {
     const NAME: &'static str = NAME;
     fn apply(&mut self, event: &EventEnvelope<Ledger>) {
-        self.total += i64::from(event.payload.0);
-        self.history.push((event.sequence, event.payload.0));
+        let LedgerEvent::Delta(Delta(value)) = event.payload;
+        self.total += i64::from(value);
+        self.history.push((event.sequence, value));
     }
 }
 
@@ -120,6 +192,8 @@ impl Gate {
 struct Faults {
     gates: HashMap<String, Arc<Gate>>,
     failures: HashMap<String, usize>,
+    /// Failures that read as a document the code does not decode.
+    unreadable: HashMap<String, usize>,
     lost_replies: HashMap<String, usize>,
 }
 
@@ -198,12 +272,17 @@ impl Views {
         self.faults.lock().unwrap().failures.insert(key.to_owned(), times);
     }
 
+    /// The next `times` writes of `key` fail as a document the code does not decode: the failure that gives the row back.
+    pub(crate) fn fail_next_unreadable(&self, key: &str, times: usize) {
+        self.faults.lock().unwrap().unreadable.insert(key.to_owned(), times);
+    }
+
     /// The next write of `key` panics.
     pub(crate) fn panic_once(&self, key: &str) {
         self.panics.lock().unwrap().insert(key.to_owned());
     }
 
-    /// Drops the document of `key`, as the demo's wipe does.
+    /// Drops the document of `key`, as a wipe of the read side does.
     pub(crate) async fn delete(&self, key: &str) {
         let kept: Vec<_> = self
             .inner
@@ -236,12 +315,8 @@ impl Views {
 }
 
 impl ViewRepository<Balance, Ledger> for Views {
-    async fn load(&self, view_id: &str) -> Result<Option<Balance>, PersistenceError> {
+    async fn load(&self, view_id: &str) -> Result<Option<StoredView<Balance>>, PersistenceError> {
         self.inner.load(view_id).await
-    }
-
-    async fn load_stored(&self, view_id: &str) -> Result<Option<StoredView<Balance>>, PersistenceError> {
-        self.inner.load_stored(view_id).await
     }
 
     async fn update_view(&self, view: Balance, context: ViewMeta) -> Result<(), PersistenceError> {
@@ -249,13 +324,19 @@ impl ViewRepository<Balance, Ledger> for Views {
         if self.panics.lock().unwrap().remove(&key) {
             panic!("the test asked the view store to panic");
         }
-        let (gate, fail) = {
+        let (gate, fail, unreadable) = {
             let mut faults = self.faults.lock().unwrap();
             let fail = Faults::take(&mut faults.failures, &key);
-            (faults.gate_for(&key), fail)
+            let unreadable = Faults::take(&mut faults.unreadable, &key);
+            (faults.gate_for(&key), fail, unreadable)
         };
         if fail {
             return Err(connection_error());
+        }
+        if unreadable {
+            return Err(PersistenceError::Deserialization(
+                "the test asked the view store to fail as a document that does not decode".into(),
+            ));
         }
         // Counted from the gate on: the processor's concurrency bounds the writes that get this far at once.
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
@@ -275,6 +356,10 @@ impl ViewRepository<Balance, Ledger> for Views {
 
     async fn range(&self, lower: &str, upper: &str) -> Result<Vec<StoredView<Balance>>, PersistenceError> {
         self.inner.range(lower, upper).await
+    }
+
+    async fn load_meta(&self, view_id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+        self.inner.load_meta(view_id).await
     }
 }
 
@@ -593,8 +678,11 @@ impl ProjectionObserver for Recording {
         self.push(format!("advanced:{}:{}", report.position, report.delivered));
     }
     fn failed(&self, report: &Failed<'_>) {
+        let unread = report.unread.map_or(String::new(), |(format, kind)| {
+            format!(":unread={} v{} {kind}", format.event_type, format.event_version)
+        });
         self.push(format!(
-            "failed:{}:{}:{}:{}",
+            "failed:{}:{}:{}:{}{unread}",
             report.handler,
             report.category,
             report.aggregate_id.unwrap_or("-"),
@@ -695,9 +783,22 @@ impl Harness {
         }
     }
 
+    /// Moves the checkpoint to `position`, as a node that read the journal up to it did, and releases the row: the
+    /// next node starts there and never reads the events before it.
+    pub(crate) async fn checkpoint_at(&self, position: Position) {
+        self.checkpoints.inner.register(&key()).await.unwrap();
+        let claimed = self.checkpoints.inner.claim(&key(), "earlier", LEASE).await.unwrap().unwrap();
+        self.checkpoints
+            .inner
+            .advance(&key(), claimed.token, position, 0)
+            .await
+            .unwrap();
+        self.checkpoints.inner.release(&key(), claimed.token).await.unwrap();
+    }
+
     /// Starts a processor named [`NAME`] owned by `owner`.
     pub(crate) fn node(&self, owner: &str) -> Node {
-        self.node_with(NAME, owner, self.config, Vec::new())
+        self.node_with(NAME, owner, self.config)
     }
 
     /// A second wrapper over the same checkpoint rows, so one node can get faults of its own.
@@ -719,20 +820,13 @@ impl Harness {
         }
     }
 
-    /// Starts a processor of projection `name` with its own configuration and upcasters.
-    pub(crate) fn node_with(
-        &self,
-        name: &str,
-        owner: &str,
-        config: ProcessorConfig,
-        upcasters: Vec<Box<dyn cqrsx_core::journal::upcaster::EventUpcaster>>,
-    ) -> Node {
+    /// Starts a processor of projection `name` with its own configuration.
+    pub(crate) fn node_with(&self, name: &str, owner: &str, config: ProcessorConfig) -> Node {
         let projection = Arc::new(ViewProjection::new(self.views.clone()));
         let processor = ProjectionProcessor::new(name, self.journal.clone(), self.checkpoints.clone(), projection, config)
             .with_owner(owner)
             .with_observer(self.observer.clone())
-            .with_commit_wakeup(self.wakeup.clone())
-            .with_upcasters(upcasters);
+            .with_commit_wakeup(self.wakeup.clone());
         let shutdown = CancellationToken::new();
         Node {
             task: tokio::spawn(processor.run(shutdown.clone())),
@@ -764,7 +858,7 @@ impl Harness {
                     command_id: CommandId::generate(),
                     correlation_id: CommandId::generate(),
                     recorded_at: Utc::now().trunc_subsecs(6),
-                    payload: Delta(*delta),
+                    payload: LedgerEvent::Delta(Delta(*delta)),
                     metadata: HashMap::new(),
                 })
                 .unwrap()
@@ -809,7 +903,7 @@ impl Harness {
     }
 
     pub(crate) async fn view(&self, key: &str) -> Option<StoredView<Balance>> {
-        self.views.load_stored(key).await.unwrap()
+        self.views.load(key).await.unwrap()
     }
 
     pub(crate) async fn status(&self) -> CheckpointStatus {
@@ -871,25 +965,25 @@ impl Harness {
     }
 }
 
-/// Turns a version-0 delta nobody can read into a zero delta of the current version.
-pub(crate) struct Heal;
-
-impl cqrsx_core::journal::upcaster::EventUpcaster for Heal {
-    fn can_upcast(&self, format: EventFormat<'_>) -> bool {
-        format.event_type == "delta" && format.event_version == "0"
-    }
-
-    fn upcast(&self, mut event: SerializedEvent) -> SerializedEvent {
-        event.payload = serde_json::json!(0).to_string();
-        event.event_version = "1".into();
-        event
-    }
-}
-
-/// A delta of `key` at `sequence` in the version-0 format only [`Heal`] reads.
+/// A delta of `key` at `sequence` as version 1 stored it; the ledger reads it as a zero delta.
 pub(crate) fn old_delta(key: &str, sequence: usize) -> SerializedEvent {
     let mut event = delta(key, sequence, 0);
-    event.event_version = "0".into();
+    event.event_version = 1;
+    event.payload = serde_json::json!({"amount": 0}).to_string();
+    event
+}
+
+/// A delta of `key` at `sequence` as version 1 stored it, with the amount on which the step to version 2 panics.
+pub(crate) fn panicking_delta(key: &str, sequence: usize) -> SerializedEvent {
+    let mut event = old_delta(key, sequence);
+    event.payload = serde_json::json!({"amount": i32::MIN}).to_string();
+    event
+}
+
+/// A delta of `key` at `sequence` in a format newer than the ledger's code: nothing reads it.
+pub(crate) fn unread_delta(key: &str, sequence: usize) -> SerializedEvent {
+    let mut event = delta(key, sequence, 0);
+    event.event_version = 3;
     event.payload = serde_json::json!({"unknown": true}).to_string();
     event
 }
@@ -901,7 +995,7 @@ pub(crate) fn delta(key: &str, sequence: usize, value: i32) -> SerializedEvent {
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
-        payload: Delta(value),
+        payload: LedgerEvent::Delta(Delta(value)),
         metadata: HashMap::new(),
     })
     .unwrap()

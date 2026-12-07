@@ -253,7 +253,7 @@ mod tests {
         assert_eq!(
             format!("{processor:?}"),
             format!(
-                "ProjectionProcessor {{ name: {:?}, aggregate_type: {:?}, owner: {:?}, upcasters: 0, config: {:?}, .. }}",
+                "ProjectionProcessor {{ name: {:?}, aggregate_type: {:?}, owner: {:?}, config: {:?}, .. }}",
                 Hall::NAME,
                 Show::TYPE,
                 cqrsx.owner,
@@ -305,7 +305,7 @@ mod tests {
         let executor = |retry: AggregateConflictRetryPolicy, limits: LockLimits| {
             format!("retry_policy: {retry:?}, lock_limits: {limits:?}, commit_wakeup: true, observer: false")
         };
-        let printed = |owner: &str, config: ProcessorConfig| format!("owner: {owner:?}, upcasters: 0, config: {config:?}, ..");
+        let printed = |owner: &str, config: ProcessorConfig| format!("owner: {owner:?}, config: {config:?}, ..");
         let [
             (defaults_executor, defaults_store, defaults_processor, defaults_owner),
             (set_executor, set_store, set_processor, set_owner),
@@ -389,10 +389,10 @@ mod tests {
         assert_eq!(
             *log.0.lock().unwrap(),
             [
-                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
-                r#"show Book [Label { name: "fan", value: "panda" }] seat_taken {}"#,
-                "wallet Record [] accepted",
-                "wallet Record [] already_recorded {}"
+                "show Book accepted",
+                "show Book seat_taken {}",
+                "wallet Record accepted",
+                "wallet Record already_recorded {}"
             ]
         );
         assert_eq!(*observed.0.lock().unwrap(), ["halls@node-a", "tickets@node-a"]);
@@ -418,13 +418,7 @@ mod tests {
                 .unwrap_err(),
             cqrsx_core::command::CommandError::Duplicate { sequence: 1 }
         );
-        assert_eq!(
-            *log.0.lock().unwrap(),
-            [
-                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
-                r#"show Book [Label { name: "fan", value: "fox" }] duplicate 1"#
-            ]
-        );
+        assert_eq!(*log.0.lock().unwrap(), ["show Book accepted", "show Book duplicate 1"]);
     }
 
     #[tokio::test]
@@ -453,13 +447,7 @@ mod tests {
             metadata: &metadata,
             outcome: Outcome::Unavailable,
         });
-        assert_eq!(
-            *log.0.lock().unwrap(),
-            [
-                r#"show Book [Label { name: "fan", value: "fox" }] accepted"#,
-                r#"show Book [Label { name: "fan", value: "fox" }] other"#
-            ]
-        );
+        assert_eq!(*log.0.lock().unwrap(), ["show Book accepted", "show Book other"]);
         let bare = memory_builder().module(shows).build().await.unwrap();
         assert!(bare.command_observer::<Show>().is_none() && bare.projection_observer.is_none());
     }

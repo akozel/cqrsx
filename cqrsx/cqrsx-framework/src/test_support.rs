@@ -12,8 +12,8 @@ use cqrsx_core::{
     command::observer::{AnyCommandObserver, AnyCommandReport, AnyOutcome},
     domain::{
         aggregate::Aggregate,
-        command::{Command, Decide, Label},
-        event::{EventEnvelope, Events},
+        command::{Command, Decide},
+        event::{DecodeError, EventEnvelope, EventFormat, Events, Stored},
         rejection::Rejection,
     },
     projection::processor::observer::ProjectionObserver,
@@ -60,10 +60,27 @@ impl Events for ShowEvent {
         "booked"
     }
 
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
+    }
+
+    /// As the default does, except that a payload with the fan [`UNDECODABLE`] panics: a defect of the application's
+    /// decoding, for the tests that the framework survives one.
+    fn decode(format: EventFormat<'_>, payload: &str, _: &Stored<'_>) -> Result<Self, DecodeError> {
+        assert!(
+            !payload.contains(UNDECODABLE),
+            "a defect of the decoding: it panics on this payload"
+        );
+        serde_json::from_str(payload).map_err(|source| DecodeError::Payload {
+            event_type: format.event_type.to_owned(),
+            event_version: format.event_version,
+            source,
+        })
     }
 }
+
+/// The fan whose booking the decoding of [`ShowEvent`] panics on.
+pub(crate) const UNDECODABLE: &str = "undecodable";
 
 /// A booking of a seat by a fan.
 #[derive(Clone, Debug)]
@@ -75,13 +92,6 @@ pub(crate) struct Book {
 impl Command for Book {
     fn name(&self) -> &'static str {
         "Book"
-    }
-
-    fn labels(&self) -> Vec<Label> {
-        vec![Label {
-            name: "fan",
-            value: self.fan.clone(),
-        }]
     }
 }
 
@@ -151,8 +161,8 @@ impl Events for WalletEvent {
         "recorded"
     }
 
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -394,9 +404,15 @@ pub(crate) fn ready<F: std::future::Future>(future: F) -> F::Output {
     }
 }
 
-/// Captures the log lines of the framework's own diagnostics: `ERROR` and above of `work`.
+/// Captures the log lines of the framework's own diagnostics: `ERROR` and above of `work`. Both log lines of the
+/// framework are written once under the capture first: a test that runs next to it without a subscriber could
+/// otherwise be the first to register their callsites, and the capture would not see them.
 pub(crate) async fn capture<T>(work: impl std::future::Future<Output = T>) -> (T, String) {
-    cqrsx_fixtures::logs::capture(|| crate::diagnostics::log_unregistered_aggregate("prime"), work).await
+    let prime = || {
+        crate::diagnostics::log_unregistered_aggregate("prime");
+        crate::process::ProcessError::ServerStopped.log("prime");
+    };
+    cqrsx_fixtures::logs::capture(prime, work).await
 }
 
 /// The environment of a test that must run alone in a process of its own: the child process re-runs one test with the
@@ -422,11 +438,11 @@ impl AnyCommandObserver for Log {
             AnyOutcome::Duplicate { sequence } => format!("duplicate {sequence}"),
             AnyOutcome::Conflict | AnyOutcome::Unavailable => "other".to_owned(),
         };
-        let (name, labels) = (report.command.name(), report.command.labels());
+        let name = report.command.name();
         self.0
             .lock()
             .unwrap()
-            .push(format!("{} {name} {labels:?} {outcome}", report.aggregate_type));
+            .push(format!("{} {name} {outcome}", report.aggregate_type));
     }
 }
 

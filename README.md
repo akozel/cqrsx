@@ -13,7 +13,7 @@ PostgreSQL stores data, and Tokio runs background tasks.
 
 The library has four crates: the core [`cqrsx-core`](cqrsx/cqrsx-core/README.md), the framework
 [`cqrsx-framework`](cqrsx/cqrsx-framework/README.md), which assembles an application from the core's components over
-the stores, the derive macros [`cqrsx-macros`](cqrsx/cqrsx-macros/README.md) and the test fixtures of the workspace.
+the stores, the macros [`cqrsx-macros`](cqrsx/cqrsx-macros/README.md) and the test fixtures of the workspace.
 The first three are published on crates.io under one version. What each holds, the rules of their boundaries and how
 they are published are in [Crates and their boundaries](doc/crates.md).
 

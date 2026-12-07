@@ -1,6 +1,6 @@
 //! Checked format registration and decoding for one versioned task operation.
 
-use crate::task::{Task, decode_with_labels, format::TaskFormat};
+use crate::task::{Task, format::TaskFormat};
 use crate::worker::{
     TaskHandler, TaskResult,
     adapter::TaskAdapter,
@@ -16,8 +16,7 @@ use std::{fmt, marker::PhantomData};
 /// and deserialize successfully before the operation is called. Structural
 /// failures fail the task, with sanitized expected type/version diagnostics;
 /// payloads, metadata, actual arbitrary type names and serde errors are omitted.
-/// Decoding reads the JSON payload in place, and a label (`#[label]`) from the
-/// metadata, copying neither. Unknown field handling follows `T`'s serde settings.
+/// Decoding reads the JSON payload in place, without a copy. Unknown field handling follows `T`'s serde settings.
 /// Business results pass unchanged.
 ///
 /// One handler serves every delivery and every worker; its dependencies are the
@@ -80,12 +79,7 @@ where
         if delivery.format() != &self.format {
             return TaskResult::fail(format!("unsupported task format for {}", self.safe_format()));
         }
-        let decoded = if T::LABELS.is_empty() {
-            T::deserialize(delivery.payload())
-        } else {
-            decode_with_labels(T::LABELS, delivery.payload(), delivery.metadata())
-        };
-        match decoded {
+        match T::deserialize(delivery.payload()) {
             Ok(payload) => self.handler.handle(payload, ctx, command).await,
             Err(_) => TaskResult::fail(format!("invalid {} task payload", self.safe_format())),
         }
@@ -303,75 +297,5 @@ mod tests {
             assert_eq!(error.to_string(), reason);
             assert!(!format!("{error:?}").contains("private_"));
         }
-    }
-
-    /// A payload whose tenant is kept in the task's metadata.
-    #[derive(Debug, PartialEq, Serialize, Deserialize)]
-    struct Labelled {
-        amount: u32,
-        tenant: String,
-    }
-
-    impl Task for Labelled {
-        const TYPE: &'static str = "labelled";
-        const VERSION: i32 = 1;
-        const LABELS: &'static [&'static str] = &["tenant"];
-    }
-
-    /// Records every payload it decodes.
-    struct Decoded(Arc<Mutex<Vec<Labelled>>>);
-
-    impl TaskHandler<Labelled> for Decoded {
-        async fn handle(&self, payload: Labelled, _: &TaskContext, _: TaskCommand) -> TaskResult {
-            self.0.lock().unwrap().push(payload);
-            TaskResult::Done
-        }
-    }
-
-    #[tokio::test]
-    async fn a_labelled_payload_decodes_with_its_labels_from_the_metadata() {
-        let decoded = Arc::new(Mutex::new(Vec::new()));
-        let adapter = JsonTaskAdapter::<Labelled, _>::new(Decoded(decoded.clone()));
-        let published = crate::task::NewTask::try_new(Labelled {
-            amount: 80,
-            tenant: "acme".into(),
-        })
-        .unwrap();
-        let format = TaskFormat::of::<Labelled>();
-        let claim = |payload, metadata| {
-            let attempt = Arc::new(TaskAttempt::try_new(Uuid::new_v4(), format.clone(), payload, metadata, 1).unwrap());
-            (context(&attempt), command(&attempt))
-        };
-        assert_eq!(
-            {
-                let (ctx, command) = claim(published.payload().clone(), published.metadata().clone());
-                adapter.invoke(&ctx, command).await
-            },
-            TaskResult::Done
-        );
-        // A body that still holds the key keeps its own value.
-        assert_eq!(
-            {
-                let (ctx, command) = claim(json!({"amount": 5, "tenant": "body"}), json!({"tenant": "metadata"}));
-                adapter.invoke(&ctx, command).await
-            },
-            TaskResult::Done
-        );
-        let (ctx, command) = claim(json!({"amount": 5}), json!({}));
-        let missing = adapter.invoke(&ctx, command).await;
-        assert_eq!(missing.to_string(), "invalid labelled v1 task payload");
-        assert_eq!(
-            *decoded.lock().unwrap(),
-            [
-                Labelled {
-                    amount: 80,
-                    tenant: "acme".into()
-                },
-                Labelled {
-                    amount: 5,
-                    tenant: "body".into()
-                }
-            ]
-        );
     }
 }

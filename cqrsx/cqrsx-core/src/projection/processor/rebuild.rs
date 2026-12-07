@@ -2,7 +2,7 @@
 use crate::{
     diagnostics,
     domain::{aggregate::Aggregate, event::EventEnvelope},
-    journal::{PersistenceError, repository::EventRepository, serialized_event::deserialize_events, upcaster::EventUpcaster},
+    journal::{PersistenceError, repository::EventRepository, serialized_event::deserialize_events},
     projection::{EventHandler, RebuildableProjection, processor::delivery::Rebuilder},
 };
 use async_trait::async_trait;
@@ -45,28 +45,21 @@ impl<A: Aggregate + 'static> EventHandler<A> for BoundedWrites<A> {
     }
 }
 
-/// Rebuilds a key: reads its whole history with the processor's upcasters, replaces the document with the
+/// Rebuilds a key: reads its whole history, replaces the document with the
 /// fold (one write without a pace; with a pace the first event replaces the document and the rest apply one
 /// by one, a pause before each) and reports how many events the history had. A document newer than the
 /// history read means the read is stale: the history is read again, up to [`REBUILD_READS`] times. A pause
 /// holds no write permit, and `stop` ends the pauses when the owner is gone.
 pub(super) struct HistoryRebuilder<A: Aggregate, R> {
     repository: Arc<R>,
-    upcasters: Arc<Vec<Box<dyn EventUpcaster>>>,
     projection: Arc<dyn RebuildableProjection<A>>,
     permits: Arc<Semaphore>,
 }
 
 impl<A: Aggregate, R> HistoryRebuilder<A, R> {
-    pub(super) fn new(
-        repository: Arc<R>,
-        upcasters: Arc<Vec<Box<dyn EventUpcaster>>>,
-        projection: Arc<dyn RebuildableProjection<A>>,
-        permits: Arc<Semaphore>,
-    ) -> Self {
+    pub(super) fn new(repository: Arc<R>, projection: Arc<dyn RebuildableProjection<A>>, permits: Arc<Semaphore>) -> Self {
         Self {
             repository,
-            upcasters,
             projection,
             permits,
         }
@@ -79,7 +72,7 @@ impl<A: Aggregate + 'static, R: EventRepository + 'static> Rebuilder for History
         let mut reads = 0;
         let history: Vec<EventEnvelope<A>> = loop {
             reads += 1;
-            let history = deserialize_events::<A>(self.repository.events::<A>(aggregate_id).await?, self.upcasters.as_slice())?;
+            let history = deserialize_events::<A>(self.repository.events::<A>(aggregate_id).await?)?;
             if history.is_empty() {
                 return Ok(0);
             }
@@ -201,7 +194,7 @@ mod tests {
     ) -> (HistoryRebuilder<Ledger, MemoryEventRepository>, Arc<Semaphore>) {
         let permits = Arc::new(Semaphore::new(permits));
         (
-            HistoryRebuilder::new(Arc::new(journal.clone()), Arc::new(Vec::new()), projection, permits.clone()),
+            HistoryRebuilder::new(Arc::new(journal.clone()), projection, permits.clone()),
             permits,
         )
     }
@@ -219,7 +212,7 @@ mod tests {
                 .unwrap(),
             4
         );
-        let stored = views.load_stored("a").await.unwrap().unwrap();
+        let stored = views.load("a").await.unwrap().unwrap();
         assert_eq!(
             (stored.view, stored.revision, stored.last_sequence),
             (Sequences(vec![1, 2, 3, 4]), 1, 4)
@@ -264,7 +257,7 @@ mod tests {
                     )
                     .await
                     .unwrap();
-                let stored = views.load_stored("a").await.unwrap().unwrap();
+                let stored = views.load("a").await.unwrap().unwrap();
                 assert_eq!(
                     (stored.view, stored.revision, stored.last_sequence),
                     (Sequences(vec![1]), 6, 1)
@@ -275,12 +268,15 @@ mod tests {
         assert_eq!(rebuilder.rebuild("a", pace, CancellationToken::new()).await.unwrap(), 3);
         assert_eq!(started.elapsed(), pace * 2, "a pause before each event after the first");
         running.await.unwrap();
-        let stored = views.load_stored("a").await.unwrap().unwrap();
+        let stored = views.load("a").await.unwrap().unwrap();
         assert_eq!(
             (stored.view, stored.revision, stored.last_sequence),
             (Sequences(vec![1, 2, 3]), 8, 3)
         );
-        assert_eq!(views.load("b").await.unwrap(), Some(Sequences(vec![1])));
+        assert_eq!(
+            views.load("b").await.unwrap().map(|stored| stored.view),
+            Some(Sequences(vec![1]))
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -294,7 +290,7 @@ mod tests {
         let error = rebuilder.rebuild("a", Duration::from_millis(80), stop).await.unwrap_err();
         assert!(matches!(error, PersistenceError::Unexpected(_)));
         assert_eq!(error.to_string(), "rebuild interrupted: the owner stopped");
-        let stored = views.load_stored("a").await.unwrap().unwrap();
+        let stored = views.load("a").await.unwrap().unwrap();
         assert_eq!(
             (stored.view, stored.last_sequence),
             (Sequences(vec![1]), 1),
@@ -332,7 +328,10 @@ mod tests {
             .await,
             Err(PersistenceError::Conflict)
         ));
-        assert_eq!(views.load("a").await.unwrap(), Some(Sequences(vec![1, 2])));
+        assert_eq!(
+            views.load("a").await.unwrap().map(|stored| stored.view),
+            Some(Sequences(vec![1, 2]))
+        );
     }
 
     #[tokio::test]

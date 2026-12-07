@@ -14,7 +14,7 @@ use cqrsx_core::memory::event_repository::MemoryEventRepository;
 use crate::support::ledger::*;
 
 /// The sequence and the delta of every event of the wallet in `store`.
-async fn journal(store: &EventSourcedStore<MemoryEventRepository, Ledger>) -> Vec<(usize, Delta)> {
+async fn journal(store: &EventSourcedStore<MemoryEventRepository, Ledger>) -> Vec<(usize, LedgerEvent)> {
     let events = store.load_events("wallet").await.unwrap();
     events.into_iter().map(|event| (event.sequence, event.payload)).collect()
 }
@@ -49,14 +49,17 @@ async fn accepted_commands_append_one_event_each_and_a_refused_one_appends_nothi
         (1, command_id, command_id)
     );
     assert_eq!(event.metadata, entries);
-    assert_eq!(journal(&store).await, [(1, Delta(10))]);
+    assert_eq!(journal(&store).await, [(1, LedgerEvent::Delta(Delta(10)))]);
 
     let spent = executor
         .execute(&"wallet".into(), CommandId::generate(), Command::Adjust(-4))
         .await
         .unwrap();
     assert_eq!(spent.events.iter().map(|event| event.sequence).collect::<Vec<_>>(), [2]);
-    assert_eq!(journal(&store).await, [(1, Delta(10)), (2, Delta(-4))]);
+    assert_eq!(
+        journal(&store).await,
+        [(1, LedgerEvent::Delta(Delta(10))), (2, LedgerEvent::Delta(Delta(-4)))]
+    );
 
     let overdrawn = executor
         .execute(&"wallet".into(), CommandId::generate(), Command::Adjust(-7))
@@ -64,7 +67,7 @@ async fn accepted_commands_append_one_event_each_and_a_refused_one_appends_nothi
     assert_eq!(overdrawn, Err(CommandError::Rejected(Rejected)));
     assert_eq!(
         journal(&store).await,
-        [(1, Delta(10)), (2, Delta(-4))],
+        [(1, LedgerEvent::Delta(Delta(10))), (2, LedgerEvent::Delta(Delta(-4)))],
         "a refusal writes nothing"
     );
 }
@@ -125,7 +128,7 @@ mod contracts {
 
         async fn commit(
             &self,
-            events: Vec<Delta>,
+            events: Vec<LedgerEvent>,
             context: Self::Context,
             stamp: EventStamp,
             tasks: &[NewTask],
@@ -180,7 +183,7 @@ mod contracts {
         for (i, event) in events.iter().enumerate() {
             assert_eq!(event.aggregate_id, "account");
             assert_eq!(event.sequence, i + 1);
-            assert_eq!(event.payload, Delta([5][i]));
+            assert_eq!(event.payload, LedgerEvent::Delta(Delta([5][i])));
             assert_eq!((event.command_id, event.correlation_id), (command_id, command_id));
             assert_eq!(event.metadata, entries);
         }

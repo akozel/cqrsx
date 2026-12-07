@@ -5,8 +5,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
     let db = Database::new().await;
     let first = new_task();
     let mut second = new_task();
-    second =
-        second.with_metadata(serde_json::from_value(json!({"correlation_id": "delivery", "custom": {"worker": true}})).unwrap());
+    second = second.with_metadata([("correlation_id", "delivery"), ("custom", "worker")]);
     let repo = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
     let repo_tasks = vec![first.clone(), second.clone()];
     let events = [event("batch", 1)];
@@ -17,6 +16,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
             payload: json!({"state": "original"}).to_string(),
             last_sequence: 1,
             revision: 1,
+            format: "v1|recorded.1".into(),
         }),
         &repo_tasks,
     )
@@ -52,7 +52,8 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
                     aggregate_id: "batch".into(),
                     payload: json!({"state": "bad"}).to_string(),
                     last_sequence: 2,
-                    revision: 2
+                    revision: 2,
+                    format: "v1|recorded.1".into(),
                 }),
                 &bad_repo_tasks
             )
@@ -83,7 +84,8 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
                     aggregate_id: "batch".into(),
                     payload: json!({}).to_string(),
                     last_sequence: 4,
-                    revision: 4
+                    revision: 4,
+                    format: "v1|recorded.1".into(),
                 }),
                 &fresh_tasks
             )
@@ -101,6 +103,7 @@ async fn explicit_batches_commit_once_and_rollback_with_events_and_snapshots() {
                 payload: json!({"state": "next"}).to_string(),
                 last_sequence: 2,
                 revision: 2,
+                format: "v1|recorded.1".into(),
             }),
             &next_repo_tasks,
         )
@@ -147,6 +150,7 @@ async fn persists_events_and_snapshot_without_implicit_outbox() {
                 payload: snapshot.to_string(),
                 last_sequence: 1,
                 revision: 1,
+                format: "v1|recorded.1".into(),
             }),
         )
         .await
@@ -178,6 +182,7 @@ async fn persists_events_and_snapshot_without_implicit_outbox() {
             payload: snapshot.to_string(),
             last_sequence: 1,
             revision: 1,
+            format: "v1|recorded.1".into(),
         })
     );
 
@@ -208,6 +213,7 @@ async fn updates_snapshot_for_a_later_event_batch() {
                 payload: first_snapshot.to_string(),
                 last_sequence: 1,
                 revision: 1,
+                format: "v1|recorded.1".into(),
             }),
         )
         .await
@@ -220,6 +226,7 @@ async fn updates_snapshot_for_a_later_event_batch() {
                 payload: second_snapshot.to_string(),
                 last_sequence: 2,
                 revision: 2,
+                format: "v1|recorded.1".into(),
             }),
         )
         .await
@@ -235,6 +242,7 @@ async fn updates_snapshot_for_a_later_event_batch() {
             payload: second_snapshot.to_string(),
             last_sequence: 2,
             revision: 2,
+            format: "v1|recorded.1".into(),
         })
     );
     assert_eq!(row_count(&database.pool, "events").await, 2);
@@ -276,7 +284,8 @@ async fn rejects_multi_event_snapshot_only_and_tasks_without_event_before_writin
                     aggregate_id: AGGREGATE_ID.to_owned(),
                     payload: json!({"state": "second"}).to_string(),
                     last_sequence: 1,
-                    revision: 1
+                    revision: 1,
+                    format: "v1|recorded.1".into(),
                 }),
             )
             .await
@@ -290,7 +299,8 @@ async fn rejects_multi_event_snapshot_only_and_tasks_without_event_before_writin
                     aggregate_id: AGGREGATE_ID.to_owned(),
                     payload: json!({"state": "snapshot"}).to_string(),
                     last_sequence: 1,
-                    revision: 1
+                    revision: 1,
+                    format: "v1|recorded.1".into(),
                 })
             )
             .await
@@ -317,6 +327,7 @@ async fn the_command_id_the_chain_and_the_time_of_an_event_are_written_by_every_
         payload: json!({"revision": revision}).to_string(),
         last_sequence: revision,
         revision,
+        format: "v1|recorded.1".into(),
     };
     // Without a snapshot, with the first snapshot, with an update of it: each form carries a task.
     for (sequence, snapshot) in [(1, None), (2, Some(snapshot(1))), (3, Some(snapshot(2)))] {

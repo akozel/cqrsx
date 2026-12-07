@@ -1,14 +1,13 @@
 //! The event repository and the aggregate store over it on a real database: whole batches, snapshot revisions,
-//! commits read back, upcasters, and a repository without an outbox.
+//! commits read back, and a repository without an outbox.
 use super::support::Database;
 use crate::{CommandId, Delta, Ledger, SubsecRound, Utc, event_for, stamp};
 use cqrsx_core::domain::aggregate::Aggregate;
 use cqrsx_core::journal::{
     AggregateStore, PersistenceError, repository::EventRepository, serialized_event::SerializedEvent,
-    snapshot::SerializedSnapshot, store::EventSourcedStore, upcaster::NumericVersionUpcaster,
+    snapshot::SerializedSnapshot, store::EventSourcedStore,
 };
 use cqrsx_framework::postgres::event_repository::PostgresEventRepository;
-use serde_json::{Value, json};
 use sqlx::postgres::PgPoolOptions;
 
 // Characterization of the open snapshot issue, not the desired future contract.
@@ -25,8 +24,8 @@ impl cqrsx_core::domain::event::Events for Appended {
     fn event_type(&self) -> &'static str {
         "Appended"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -140,6 +139,7 @@ async fn a_snapshot_revision_replaces_only_its_predecessor() {
         payload: serde_json::to_string(&state).unwrap(),
         last_sequence: 0,
         revision,
+        format: "v1|delta.1".into(),
     };
 
     let created = snapshot(1, Ledger(vec![2, 3]));
@@ -180,72 +180,6 @@ async fn every_commit_extends_the_history_the_next_load_replays() {
     db.close().await;
 }
 
-/// A label whose event is at version 2; version 1 of the event named its field `title`. The versions have one
-/// component, as an upcaster writes its target version as given.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Label {
-    text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Labelled {
-    text: String,
-}
-
-impl cqrsx_core::domain::event::Events for Labelled {
-    fn event_type(&self) -> &'static str {
-        "labelled"
-    }
-    fn event_version(&self) -> &'static str {
-        "2"
-    }
-}
-
-impl Aggregate for Label {
-    const TYPE: &'static str = "upcast_label";
-    type Id = String;
-    type Command = String;
-    type Event = Labelled;
-    type Rejection = std::convert::Infallible;
-    type Rules = ();
-
-    fn apply(&mut self, event: Labelled) {
-        self.text = event.text;
-    }
-}
-
-impl cqrsx_core::domain::command::Decide<Label> for String {
-    fn decide(self, _: &Label, _: &()) -> Result<Labelled, std::convert::Infallible> {
-        Ok(Labelled { text: self })
-    }
-}
-
-/// An event stored in an older format reaches the aggregate through the store's upcaster, which gives it the current
-/// version and shape.
-#[tokio::test]
-async fn an_upcaster_turns_a_stored_old_event_into_the_one_the_aggregate_applies() {
-    let db = Database::new().await;
-    sqlx::query(
-        "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, \
-         correlation_id, recorded_at, payload, metadata) \
-         VALUES ($1, 'legacy', 1, 'labelled', '1', gen_random_uuid(), gen_random_uuid(), now(), $2, '{}')",
-    )
-    .bind(Label::TYPE)
-    .bind(json!({"title": "draft"}))
-    .execute(&db.pool)
-    .await
-    .unwrap();
-    let title_to_text =
-        NumericVersionUpcaster::try_new("labelled", "2", Box::new(|old: Value| json!({"text": old["title"]}))).unwrap();
-    let store = EventSourcedStore::<_, Label>::new(PostgresEventRepository::new(db.pool.clone()))
-        .with_upcasters(vec![Box::new(title_to_text)]);
-
-    let context = store.load_aggregate("legacy").await.unwrap();
-    assert_eq!(context.aggregate.text, "draft");
-    assert_eq!((context.last_sequence, context.snapshot_revision), (1, None));
-    db.close().await;
-}
-
 #[tokio::test]
 async fn a_repository_without_an_outbox_refuses_tasks_before_any_statement() {
     let pool = PgPoolOptions::new().connect_lazy("postgres://localhost/unused").unwrap();
@@ -255,7 +189,7 @@ async fn a_repository_without_an_outbox_refuses_tasks_before_any_statement() {
         sequence: 1,
         aggregate_type: "history".into(),
         event_type: "delta".into(),
-        event_version: "1".into(),
+        event_version: 1,
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),

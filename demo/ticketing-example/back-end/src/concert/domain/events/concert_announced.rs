@@ -1,0 +1,13 @@
+//! Fact: a concert is open for booking.
+use chrono::NaiveDate;
+use cqrsx_core::domain::event::event;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[event(name = "ConcertAnnounced", version = 1)]
+pub struct ConcertAnnounced {
+    pub artist: String,
+    pub city: String,
+    pub date: NaiveDate,
+    pub capacity: u32,
+}

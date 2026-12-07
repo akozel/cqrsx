@@ -1,7 +1,7 @@
 //! The persisted projection of a view: [`ViewProjection`] folds committed events into stored documents and rebuilds them.
 
 use super::{
-    PersistenceErrorObserver, View,
+    View,
     repository::{StoredView, ViewMeta, ViewRepository},
 };
 use crate::{
@@ -10,6 +10,7 @@ use crate::{
     projection::{EventHandler, RebuildableProjection},
 };
 use async_trait::async_trait;
+use serde::{Serialize, de::DeserializeOwned};
 use std::{
     cmp::Ordering,
     fmt::{self, Debug},
@@ -36,12 +37,11 @@ where
     A: Aggregate,
 {
     view_repository: Arc<R>,
-    error_observer: Option<Box<PersistenceErrorObserver>>,
     max_attempts: NonZeroUsize,
     phantom: PhantomData<(V, A)>,
 }
 
-// By hand: the repository need not be `Debug`, and the error observer is a closure.
+// By hand: the repository need not be `Debug`.
 impl<R, V, A> Debug for ViewProjection<R, V, A>
 where
     R: ViewRepository<V, A>,
@@ -52,7 +52,6 @@ where
         f.debug_struct("ViewProjection")
             .field("view", &V::NAME)
             .field("max_attempts", &self.max_attempts)
-            .field("error_observer", &self.error_observer.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -77,8 +76,8 @@ where
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Debug, thiserror::Error)]
@@ -125,136 +124,10 @@ where
     pub fn new(view_repository: Arc<R>) -> Self {
         Self {
             view_repository,
-            error_observer: None,
             max_attempts: DEFAULT_WRITE_ATTEMPTS,
             phantom: PhantomData,
         }
     }
-    /// Sets an observer of the projection's failures: it sees every error of [`load`](Self::load), of
-    /// [`handle`](EventHandler::handle) (a read or a write of the view, a gap in the events, a revision conflict once the
-    /// retries are spent) and of [`rebuild`](RebuildableProjection::rebuild), before the error is returned. The
-    /// observer only looks: the error is still the caller's `Err`, nothing is retried, suppressed or replaced. Without an
-    /// observer the errors are returned all the same. A second call replaces the observer.
-    ///
-    /// _Example: an observer that logs every error._
-    /// ```
-    /// # use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{EventEnvelope, Events}};
-    /// # use serde::{Deserialize, Serialize};
-    /// # #[derive(Default, Serialize, Deserialize)]
-    /// # struct Concert;
-    /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    /// # struct SeatBooked;
-    /// # impl Events for SeatBooked {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         "SeatBooked"
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
-    /// #     }
-    /// # }
-    /// # #[derive(Debug, thiserror::Error)]
-    /// # #[error("refused")]
-    /// # struct Refused;
-    /// # impl Decide<Concert> for () {
-    /// #     fn decide(self, _: &Concert, _: &()) -> Result<SeatBooked, Refused> {
-    /// #         Err(Refused)
-    /// #     }
-    /// # }
-    /// # impl Aggregate for Concert {
-    /// #     const TYPE: &'static str = "concert";
-    /// #     type Id = String;
-    /// #     type Command = ();
-    /// #     type Event = SeatBooked;
-    /// #     type Rejection = Refused;
-    /// #     type Rules = ();
-    /// #     fn apply(&mut self, _: SeatBooked) {}
-    /// # }
-    /// # #[derive(Debug, Default, Serialize, Deserialize)]
-    /// # struct SeatsSold {
-    /// #     count: u32,
-    /// # }
-    /// # impl cqrsx_core::view::View<Concert> for SeatsSold {
-    /// #     const NAME: &'static str = "seats_sold";
-    /// #     fn apply(&mut self, _event: &EventEnvelope<Concert>) {
-    /// #         self.count += 1;
-    /// #     }
-    /// # }
-    /// # use cqrsx_core::{memory::view_repository::MemoryViewRepository, view::projection::ViewProjection};
-    /// # use std::sync::Arc;
-    /// # let projection = ViewProjection::<_, SeatsSold, Concert>::new(Arc::new(MemoryViewRepository::default()));
-    /// let projection = projection.with_error_observer(Box::new(|error| tracing::error!(%error, "view projection failed")));
-    /// ```
-    pub fn with_error_observer(mut self, error_observer: Box<PersistenceErrorObserver>) -> Self {
-        self.error_observer = Some(error_observer);
-        self
-    }
-
-    /// The stored document of `view_id`, or `None` before its first event: the read side of the view, what a query
-    /// returns.
-    ///
-    /// ```
-    /// # use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{EventEnvelope, Events}};
-    /// # use serde::{Deserialize, Serialize};
-    /// # #[derive(Default, Serialize, Deserialize)]
-    /// # struct Concert;
-    /// # #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    /// # struct SeatBooked;
-    /// # impl Events for SeatBooked {
-    /// #     fn event_type(&self) -> &'static str {
-    /// #         "SeatBooked"
-    /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
-    /// #     }
-    /// # }
-    /// # #[derive(Debug, thiserror::Error)]
-    /// # #[error("refused")]
-    /// # struct Refused;
-    /// # impl Decide<Concert> for () {
-    /// #     fn decide(self, _: &Concert, _: &()) -> Result<SeatBooked, Refused> {
-    /// #         Err(Refused)
-    /// #     }
-    /// # }
-    /// # impl Aggregate for Concert {
-    /// #     const TYPE: &'static str = "concert";
-    /// #     type Id = String;
-    /// #     type Command = ();
-    /// #     type Event = SeatBooked;
-    /// #     type Rejection = Refused;
-    /// #     type Rules = ();
-    /// #     fn apply(&mut self, _: SeatBooked) {}
-    /// # }
-    /// # #[derive(Debug, Default, Serialize, Deserialize)]
-    /// # struct SeatsSold {
-    /// #     count: u32,
-    /// # }
-    /// # impl cqrsx_core::view::View<Concert> for SeatsSold {
-    /// #     const NAME: &'static str = "seats_sold";
-    /// #     fn apply(&mut self, _event: &EventEnvelope<Concert>) {
-    /// #         self.count += 1;
-    /// #     }
-    /// # }
-    /// # use cqrsx_core::{memory::view_repository::MemoryViewRepository, view::projection::ViewProjection};
-    /// # use std::sync::Arc;
-    /// # #[tokio::main(flavor = "current_thread")]
-    /// # async fn main() {
-    /// let repository = Arc::new(MemoryViewRepository::<SeatsSold, Concert>::default());
-    /// repository.put("concert-7", 1, 3, &SeatsSold { count: 3 }).unwrap();
-    /// let projection = ViewProjection::new(repository);
-    ///
-    /// let sold: Option<SeatsSold> = projection.load("concert-7").await.unwrap();
-    /// assert_eq!(sold.map(|view| view.count), Some(3));
-    /// assert!(projection.load("concert-8").await.unwrap().is_none());
-    /// # }
-    /// ```
-    pub async fn load(&self, view_id: &str) -> Result<Option<V>, PersistenceError> {
-        self.view_repository
-            .load_stored(view_id)
-            .await
-            .map(|option| option.map(|stored| stored.view))
-            .inspect_err(|error| self.notify_observer(error))
-    }
-
     /// Limit optimistic view retries, including the first attempt (default: 16).
     pub fn with_max_attempts(mut self, attempts: NonZeroUsize) -> Self {
         self.max_attempts = attempts;
@@ -263,7 +136,7 @@ where
 
     /// The stored document of `view_id` with its context, or a new one; the id is copied only for a new document.
     async fn load_or_default(&self, view_id: &str) -> Result<(V, ViewMeta), PersistenceError> {
-        Ok(match self.view_repository.load_stored(view_id).await? {
+        Ok(match self.view_repository.load(view_id).await? {
             Some(StoredView {
                 id,
                 revision: version,
@@ -294,7 +167,8 @@ where
 
     /// Replaces the stored document with the fold of `history[..prefix]`, written with the version of the
     /// document as loaded; a conflict reloads and runs again, up to `max_attempts` times. A document that is
-    /// ahead of the history is newer than the read and is refused (see [`RebuildableProjection::rebuild`]).
+    /// ahead of the history is newer than the read and is refused (see [`RebuildableProjection::rebuild`]). The
+    /// document is replaced without being decoded; a document the view does not read back is not written.
     pub(crate) async fn replace(
         &self,
         view_id: &str,
@@ -312,25 +186,30 @@ where
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let (_, stored) = self.load_or_default(view_id).await?;
+            // The document is replaced, so it is not decoded: one of another shape still has a revision.
+            let stored = self.view_repository.load_meta(view_id).await?;
+            let stored = stored.unwrap_or_else(|| ViewMeta::new(view_id.to_owned(), 0, 0));
             if stored.last_sequence > last.sequence {
                 return Err(PersistenceError::Conflict);
             }
             let mut view = V::default();
             let mut context = ViewMeta::new(view_id.to_string(), stored.revision, 0);
             apply_contiguous(&mut view, &mut context, events)?;
+            reads_back(&view)?;
             match self.view_repository.update_view(view, context).await {
                 Err(PersistenceError::Conflict) if attempt < self.max_attempts.get() => tokio::task::yield_now().await,
                 result => return result,
             }
         }
     }
+}
 
-    fn notify_observer(&self, error: &PersistenceError) {
-        if let Some(handler) = &self.error_observer {
-            (handler)(error);
-        }
-    }
+/// A document the view does not read back would refuse its next event and every query: a rebuild does not write it.
+fn reads_back<V: Serialize + DeserializeOwned>(view: &V) -> Result<(), PersistenceError> {
+    let written = serde_json::to_string(view)?;
+    serde_json::from_str::<V>(&written).map(drop).map_err(|error| {
+        PersistenceError::Deserialization(format!("the view does not read back the document it writes: {error}").into())
+    })
 }
 
 /// The contiguity rule: a document takes only the next event of its aggregate.
@@ -377,9 +256,7 @@ where
     }
 
     async fn handle(&self, view_id: &str, events: &[EventEnvelope<A>]) -> Result<(), PersistenceError> {
-        self.apply_events(view_id, events)
-            .await
-            .inspect_err(|error| self.notify_observer(error))
+        self.apply_events(view_id, events).await
     }
 }
 
@@ -391,9 +268,7 @@ where
     A: Aggregate,
 {
     async fn rebuild(&self, view_id: &str, history: &[EventEnvelope<A>], prefix: usize) -> Result<(), PersistenceError> {
-        self.replace(view_id, history, prefix)
-            .await
-            .inspect_err(|error| self.notify_observer(error))
+        self.replace(view_id, history, prefix).await
     }
 }
 
@@ -403,10 +278,11 @@ mod tests {
     use crate::domain::command::CommandId;
     use crate::{
         journal::store::tests::{Counter, CounterEvent},
+        memory::view_repository::MemoryViewRepository,
         view::repository::StoredView,
     };
     use chrono::{SubsecRound, Utc};
-    use serde::{Deserialize, Serialize};
+    use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
     use std::{ops::RangeInclusive, sync::Mutex};
 
     /// The sequences applied, in order: equal to `1..=n` exactly when the document is a contiguous prefix.
@@ -456,10 +332,7 @@ mod tests {
         }
     }
     impl ViewRepository<Projection, Counter> for Repository {
-        async fn load(&self, _: &str) -> Result<Option<Projection>, PersistenceError> {
-            panic!("ViewProjection must retain the version with load_stored")
-        }
-        async fn load_stored(&self, id: &str) -> Result<Option<StoredView<Projection>>, PersistenceError> {
+        async fn load(&self, id: &str) -> Result<Option<StoredView<Projection>>, PersistenceError> {
             self.calls.lock().unwrap().push(format!("load:{id}"));
             if *self.failure.lock().unwrap() == Some(Failure::Load) {
                 return Err(PersistenceError::Connection("load failed".into()));
@@ -503,6 +376,13 @@ mod tests {
         async fn range(&self, _: &str, _: &str) -> Result<Vec<StoredView<Projection>>, PersistenceError> {
             panic!("ViewProjection never lists the documents")
         }
+        async fn load_meta(&self, id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+            self.calls.lock().unwrap().push(format!("load:{id}"));
+            if *self.failure.lock().unwrap() == Some(Failure::Load) {
+                return Err(PersistenceError::Connection("load failed".into()));
+            }
+            Ok(self.saved.lock().unwrap().clone().map(|(_, context)| context))
+        }
     }
     fn event(sequence: usize) -> EventEnvelope<Counter> {
         EventEnvelope {
@@ -531,7 +411,7 @@ mod tests {
         assert_eq!(projection.name(), "halls");
         assert_eq!(
             format!("{projection:?}"),
-            r#"ViewProjection { view: "halls", max_attempts: 16, error_observer: false, .. }"#
+            r#"ViewProjection { view: "halls", max_attempts: 16, .. }"#
         );
     }
 
@@ -539,9 +419,10 @@ mod tests {
     async fn a_new_document_starts_at_sequence_one_and_grows_in_batch_order() {
         let repo = Arc::new(Repository::default());
         let projection = ViewProjection::new(repo.clone());
-        assert_eq!(projection.load("view").await.unwrap(), None);
+        let stored = async || repo.load("view").await.unwrap().map(|stored| stored.view);
+        assert_eq!(stored().await, None);
         projection.handle("view", &events(1..=3)).await.unwrap();
-        assert_eq!(projection.load("view").await.unwrap(), Some(prefix(1..=3)));
+        assert_eq!(stored().await, Some(prefix(1..=3)));
         projection.handle("view", &events(4..=4)).await.unwrap();
         assert_eq!(repo.saved(), (prefix(1..=4), context(2, 4)));
         assert_eq!(
@@ -592,18 +473,13 @@ mod tests {
     #[tokio::test]
     async fn a_gap_fails_without_writing() {
         let repo = Repository::seeded("view", prefix(1..=5), 3, 5);
-        let errors = Arc::new(Mutex::new(Vec::new()));
-        let projection = ViewProjection::new(repo.clone()).with_error_observer(Box::new({
-            let errors = errors.clone();
-            move |e| errors.lock().unwrap().push(e.to_string())
-        }));
+        let projection = ViewProjection::new(repo.clone());
         assert!(matches!(
             projection.handle("view", &events(7..=8)).await,
             Err(PersistenceError::SequenceGap { expected: 6, found: 7 })
         ));
         assert_eq!(repo.saved(), (prefix(1..=5), context(3, 5)));
         assert_eq!(repo.calls(), ["load:view"]);
-        assert_eq!(*errors.lock().unwrap(), ["sequence gap: expected event 6, found 7"]);
     }
 
     #[tokio::test]
@@ -650,46 +526,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failures_are_reported_once_and_never_save_partial_views() {
-        for handler in [false, true] {
-            for failure in [Failure::Load, Failure::Update] {
-                let repo = Repository::seeded("stored-context", prefix(1..=7), 9, 7).fail(failure);
-                let mut projection = ViewProjection::new(repo.clone()).with_max_attempts(NonZeroUsize::new(3).unwrap());
-                let errors = Arc::new(Mutex::new(Vec::new()));
-                if handler {
-                    let errors = errors.clone();
-                    projection = projection.with_error_observer(Box::new(move |e| errors.lock().unwrap().push(e.to_string())));
+    async fn failures_never_save_partial_views() {
+        for failure in [Failure::Load, Failure::Update] {
+            let repo = Repository::seeded("stored-context", prefix(1..=7), 9, 7).fail(failure);
+            let projection = ViewProjection::new(repo.clone()).with_max_attempts(NonZeroUsize::new(3).unwrap());
+            assert!(projection.handle("requested-view", &events(8..=9)).await.is_err());
+            assert_eq!(repo.saved(), (prefix(1..=7), ViewMeta::new("stored-context".into(), 9, 7)));
+            assert_eq!(
+                repo.calls(),
+                if failure == Failure::Load {
+                    vec!["load:requested-view"]
+                } else {
+                    ["load:requested-view", "update:stored-context:9:9"].repeat(3)
                 }
-                assert!(projection.handle("requested-view", &events(8..=9)).await.is_err());
-                assert_eq!(repo.saved(), (prefix(1..=7), ViewMeta::new("stored-context".into(), 9, 7)));
-                assert_eq!(errors.lock().unwrap().len(), usize::from(handler));
-                assert_eq!(
-                    repo.calls(),
-                    if failure == Failure::Load {
-                        vec!["load:requested-view"]
-                    } else {
-                        ["load:requested-view", "update:stored-context:9:9"].repeat(3)
-                    }
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn load_failure_returns_error_with_or_without_handler() {
-        for handler in [false, true] {
-            let repo = Arc::new(Repository::default()).fail(Failure::Load);
-            let mut projection = ViewProjection::<_, Projection, Counter>::new(repo);
-            let errors = Arc::new(Mutex::new(Vec::new()));
-            if handler {
-                let errors = errors.clone();
-                projection = projection.with_error_observer(Box::new(move |e| errors.lock().unwrap().push(e.to_string())));
-            }
-            assert!(matches!(
-                projection.load("missing").await,
-                Err(PersistenceError::Connection(_))
-            ));
-            assert_eq!(*errors.lock().unwrap(), if handler { vec!["load failed"] } else { vec![] });
+            );
         }
     }
 
@@ -734,6 +584,100 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(repo.saved(), (prefix(1..=2), context(1, 2)));
+        }
+
+        /// The view of the present release reads `items`; one marked `old` is written as the previous release wrote
+        /// it, `{"sum": …}`: a document of another shape.
+        #[derive(Debug, Default, PartialEq, Deserialize)]
+        struct Shaped {
+            items: Vec<usize>,
+            #[serde(skip)]
+            old: bool,
+        }
+        impl Serialize for Shaped {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                let mut document = serializer.serialize_struct("Shaped", 1)?;
+                document.serialize_field(if self.old { "sum" } else { "items" }, &self.items)?;
+                document.end()
+            }
+        }
+        impl View<Counter> for Shaped {
+            const NAME: &'static str = "shaped";
+            fn apply(&mut self, event: &EventEnvelope<Counter>) {
+                self.items.push(event.sequence);
+            }
+        }
+
+        /// A view with a defect: it writes `sum` and reads `items`, so no document it writes reads back.
+        #[derive(Debug, Default, Serialize, Deserialize)]
+        struct Unreadable {
+            #[serde(rename(serialize = "sum", deserialize = "items"))]
+            items: Vec<usize>,
+        }
+        impl View<Counter> for Unreadable {
+            const NAME: &'static str = "unreadable";
+            fn apply(&mut self, event: &EventEnvelope<Counter>) {
+                self.items.push(event.sequence);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_rebuild_replaces_a_document_it_cannot_decode() {
+            let repository = Arc::new(MemoryViewRepository::<Shaped, Counter>::default());
+            repository
+                .put(
+                    "view",
+                    7,
+                    3,
+                    &Shaped {
+                        items: vec![1, 2, 3],
+                        old: true,
+                    },
+                )
+                .unwrap();
+            assert!(matches!(
+                repository.load("view").await,
+                Err(PersistenceError::Deserialization(_))
+            ));
+            ViewProjection::new(repository.clone())
+                .rebuild("view", &events(1..=5), 5)
+                .await
+                .unwrap();
+            assert_eq!(
+                repository.load("view").await.unwrap(),
+                Some(StoredView {
+                    id: "view".into(),
+                    revision: 8,
+                    last_sequence: 5,
+                    view: Shaped {
+                        items: vec![1, 2, 3, 4, 5],
+                        old: false
+                    },
+                })
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rebuild_does_not_write_a_document_the_view_does_not_read_back() {
+            let repository = Arc::new(MemoryViewRepository::<Unreadable, Counter>::default());
+            let projection = ViewProjection::new(repository.clone());
+            let refused = projection.rebuild("view", &events(1..=2), 2).await;
+            assert!(matches!(
+                refused,
+                Err(PersistenceError::Deserialization(ref error))
+                    if error.to_string().starts_with("the view does not read back the document it writes")
+            ));
+            assert_eq!(repository.load_meta("view").await.unwrap(), None, "no document was written");
+            repository.put("view", 4, 1, &Unreadable { items: vec![1] }).unwrap();
+            assert!(matches!(
+                projection.rebuild("view", &events(1..=2), 2).await,
+                Err(PersistenceError::Deserialization(_))
+            ));
+            assert_eq!(
+                repository.load_meta("view").await.unwrap(),
+                Some(ViewMeta::new("view".into(), 4, 1)),
+                "the document and its revision are as they were"
+            );
         }
 
         #[tokio::test]
@@ -791,13 +735,7 @@ mod tests {
             assert_eq!(repo.saved(), (prefix(1..=5), context(3, 5)));
             assert_eq!(repo.calls(), ["load:view", "update:view:1:5", "load:view", "update:view:2:5"]);
             let repo = Repository::seeded("view", prefix(1..=3), 1, 3).fail(Failure::Update);
-            let errors = Arc::new(Mutex::new(Vec::new()));
-            let projection = ViewProjection::new(repo.clone())
-                .with_max_attempts(NonZeroUsize::new(2).unwrap())
-                .with_error_observer(Box::new({
-                    let errors = errors.clone();
-                    move |e| errors.lock().unwrap().push(e.to_string())
-                }));
+            let projection = ViewProjection::new(repo.clone()).with_max_attempts(NonZeroUsize::new(2).unwrap());
             assert!(matches!(
                 projection.rebuild("view", &events(1..=5), 5).await,
                 Err(PersistenceError::Conflict)
@@ -807,10 +745,6 @@ mod tests {
                 projection.rebuild("view", &[event(1), event(2), event(4)], 3).await,
                 Err(PersistenceError::SequenceGap { expected: 3, found: 4 })
             ));
-            assert_eq!(
-                *errors.lock().unwrap(),
-                ["conflict with a concurrent write", "sequence gap: expected event 3, found 4"]
-            );
             assert_eq!(repo.saved(), (prefix(1..=3), context(1, 3)));
         }
 
@@ -890,7 +824,7 @@ mod tests {
                         }
                     }
                 }
-                match repository.load_stored("view").await.unwrap() {
+                match repository.load("view").await.unwrap() {
                     None => prop_assert_eq!((applied, version), (0, 0)),
                     Some(stored) => {
                         prop_assert_eq!(stored.view.0, (1..=applied).collect::<Vec<_>>());

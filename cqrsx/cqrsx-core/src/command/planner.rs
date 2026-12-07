@@ -32,7 +32,7 @@
 //! }
 //! impl Events for OrderEvent {
 //!     fn event_type(&self) -> &'static str { "placed" }
-//!     fn event_version(&self) -> &'static str { "1" }
+//!     fn event_version(&self) -> i32 { 1 }
 //! }
 //! #[derive(Debug, thiserror::Error)]
 //! #[error("already placed")]
@@ -291,8 +291,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "counted"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -486,7 +486,7 @@ mod tests {
     fn planned_tasks_are_stamped_and_identified_by_format_and_ordinal() {
         let causation = causation();
         let scheduled = ping(1)
-            .with_metadata(serde_json::from_value(json!({ "tenant": "t-1", "command_id": "stale" })).unwrap())
+            .with_metadata([("tenant", "t-1"), ("command_id", "stale")])
             .with_max_attempts(NonZeroU16::new(4).unwrap())
             .with_schedule(TaskSchedule::after(Duration::from_secs(3)).unwrap());
         let pong = NewTask::try_new(Pong {}).unwrap();

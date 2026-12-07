@@ -10,10 +10,7 @@ use cqrsx_core::{
     command::observer::AnyCommandObserver,
     projection::runtime::ProjectionRuntime,
     task::policy::Policies,
-    worker::{
-        adapter::boxed::BoxedTaskAdapter, context::Executors, dependencies::Dependencies, dispatcher::TaskDispatcher,
-        handlers::TaskHandlers,
-    },
+    worker::{adapter::boxed::BoxedTaskAdapter, context::Executors, dependencies::Dependencies, dispatcher::TaskDispatcher},
 };
 use std::{
     any::Any,
@@ -57,6 +54,21 @@ impl Assembly {
         let names: Vec<&'static str> = views.iter().map(|entry| entry.name).collect();
         let stores = choice.open(event_store, &self.settings, &names).await?;
         let mut cqrsx = self.over(stores);
+        // Every aggregate type the modules name once: the aggregates first, then the types only a view names.
+        #[cfg(feature = "operation-utils")]
+        for checker in aggregates
+            .iter()
+            .map(|entry| entry.checker)
+            .chain(views.iter().map(|entry| entry.checker))
+        {
+            if cqrsx
+                .journal_checkers
+                .iter()
+                .all(|named| named.aggregate_type != checker.aggregate_type)
+            {
+                cqrsx.journal_checkers.push(checker);
+            }
+        }
         for entry in aggregates {
             (entry.install)(&mut cqrsx)?;
         }
@@ -82,6 +94,8 @@ impl Assembly {
             command_observer: self.command_observer,
             projection_observer: self.projection_observer,
             journal_executors: Default::default(),
+            #[cfg(feature = "operation-utils")]
+            journal_checkers: Vec::new(),
             executors: Executors::default(),
             wakeups: Default::default(),
             dispatcher: None,
@@ -95,11 +109,6 @@ impl Assembly {
             _stop: shutdown.clone().drop_guard(),
             shutdown,
         }
-    }
-
-    /// The task handlers with their dependencies, once: the assembly adds the command executors and builds them.
-    pub(super) fn take_task_handlers(&mut self) -> TaskHandlers {
-        TaskHandlers::from_adapters(std::mem::take(&mut self.adapters), self.dependencies.clone())
     }
 }
 
@@ -115,9 +124,16 @@ mod tests {
         format::TaskFormat,
         policy::{RetryPause, TaskPolicy},
     };
-    use cqrsx_core::worker::TaskResult;
+    use cqrsx_core::worker::{TaskResult, dispatcher::TaskDispatcherError};
     use serde_json::json;
     use std::{num::NonZeroU16, time::Duration};
+
+    /// The dispatcher of the assembly's task handlers with its dependencies, as `open` assembles it, without the
+    /// command executors.
+    fn dispatcher_of(assembly: &mut Assembly) -> Result<TaskDispatcher<BoxedTaskAdapter>, TaskDispatcherError> {
+        let adapters = std::mem::take(&mut assembly.adapters);
+        TaskDispatcher::assemble(adapters, assembly.dependencies.clone(), Executors::default())
+    }
 
     #[test]
     fn a_task_type_has_the_policy_it_was_registered_with() {
@@ -175,26 +191,26 @@ mod tests {
         assert_eq!(*assembly.dependencies.shared::<String>().unwrap(), "extra");
         assert!(assembly.dependencies.shared::<u8>().is_none());
         assert!(assembly.command_observer.is_some() && assembly.projection_observer.is_some());
-        let dispatcher = assembly.take_task_handlers().build().unwrap();
+        let dispatcher = dispatcher_of(&mut assembly).unwrap();
         assert_eq!(
             dispatcher.formats(),
             [TaskFormat::of::<RecordTicket>(), TaskFormat::of::<MailTicket>()]
         );
         let mut bare = Cqrsx::with_settings(Settings::default()).module(shows).assemble().unwrap();
         assert!(bare.command_observer.is_none() && bare.projection_observer.is_none());
-        assert!(bare.take_task_handlers().build().is_err(), "no task type");
+        assert!(dispatcher_of(&mut bare).is_err(), "no task type");
     }
 
     #[tokio::test]
     async fn task_handlers_are_the_modules_with_their_dependencies() {
         let mailbox = Arc::new(Mailbox::default());
-        let handlers = Cqrsx::with_settings(Settings::default())
+        let mut assembly = Cqrsx::with_settings(Settings::default())
             .module(shows)
             .module(wallets)
             .provide(mailbox.clone())
-            .task_handlers()
+            .assemble()
             .unwrap();
-        let dispatcher = handlers.build().unwrap();
+        let dispatcher = dispatcher_of(&mut assembly).unwrap();
         assert_eq!(
             dispatcher.formats(),
             [TaskFormat::of::<RecordTicket>(), TaskFormat::of::<MailTicket>()]
@@ -212,7 +228,7 @@ mod tests {
         let refused = Cqrsx::with_settings(Settings::default())
             .module(shows)
             .module(shows)
-            .task_handlers()
+            .assemble()
             .err()
             .unwrap();
         assert!(matches!(refused, BuildError::AggregateTwice("show")));

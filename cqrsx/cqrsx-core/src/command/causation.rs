@@ -99,9 +99,10 @@ mod tests {
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
         };
-        let task = NewTask::try_new(Ship {})
-            .unwrap()
-            .with_metadata(serde_json::from_value(json!({ "order_id": "o-7", "command_id": "stale", "source": "app" })).unwrap());
+        let task =
+            NewTask::try_new(Ship {})
+                .unwrap()
+                .with_metadata([("order_id", "o-7"), ("command_id", "stale"), ("source", "app")]);
         let id = task.id();
         let stamped = causation.stamp_task(task);
         assert_eq!(stamped.id(), id);

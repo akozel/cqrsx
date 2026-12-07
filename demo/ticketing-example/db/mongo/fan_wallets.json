@@ -1,0 +1,61 @@
+[
+  {
+    "_id": "dino",
+    "revision": {
+      "$numberLong": "1"
+    },
+    "last_sequence": {
+      "$numberLong": "9"
+    },
+    "payload": {
+      "tickets": {
+        "01a2491d-19e2-751d-93d7-bcea9913edf2": {
+          "concert_id": "metallica",
+          "seat": "E5",
+          "price": {
+            "$numberLong": "50"
+          },
+          "state": "cancelled"
+        },
+        "01a2491d-19e2-751d-93d7-bcebca934666": {
+          "concert_id": "metallica",
+          "seat": "E6",
+          "price": {
+            "$numberLong": "50"
+          },
+          "state": "cancelled"
+        },
+        "01a2491d-19e2-751d-93d7-bcecbaa39588": {
+          "concert_id": "metallica",
+          "seat": "E7",
+          "price": {
+            "$numberLong": "50"
+          },
+          "state": "cancelled"
+        },
+        "01a2491d-19e2-751d-93d7-bced58893257": {
+          "concert_id": "metallica",
+          "seat": "E8",
+          "price": {
+            "$numberLong": "50"
+          },
+          "state": "cancelled"
+        },
+        "01a2491d-19e2-751d-93d7-bcf2eb2e7fa5": {
+          "concert_id": "metallica",
+          "seat": "A1",
+          "price": {
+            "$numberLong": "120"
+          },
+          "state": "active"
+        }
+      },
+      "active": {
+        "$numberLong": "1"
+      },
+      "spent": {
+        "$numberLong": "120"
+      }
+    }
+  }
+]

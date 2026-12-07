@@ -258,15 +258,15 @@ mod tests {
             source: io::Error::new(kind, text),
         };
         let errors = [
-            ServeError::Build(BuildError::Settings(invalid("ENCORE_SNAPSHOT_EVERY"))),
+            ServeError::Build(BuildError::Settings(invalid("TICKETING_SNAPSHOT_EVERY"))),
             ServeError::Build(BuildError::Setup(SetupError::Variable {
-                name: "ENCORE_TICKET_LIMIT".into(),
+                name: "TICKETING_TICKET_LIMIT".into(),
                 message: "must be positive".into(),
             })),
             ServeError::Build(BuildError::Setup(SetupError::failed(io::Error::other("no client")))),
             ServeError::Build(BuildError::AggregateTwice("show")),
             ServeError::Build(BuildError::DescribedTwice {
-                key: "ENCORE_TICKET_LIMIT".into(),
+                key: "TICKETING_TICKET_LIMIT".into(),
                 first: "4".into(),
                 second: "5".into(),
             }),
@@ -289,16 +289,22 @@ mod tests {
         let read: Vec<(String, FailureCause)> = errors.iter().map(|error| (error.to_string(), error.cause())).collect();
         let expected = [
             (
-                "invalid configuration: ENCORE_SNAPSHOT_EVERY: must be positive",
+                "invalid configuration: TICKETING_SNAPSHOT_EVERY: must be positive",
                 Configuration,
             ),
-            ("invalid configuration: ENCORE_TICKET_LIMIT: must be positive", Configuration),
+            (
+                "invalid configuration: TICKETING_TICKET_LIMIT: must be positive",
+                Configuration,
+            ),
             ("no client", Runtime),
             (
                 "the aggregate type `show` is registered twice: one executor per aggregate type",
                 Defect,
             ),
-            ("the key `ENCORE_TICKET_LIMIT` is described twice, as `4` and as `5`", Defect),
+            (
+                "the key `TICKETING_TICKET_LIMIT` is described twice, as `4` and as `5`",
+                Defect,
+            ),
             (
                 "invalid configuration: the views in MongoDB need the journal in PostgreSQL",
                 Configuration,
@@ -417,6 +423,55 @@ mod tests {
             "{answer:?}"
         );
         assert!(log.contains("stopped with an error"), "{log}");
+    }
+
+    /// The decoding of an event is code of the application: its panic on the live feed is the failure of the view, the
+    /// processor goes on trying, and `run` ends only by the signal.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_panic_of_the_decoding_is_not_the_answer_of_run() {
+        let cqrsx = Arc::new(memory_builder().module(shows).build().await.unwrap());
+        cqrsx
+            .execute::<Show>(&"s1".into(), CommandId::generate(), book("A1", UNDECODABLE))
+            .await
+            .unwrap();
+        let checkpoints = cqrsx.checkpoints().unwrap().clone();
+        let stop = CancellationToken::new();
+        let signal = {
+            let stop = stop.clone();
+            async move {
+                stop.cancelled().await;
+                Ok(())
+            }
+        };
+        let run = tokio::spawn({
+            let cqrsx = cqrsx.clone();
+            async move { cqrsx.run(cqrsx.no_server(), signal).await }
+        });
+        let failed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let rows = checkpoints.status(None).await.unwrap();
+                if rows.iter().any(|row| row.failures >= 2) {
+                    return rows;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the processor records the failure and tries again");
+        assert!(
+            failed.iter().any(|row| row
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.ends_with("deserialization: booked v1 panic"))),
+            "{failed:?}"
+        );
+        assert!(!run.is_finished(), "the panic of the decoding did not end the process");
+        stop.cancel();
+        let answer = tokio::time::timeout(Duration::from_secs(10), run)
+            .await
+            .expect("the signal stops the process")
+            .unwrap();
+        assert!(answer.is_ok(), "{answer:?}");
     }
 
     /// A URL or URI of a store that does not parse is an invalid configuration too.

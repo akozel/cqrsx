@@ -69,7 +69,7 @@ impl Setup {
         }
     }
 
-    /// The variable `name` under the prefix (`ENCORE_TICKET_LIMIT` for `TICKET_LIMIT`), trimmed and parsed; `default`
+    /// The variable `name` under the prefix (`TICKETING_TICKET_LIMIT` for `TICKET_LIMIT`), trimmed and parsed; `default`
     /// when it is not set or blank. A value that does not parse names the variable. The value the module gets is
     /// described under the variable's name (`Cqrsx::description`).
     pub fn env<T: FromStr + Display>(&self, name: &str, default: T) -> Result<T, SetupError>
@@ -161,13 +161,17 @@ mod tests {
 
     #[test]
     fn a_variable_is_read_under_the_prefix_and_a_blank_one_is_unset() {
-        let encore = setup(
-            "ENCORE",
-            &[("ENCORE_TICKET_LIMIT", " 7 "), ("ENCORE_BLANK", "  "), ("TICKET_LIMIT", "9")],
+        let ticketing = setup(
+            "TICKETING",
+            &[
+                ("TICKETING_TICKET_LIMIT", " 7 "),
+                ("TICKETING_BLANK", "  "),
+                ("TICKET_LIMIT", "9"),
+            ],
         );
-        assert_eq!(encore.env("TICKET_LIMIT", 4).unwrap(), 7);
-        assert_eq!(encore.env("BLANK", 4).unwrap(), 4);
-        assert_eq!(encore.env("ABSENT", String::from("http://mail")).unwrap(), "http://mail");
+        assert_eq!(ticketing.env("TICKET_LIMIT", 4).unwrap(), 7);
+        assert_eq!(ticketing.env("BLANK", 4).unwrap(), 4);
+        assert_eq!(ticketing.env("ABSENT", String::from("http://mail")).unwrap(), "http://mail");
         let bare = setup("", &[("TICKET_LIMIT", "9"), ("RETRY_MS", "250")]);
         assert_eq!(bare.env("TICKET_LIMIT", 4).unwrap(), 9, "no prefix: the name as it is");
         assert_eq!(
@@ -183,11 +187,11 @@ mod tests {
 
     #[test]
     fn an_unreadable_value_names_its_variable() {
-        let encore = setup("ENCORE", &[("ENCORE_TICKET_LIMIT", "four")]);
-        let error = r#"ENCORE_TICKET_LIMIT: cannot parse "four": invalid digit found in string"#;
-        assert_eq!(encore.env::<usize>("TICKET_LIMIT", 4).unwrap_err().to_string(), error);
+        let ticketing = setup("TICKETING", &[("TICKETING_TICKET_LIMIT", "four")]);
+        let error = r#"TICKETING_TICKET_LIMIT: cannot parse "four": invalid digit found in string"#;
+        assert_eq!(ticketing.env::<usize>("TICKET_LIMIT", 4).unwrap_err().to_string(), error);
         assert_eq!(
-            encore
+            ticketing
                 .millis("TICKET_LIMIT", Duration::from_millis(1))
                 .unwrap_err()
                 .to_string(),
@@ -199,37 +203,37 @@ mod tests {
 
     #[test]
     fn a_module_records_what_it_reads_and_names_its_refusals() {
-        let encore = setup(
-            "ENCORE",
+        let ticketing = setup(
+            "TICKETING",
             &[
-                ("ENCORE_TICKET_LIMIT", "7"),
-                ("ENCORE_RETRY_MS", "1500"),
-                ("ENCORE_URL", "http://mail/"),
+                ("TICKETING_TICKET_LIMIT", "7"),
+                ("TICKETING_RETRY_MS", "1500"),
+                ("TICKETING_URL", "http://mail/"),
             ],
         );
-        assert_eq!(encore.env("TICKET_LIMIT", 4).unwrap(), 7);
+        assert_eq!(ticketing.env("TICKET_LIMIT", 4).unwrap(), 7);
         assert_eq!(
-            encore.millis("RETRY_MS", Duration::from_secs(1)).unwrap(),
+            ticketing.millis("RETRY_MS", Duration::from_secs(1)).unwrap(),
             Duration::from_millis(1500)
         );
         assert_eq!(
-            encore.millis("PACE_MS", Duration::from_secs(1)).unwrap(),
+            ticketing.millis("PACE_MS", Duration::from_secs(1)).unwrap(),
             Duration::from_secs(1)
         );
-        assert_eq!(encore.env("URL", String::new()).unwrap(), "http://mail/");
-        encore.describe("mail.request_timeout", "4 s");
-        encore.describe("mail.request_timeout", "3 s");
-        assert_eq!(encore.variable("TICKET_LIMIT"), "ENCORE_TICKET_LIMIT");
-        let refused = encore.invalid("TICKET_LIMIT", "must be positive");
-        assert_eq!(refused.to_string(), "ENCORE_TICKET_LIMIT: must be positive");
-        assert!(matches!(refused, SetupError::Variable { ref name, .. } if name == "ENCORE_TICKET_LIMIT"));
+        assert_eq!(ticketing.env("URL", String::new()).unwrap(), "http://mail/");
+        ticketing.describe("mail.request_timeout", "4 s");
+        ticketing.describe("mail.request_timeout", "3 s");
+        assert_eq!(ticketing.variable("TICKET_LIMIT"), "TICKETING_TICKET_LIMIT");
+        let refused = ticketing.invalid("TICKET_LIMIT", "must be positive");
+        assert_eq!(refused.to_string(), "TICKETING_TICKET_LIMIT: must be positive");
+        assert!(matches!(refused, SetupError::Variable { ref name, .. } if name == "TICKETING_TICKET_LIMIT"));
         assert_eq!(
-            encore.described(),
+            ticketing.described(),
             [
-                ("ENCORE_TICKET_LIMIT", "7"),
-                ("ENCORE_RETRY_MS", "1500 ms"),
-                ("ENCORE_PACE_MS", "1 s"),
-                ("ENCORE_URL", "http://mail/"),
+                ("TICKETING_TICKET_LIMIT", "7"),
+                ("TICKETING_RETRY_MS", "1500 ms"),
+                ("TICKETING_PACE_MS", "1 s"),
+                ("TICKETING_URL", "http://mail/"),
                 ("mail.request_timeout", "4 s"),
                 ("mail.request_timeout", "3 s"),
             ]

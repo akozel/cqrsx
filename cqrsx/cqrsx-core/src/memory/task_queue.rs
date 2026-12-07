@@ -333,7 +333,7 @@ mod tests {
     fn task(name: &str, n: u8) -> NewTask {
         NewTask::from_payload(format(name), json!({ "n": n }))
             .unwrap()
-            .with_metadata(serde_json::from_value(json!({ "correlation_id": "c-1" })).unwrap())
+            .with_metadata([("correlation_id", "c-1")])
     }
 
     /// The journal and its queue, with the tasks published by a write of `aggregate` at `sequence`.

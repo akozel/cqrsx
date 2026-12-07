@@ -12,6 +12,7 @@ async fn statement_and_deferred_commit_failures_restore_full_database_state() {
             payload: json!([4]).to_string(),
             last_sequence: 1,
             revision: 1,
+            format: "v1|delta.1".into(),
         }),
     )
     .await
@@ -40,7 +41,8 @@ async fn statement_and_deferred_commit_failures_restore_full_database_state() {
                     aggregate_id: id.into(),
                     payload: json!([99]).to_string(),
                     last_sequence: version,
-                    revision: version
+                    revision: version,
+                    format: "v1|delta.1".into(),
                 })
             )
             .await
@@ -56,12 +58,14 @@ async fn statement_and_deferred_commit_failures_restore_full_database_state() {
             payload: json!([3]).to_string(),
             last_sequence: 1,
             revision: 1,
+            format: "v1|delta.1".into(),
         }),
         Some(SerializedSnapshot {
             aggregate_id: "existing".into(),
             payload: json!([4, 3]).to_string(),
             last_sequence: 2,
             revision: 2,
+            format: "v1|delta.1".into(),
         }),
     ] {
         let id = snapshot.as_ref().map_or("deferred", |s| s.aggregate_id.as_str());
@@ -79,12 +83,14 @@ async fn statement_and_deferred_commit_failures_restore_full_database_state() {
             payload: json!([3]).to_string(),
             last_sequence: 1,
             revision: 1,
+            format: "v1|delta.1".into(),
         }),
         Some(SerializedSnapshot {
             aggregate_id: String::from("existing"),
             payload: json!([4, 3]).to_string(),
             last_sequence: 2,
             revision: 2,
+            format: "v1|delta.1".into(),
         }),
     ] {
         let id = snapshot.as_ref().map_or("deferred", |s| s.aggregate_id.as_str());
@@ -139,6 +145,7 @@ async fn cancellation_while_blocked_rolls_back_and_pool_can_be_reused() {
                     payload: json!([1]).to_string(),
                     last_sequence: 1,
                     revision: 1,
+                    format: "v1|delta.1".into(),
                 }),
             )
             .await
@@ -179,6 +186,7 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
                 payload: json!([1]).to_string(),
                 last_sequence: sequence,
                 revision: 1,
+                format: "v1|delta.1".into(),
             }),
         )
         .await
@@ -205,6 +213,7 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
                 payload: json!([2]).to_string(),
                 last_sequence: sequence,
                 revision: sequence,
+                format: "v1|delta.1".into(),
             }),
         )
         .await
@@ -219,7 +228,8 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
                 aggregate_id: "zero-version".into(),
                 payload: json!([]).to_string(),
                 last_sequence: 0,
-                revision: 0
+                revision: 0,
+                format: "v1|delta.1".into(),
             })
         )
         .await,
@@ -245,7 +255,8 @@ async fn bigint_sequences_and_snapshot_versions_round_trip_without_narrowing() {
                     aggregate_id: "invalid".into(),
                     payload: json!([]).to_string(),
                     last_sequence: sequence,
-                    revision: sequence
+                    revision: sequence,
+                    format: "v1|delta.1".into(),
                 })
             )
             .await,
@@ -271,6 +282,7 @@ async fn the_event_repository_tells_its_conflicts_from_unrelated_unique_constrai
             payload: json!([1]).to_string(),
             last_sequence: 1,
             revision: 1,
+            format: "v1|delta.1".into(),
         })
     };
     repo.persist::<Ledger>(&[event_for("one", 1, 1)], snapshot("one"))
@@ -314,7 +326,7 @@ async fn every_out_of_range_write_field_is_rejected_before_acquiring_a_connectio
         sequence,
         aggregate_type: Ledger::TYPE.into(),
         event_type: "event".into(),
-        event_version: "1".into(),
+        event_version: 1,
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
@@ -331,6 +343,7 @@ async fn every_out_of_range_write_field_is_rejected_before_acquiring_a_connectio
                 payload: serde_json::json!({}).to_string(),
                 last_sequence: overflow,
                 revision: 1,
+                format: "v1|delta.1".into(),
             }),
         ),
         (
@@ -340,6 +353,7 @@ async fn every_out_of_range_write_field_is_rejected_before_acquiring_a_connectio
                 payload: serde_json::json!({}).to_string(),
                 last_sequence: 1,
                 revision: overflow,
+                format: "v1|delta.1".into(),
             }),
         ),
     ] {
@@ -358,7 +372,7 @@ async fn the_command_id_the_chain_and_the_time_of_an_event_are_columns_that_ever
         sequence: 1,
         aggregate_type: Ledger::TYPE.into(),
         event_type: "delta".into(),
-        event_version: "1".into(),
+        event_version: 1,
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
@@ -410,6 +424,7 @@ async fn the_json_text_is_stored_and_read_back_as_written_on_both_write_paths() 
         payload: state.to_owned(),
         last_sequence: revision,
         revision,
+        format: "v1|recorded.1".into(),
     };
     let repo = PostgresEventRepository::new(db.pool.clone());
     let outbox = PostgresEventRepositoryWithOutbox::new(db.pool.clone());

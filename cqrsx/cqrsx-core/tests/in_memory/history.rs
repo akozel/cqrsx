@@ -23,7 +23,7 @@ mod snapshots {
             tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
                 let repo=MemoryEventRepository::default();
                 let mut model=vec![1;initial];
-                let seed:Vec<_>=model.iter().enumerate().map(|(i,v)|SerializedEvent::try_from(&EventEnvelope::<Ledger>{aggregate_id:"history".into(),sequence:i+1,command_id:CommandId::generate(),correlation_id:CommandId::generate(),recorded_at:Utc::now().trunc_subsecs(6),payload:Delta(*v),metadata:HashMap::new()}).unwrap()).collect();
+                let seed:Vec<_>=model.iter().enumerate().map(|(i,v)|SerializedEvent::try_from(&EventEnvelope::<Ledger>{aggregate_id:"history".into(),sequence:i+1,command_id:CommandId::generate(),correlation_id:CommandId::generate(),recorded_at:Utc::now().trunc_subsecs(6),payload:LedgerEvent::Delta(Delta(*v)),metadata:HashMap::new()}).unwrap()).collect();
                 repo.persist::<Ledger>(&seed,None).await.unwrap();
                 let (mut watermark,mut version)=(0,0);
                 for batch in batches {
@@ -34,7 +34,7 @@ mod snapshots {
                         let before=model.len();
                         let store=EventSourcedStore::<_,Ledger>::new(repo.clone()).with_snapshots(std::num::NonZeroUsize::new(interval).unwrap());
                         if framework { StoreCommandExecutor::new(store,Services::default(),AggregateConflictRetryPolicy::default(),LockLimits::default()).execute(&"history".into(),CommandId::generate(),Command::Adjust(batch[0])).await.unwrap(); }
-                        else { let context=store.load_aggregate("history").await.unwrap(); store.commit(batch.iter().map(|v|Delta(*v)).collect(), context, crate::support::stamp(HashMap::new()), &[]).await.unwrap(); }
+                        else { let context=store.load_aggregate("history").await.unwrap(); store.commit(batch.iter().map(|v|LedgerEvent::Delta(Delta(*v))).collect(), context, crate::support::stamp(HashMap::new()), &[]).await.unwrap(); }
                         model.extend(batch);
                         let boundaries:Vec<_>=(before+1..=model.len()).filter(|n|n%interval==0).collect();
                         if let Some(last)=boundaries.last() { watermark = *last;version+=1; }
@@ -92,7 +92,7 @@ mod memory {
                         let envelopes = store.load_events(&other_key).await.unwrap();
                         for (i, envelope) in envelopes.iter().enumerate() {
                             assert_eq!(envelope.aggregate_id, other_key); assert_eq!(envelope.sequence, i+1);
-                            assert_eq!(envelope.payload, Delta(accepted[other][i]));
+                            assert_eq!(envelope.payload, LedgerEvent::Delta(Delta(accepted[other][i])));
                             assert_eq!(envelope.metadata, metadata_history[other][i]);
                             assert_eq!((envelope.command_id, envelope.correlation_id), (command_ids[other][i], command_ids[other][i]));
                         }
@@ -103,10 +103,10 @@ mod memory {
     }
 }
 
-mod upcasting {
+mod chain {
     use super::*;
-    use crate::projection::support::{Heal, delta, old_delta};
-    use crate::support::ledger::{Delta, Ledger};
+    use crate::projection::support::{Logged, delta, old_delta, panicking_delta};
+    use crate::support::ledger::{Command, Delta, Ledger, LedgerEvent, Services};
     use std::num::NonZeroUsize;
 
     async fn journal() -> MemoryEventRepository {
@@ -118,19 +118,15 @@ mod upcasting {
     }
 
     #[tokio::test]
-    async fn the_upcasters_of_a_store_reshape_old_events_on_load_in_the_aggregate_and_the_event_list() {
-        let repo = journal().await;
-        let plain = EventSourcedStore::<_, Ledger>::new(repo.clone());
-        assert!(plain.load_events("k").await.is_err(), "nobody reads the version-0 event");
-
-        let store = EventSourcedStore::<_, Ledger>::new(repo).with_upcasters(vec![Box::new(Heal)]);
+    async fn a_store_reads_an_event_of_an_older_version_as_the_current_one_in_the_aggregate_and_the_event_list() {
+        let store = EventSourcedStore::<_, Ledger>::new(journal().await);
         let events = store.load_events("k").await.unwrap();
         assert_eq!(
             events
                 .iter()
                 .map(|event| (event.sequence, event.payload.clone()))
                 .collect::<Vec<_>>(),
-            [(1, Delta(0)), (2, Delta(5))]
+            [(1, LedgerEvent::Delta(Delta(0))), (2, LedgerEvent::Delta(Delta(5)))]
         );
         let context = store.load_aggregate("k").await.unwrap();
         assert_eq!(
@@ -140,20 +136,107 @@ mod upcasting {
     }
 
     #[tokio::test]
-    async fn a_cloned_store_reads_the_same_journal_through_the_same_upcasters_and_keeps_its_policy() {
-        let store = EventSourcedStore::<_, Ledger>::new(journal().await)
-            .with_snapshots(NonZeroUsize::new(3).unwrap())
-            .with_upcasters(vec![Box::new(Heal)]);
+    async fn a_panic_of_a_step_fails_the_command_of_its_aggregate_and_no_other() {
+        let logged = Logged::capture();
+        let repo = MemoryEventRepository::default();
+        repo.persist::<Ledger>(&[panicking_delta("broken", 1), delta("sound", 1, 5)], None)
+            .await
+            .unwrap();
+        let executor = StoreCommandExecutor::new(
+            EventSourcedStore::<_, Ledger>::new(repo.clone()),
+            Services::default(),
+            AggregateConflictRetryPolicy::default(),
+            LockLimits::default(),
+        );
+        let result = executor
+            .execute(&"broken".to_owned(), CommandId::generate(), Command::Adjust(1))
+            .await;
+        assert_eq!(result, Err(CommandError::Unavailable));
+        executor
+            .execute(&"sound".to_owned(), CommandId::generate(), Command::Adjust(1))
+            .await
+            .unwrap();
+        let lines = logged.lines();
+        let failed: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("command execution failed"))
+            .collect();
+        assert_eq!(failed.len(), 1, "{lines:?}");
+        for field in ["decode=\"panic\"", "event_type=\"delta\"", "event_version=1"] {
+            assert!(failed[0].contains(field), "missing {field}: {failed:?}");
+        }
+        assert_eq!(repo.events::<Ledger>("sound").await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_cloned_store_reads_the_same_journal_and_keeps_its_policy() {
+        let store = EventSourcedStore::<_, Ledger>::new(journal().await).with_snapshots(NonZeroUsize::new(3).unwrap());
         let clone = store.clone();
         assert_eq!(format!("{clone:?}"), format!("{store:?}"));
-        assert!(format!("{clone:?}").contains("Every(3)") && format!("{clone:?}").contains("upcasters: 1"));
+        assert!(format!("{clone:?}").contains("Every(3)"));
         assert_eq!(clone.load_aggregate("k").await.unwrap().aggregate.history, [0, 5]);
         // A commit through the clone is visible through the original: one journal.
         let context = clone.load_aggregate("k").await.unwrap();
         clone
-            .commit(vec![Delta(2)], context, crate::support::stamp(HashMap::new()), &[])
+            .commit(
+                vec![LedgerEvent::Delta(Delta(2))],
+                context,
+                crate::support::stamp(HashMap::new()),
+                &[],
+            )
             .await
             .unwrap();
         assert_eq!(store.load_aggregate("k").await.unwrap().aggregate.history, [0, 5, 2]);
+    }
+}
+
+mod versions {
+    use super::*;
+    use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::Events};
+    use cqrsx_core::journal::PersistenceError;
+
+    /// An event written by hand whose version is zero, which no store keeps.
+    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Unversioned;
+    impl Events for Unversioned {
+        fn event_type(&self) -> &'static str {
+            "unversioned"
+        }
+        fn event_version(&self) -> i32 {
+            0
+        }
+    }
+
+    #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+    struct Shelf;
+    struct Shelve;
+    #[derive(Debug, thiserror::Error)]
+    #[error("never rejected")]
+    struct NeverRejected;
+    impl Aggregate for Shelf {
+        const TYPE: &'static str = "shelf";
+        type Id = String;
+        type Command = Shelve;
+        type Event = Unversioned;
+        type Rejection = NeverRejected;
+        type Rules = ();
+        fn apply(&mut self, _: Unversioned) {}
+    }
+    impl Decide<Shelf> for Shelve {
+        fn decide(self, _: &Shelf, _: &()) -> Result<Unversioned, NeverRejected> {
+            Ok(Unversioned)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_commit_of_an_event_whose_version_is_not_positive_is_refused_and_writes_nothing() {
+        let repo = MemoryEventRepository::default();
+        let store = EventSourcedStore::<_, Shelf>::new(repo.clone());
+        let context = store.load_aggregate("s").await.unwrap();
+        let result = store
+            .commit(vec![Unversioned], context, crate::support::stamp(HashMap::new()), &[])
+            .await;
+        assert!(matches!(result, Err(PersistenceError::Unexpected(_))));
+        assert!(repo.events::<Shelf>("s").await.unwrap().is_empty());
     }
 }

@@ -50,7 +50,7 @@ use std::{
 /// struct Incremented;
 /// impl Events for Incremented {
 ///     fn event_type(&self) -> &'static str { "incremented" }
-///     fn event_version(&self) -> &'static str { "1" }
+///     fn event_version(&self) -> i32 { 1 }
 /// }
 /// #[derive(Debug, PartialEq, thiserror::Error)]
 /// #[error("limit reached")]
@@ -218,8 +218,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "pushed"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 

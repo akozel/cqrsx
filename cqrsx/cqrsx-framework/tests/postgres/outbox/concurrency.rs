@@ -16,6 +16,7 @@ async fn stress_outbox_winners_publish_only_their_own_event_snapshot_and_task() 
                             payload: json!([10]).to_string(),
                             last_sequence: 1,
                             revision: 1,
+                            format: "v1|delta.1".into(),
                         }),
                     )
                     .await
@@ -40,7 +41,7 @@ async fn stress_outbox_winners_publish_only_their_own_event_snapshot_and_task() 
                             value: value.to_string(),
                         })
                         .unwrap()
-                        .with_metadata(serde_json::from_value(json!({"writer":value})).unwrap());
+                        .with_metadata([("writer", value.to_string())]);
                         let snapshot = match mode {
                             0 => None,
                             1 => Some(SerializedSnapshot {
@@ -48,12 +49,14 @@ async fn stress_outbox_winners_publish_only_their_own_event_snapshot_and_task() 
                                 payload: json!([value]).to_string(),
                                 last_sequence: 1,
                                 revision: 1,
+                                format: "v1|delta.1".into(),
                             }),
                             _ => Some(SerializedSnapshot {
                                 aggregate_id: id.clone(),
                                 payload: json!([10, value]).to_string(),
                                 last_sequence: 2,
                                 revision: 2,
+                                format: "v1|delta.1".into(),
                             }),
                         };
                         let result = PostgresEventRepositoryWithOutbox::new(pool)
@@ -100,7 +103,8 @@ async fn stress_outbox_winners_publish_only_their_own_event_snapshot_and_task() 
                             payload: json!(expected.iter().map(|e| e.payload.parse::<i64>().unwrap()).collect::<Vec<_>>())
                                 .to_string(),
                             last_sequence: sequence,
-                            revision: mode as usize
+                            revision: mode as usize,
+                            format: "v1|delta.1".into(),
                         })
                     );
                 }
@@ -128,6 +132,7 @@ async fn competing_writes_keep_the_winning_event_snapshot_and_tasks_consistent()
                         payload: json!({"winner": "initial"}).to_string(),
                         last_sequence: 1,
                         revision: 1,
+                        format: "v1|recorded.1".into(),
                     }),
                 )
                 .await
@@ -149,6 +154,7 @@ async fn competing_writes_keep_the_winning_event_snapshot_and_tasks_consistent()
                 payload: json!({"winner": name}).to_string(),
                 last_sequence: sequence,
                 revision: version,
+                format: format!("v1|{name}.1"),
             });
             let repository = PostgresEventRepositoryWithOutbox::new(db.pool.clone());
             let repository_tasks = vec![task.clone()];
@@ -195,6 +201,11 @@ async fn competing_writes_keep_the_winning_event_snapshot_and_tasks_consistent()
             let snapshot = snapshot.unwrap();
             assert_eq!(snapshot.last_sequence, sequence);
             assert_eq!(snapshot.revision, version);
+            assert_eq!(
+                snapshot.format,
+                format!("v1|{winner}.1"),
+                "the row carries the format of the winner"
+            );
             assert_eq!(parse_json(&snapshot.payload), json!({"winner": winner}));
         } else {
             assert!(snapshot.is_none());
@@ -264,6 +275,7 @@ async fn a_conflict_without_a_snapshot_is_a_result_and_with_a_new_snapshot_still
         payload: json!({"winner": "loser"}).to_string(),
         last_sequence: 1,
         revision: 1,
+        format: "v1|recorded.1".into(),
     };
     assert!(matches!(
         loser

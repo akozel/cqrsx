@@ -18,7 +18,7 @@
 //!     journal::store::EventSourcedStore,
 //!     memory::event_repository::MemoryEventRepository,
 //!     reactions::{Decided, Reactions, ReactionsPlanner, Then},
-//!     task::{Task, policy::Policies},
+//!     task::{policy::Policies, task},
 //! };
 //! use serde::{Deserialize, Serialize};
 //! use std::{collections::HashMap, time::Duration};
@@ -39,7 +39,7 @@
 //!             OrderEvent::Paid { .. } => "paid",
 //!         }
 //!     }
-//!     fn event_version(&self) -> &'static str { "1" }
+//!     fn event_version(&self) -> i32 { 1 }
 //! }
 //! #[derive(Debug, thiserror::Error)]
 //! #[error("not reserved")]
@@ -63,10 +63,10 @@
 //!     }
 //! }
 //!
-//! #[derive(Serialize, Task)]
+//! #[derive(Serialize)]
 //! #[task(name = "release_unpaid", version = 1)]
 //! struct ReleaseUnpaid { order_id: String }
-//! #[derive(Serialize, Task)]
+//! #[derive(Serialize)]
 //! #[task(name = "ship", version = 1)]
 //! struct Ship { order_id: String, total: u32 }
 //!
@@ -116,7 +116,7 @@
 //! }
 //! impl Events for OrderEvent {
 //!     fn event_type(&self) -> &'static str { "order" }
-//!     fn event_version(&self) -> &'static str { "1" }
+//!     fn event_version(&self) -> i32 { 1 }
 //! }
 //! impl Aggregate for Order {
 //!     const TYPE: &'static str = "order";
@@ -213,15 +213,45 @@ pub struct Then {
 impl Then {
     /// A task of `payload`, eligible at once.
     pub fn task(&mut self, payload: impl Task) {
-        if self.refused.is_none() {
-            self.keep(NewTask::try_new(payload));
-        }
+        self.plan(payload, None, Vec::new());
     }
 
     /// A task of `payload`, eligible `delay` after the commit; the delay is relative, a reaction has no clock.
     pub fn task_after(&mut self, delay: Duration, payload: impl Task) {
-        if self.refused.is_none() {
-            self.keep(NewTask::try_new(payload).and_then(|task| Ok(task.with_schedule(TaskSchedule::after(delay)?))));
+        self.plan(payload, Some(delay), Vec::new());
+    }
+
+    /// The next task with the application's `entries` in its metadata: what is said of the task besides its body
+    /// (a tenant, a trace id). The handler reads them from the metadata of its attempt, next to the causation the
+    /// core adds.
+    ///
+    /// ```
+    /// use cqrsx_core::{reactions::Then, task::task};
+    /// use serde::Serialize;
+    /// use serde_json::json;
+    ///
+    /// #[derive(Serialize)]
+    /// #[task(name = "mail_ticket", version = 1)]
+    /// struct MailTicket {
+    ///     seat: String,
+    /// }
+    ///
+    /// let mut then = Then::default();
+    /// then.with_metadata([("tenant", "acme")]).task(MailTicket { seat: "B4".into() });
+    /// then.task(MailTicket { seat: "B5".into() });
+    /// let tasks = then.into_tasks().unwrap();
+    /// assert_eq!(tasks[0].payload(), &json!({ "seat": "B4" }));
+    /// assert_eq!(tasks[0].metadata(), &json!({ "tenant": "acme" }));
+    /// assert_eq!(tasks[1].metadata(), &json!({}), "the metadata is of one task");
+    /// ```
+    pub fn with_metadata<K: Into<String>, V: Into<String>>(
+        &mut self,
+        entries: impl IntoIterator<Item = (K, V)>,
+    ) -> TaskMetadataScope<'_> {
+        let entries = entries.into_iter().map(|(key, value)| (key.into(), value.into()));
+        TaskMetadataScope {
+            then: self,
+            entries: entries.collect(),
         }
     }
 
@@ -234,11 +264,37 @@ impl Then {
         }
     }
 
-    fn keep(&mut self, task: Result<NewTask, TaskValidationError>) {
+    /// Builds the task of `payload` with its delay and its metadata, unless an earlier task refused the plan.
+    fn plan(&mut self, payload: impl Task, delay: Option<Duration>, metadata: Vec<(String, String)>) {
+        if self.refused.is_some() {
+            return;
+        }
+        let schedule = delay.map_or_else(|| Ok(TaskSchedule::now()), TaskSchedule::after);
+        let task = NewTask::try_new(payload).and_then(|task| Ok(task.with_schedule(schedule?).with_metadata(metadata)));
         match task {
             Ok(task) => self.tasks.push(task),
             Err(error) => self.refused = Some(error),
         }
+    }
+}
+
+/// One task with the application's metadata, made by [`Then::with_metadata`].
+#[derive(Debug)]
+#[must_use]
+pub struct TaskMetadataScope<'a> {
+    then: &'a mut Then,
+    entries: Vec<(String, String)>,
+}
+
+impl TaskMetadataScope<'_> {
+    /// [`Then::task`] with the metadata of the scope.
+    pub fn task(self, payload: impl Task) {
+        self.then.plan(payload, None, self.entries);
+    }
+
+    /// [`Then::task_after`] with the metadata of the scope.
+    pub fn task_after(self, delay: Duration, payload: impl Task) {
+        self.then.plan(payload, Some(delay), self.entries);
     }
 }
 
@@ -339,8 +395,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "sale"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -626,7 +682,41 @@ mod tests {
         let mut then = Then::default();
         then.task(Unserializable);
         then.task_after(Duration::ZERO, Ping { value: 1 });
+        then.with_metadata([("tenant", "acme")]).task(Ping { value: 2 });
         assert_eq!(then.into_tasks(), Err(TaskValidationError::Serialization));
+        let mut then = Then::default();
+        then.with_metadata([("tenant", "acme")])
+            .task_after(Duration::MAX, Ping { value: 1 });
+        assert_eq!(then.into_tasks(), Err(TaskValidationError::DelayTooLong));
+    }
+
+    #[test]
+    fn the_metadata_of_a_scope_is_the_metadata_of_its_one_task_now_or_after_a_delay() {
+        let mut then = Then::default();
+        let scope = then.with_metadata([("tenant", "acme"), ("trace", "t-1")]);
+        assert!(format!("{scope:?}").starts_with("TaskMetadataScope"), "{scope:?}");
+        scope.task(Ping { value: 1 });
+        then.with_metadata([("tenant".to_owned(), "zoo".to_owned())])
+            .task_after(Duration::from_secs(90), Ping { value: 2 });
+        then.task(Ping { value: 3 });
+        let tasks = then.into_tasks().unwrap();
+        assert_eq!(
+            tasks.iter().map(NewTask::payload).collect::<Vec<_>>(),
+            [&json!({ "value": 1 }), &json!({ "value": 2 }), &json!({ "value": 3 })],
+            "the body of a task is its payload alone"
+        );
+        assert_eq!(
+            tasks.iter().map(NewTask::metadata).collect::<Vec<_>>(),
+            [
+                &json!({ "tenant": "acme", "trace": "t-1" }),
+                &json!({ "tenant": "zoo" }),
+                &json!({})
+            ]
+        );
+        assert_eq!(
+            tasks.iter().map(|task| task.schedule().delay()).collect::<Vec<_>>(),
+            [None, Some(Duration::from_secs(90)), None]
+        );
     }
 
     #[tokio::test]

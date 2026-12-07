@@ -49,7 +49,7 @@ impl PostgresEventRepository {
             .bind(&event.aggregate_id)
             .bind(encode_bigint(event.sequence)?)
             .bind(&event.event_type)
-            .bind(&event.event_version)
+            .bind(event.event_version)
             .bind(Uuid::from(event.command_id))
             .bind(Uuid::from(event.correlation_id))
             .bind(event.recorded_at)
@@ -75,6 +75,7 @@ impl PostgresEventRepository {
             .bind(&snapshot.aggregate_id)
             .bind(encode_bigint(snapshot.last_sequence)?)
             .bind(encode_bigint(snapshot.revision)?)
+            .bind(snapshot.format.as_str())
             .bind(snapshot.payload.as_str());
         let write = if snapshot.revision == 1 {
             write

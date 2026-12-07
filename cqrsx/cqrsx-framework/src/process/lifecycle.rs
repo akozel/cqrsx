@@ -767,8 +767,8 @@ mod tests {
             fn event_type(&self) -> &'static str {
                 "counted"
             }
-            fn event_version(&self) -> &'static str {
-                "1"
+            fn event_version(&self) -> i32 {
+                1
             }
         }
 

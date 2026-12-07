@@ -197,7 +197,7 @@ mod tests {
         let mut names: Vec<&str> = variables();
         names.sort();
         assert_eq!(described, names, "every variable is described under its name");
-        let counted = 16 + 9 + 1;
+        let counted = 15 + 9 + 1;
         #[cfg(feature = "event-store-postgres")]
         let counted = counted + 5;
         #[cfg(feature = "projections-mongodb")]

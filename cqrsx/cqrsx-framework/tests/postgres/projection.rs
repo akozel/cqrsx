@@ -80,10 +80,9 @@ async fn each_write_of_a_document_raises_its_revision_by_one() {
             id: ledger.to_owned(),
             revision: read + 1,
             last_sequence,
-            view: view.clone(),
+            view,
         };
-        assert_eq!(repo.load_stored(ledger).await.unwrap(), Some(expected));
-        assert_eq!(repo.load(ledger).await.unwrap(), Some(view));
+        assert_eq!(repo.load(ledger).await.unwrap(), Some(expected));
     }
     db.close().await;
 }
@@ -145,7 +144,7 @@ async fn stress_optimistic_view_create_and_update_has_one_winner() {
                 }
                 assert_eq!(winners.len(), 1, "{id}");
                 assert_eq!(conflicts, writers - 1);
-                let stored = repo.load_stored(&id).await.unwrap().unwrap();
+                let stored = repo.load(&id).await.unwrap().unwrap();
                 assert_eq!(stored.view, winners[0]);
                 assert_eq!((stored.revision, stored.last_sequence), (version + 1, 1));
                 assert_eq!(stored.id, id);
@@ -230,7 +229,7 @@ async fn stress_two_writers_of_one_document_converge() {
                 for result in finish_writers(&mut tasks).await {
                     result.unwrap();
                 }
-                let stored = repository.load_stored(&id).await.unwrap().unwrap();
+                let stored = repository.load(&id).await.unwrap().unwrap();
                 let expected: Vec<i32> = source.iter().map(|e| e.payload.0).collect();
                 assert_eq!(
                     stored.view.deltas, expected,
@@ -263,20 +262,15 @@ async fn missing_and_corrupt_views_and_sql_failures_are_explicit() {
     let db = Database::new().await;
     create_view(&db.pool).await;
     let repo = PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone());
-    assert_eq!(repo.load("missing").await.unwrap(), None);
-    assert!(repo.load_stored("missing").await.unwrap().is_none());
+    assert!(repo.load("missing").await.unwrap().is_none());
     sqlx::query("INSERT INTO ledger_deltas VALUES ('broken', 1, 0, '{}')")
         .execute(&db.pool)
         .await
         .unwrap();
     assert!(matches!(repo.load("broken").await, Err(PersistenceError::Deserialization(_))));
-    assert!(matches!(
-        repo.load_stored("broken").await,
-        Err(PersistenceError::Deserialization(_))
-    ));
     let missing = PostgresViewRepository::<Unprovisioned, Ledger>::new(db.pool.clone());
     assert!(matches!(missing.load("a").await, Err(PersistenceError::Unexpected(_))));
-    assert!(matches!(missing.load_stored("a").await, Err(PersistenceError::Unexpected(_))));
+    assert!(matches!(missing.load_meta("a").await, Err(PersistenceError::Unexpected(_))));
     assert!(matches!(
         missing.update_view(Unprovisioned, ViewMeta::new("a".into(), 0, 0)).await,
         Err(PersistenceError::Unexpected(_))
@@ -291,6 +285,24 @@ async fn missing_and_corrupt_views_and_sql_failures_are_explicit() {
         ));
         assert!(repo.load("too-far").await.unwrap().is_none());
     }
+    db.close().await;
+}
+
+/// A document of another shape (what an earlier release of the view wrote) cannot be decoded, but its row still has
+/// its revision and its last event: what a rebuild needs of the document it replaces.
+#[tokio::test]
+async fn the_meta_of_a_document_that_does_not_decode_is_read_from_its_row() {
+    use cqrsx_core::journal::PersistenceError;
+    let db = Database::new().await;
+    create_view(&db.pool).await;
+    let repo = PostgresViewRepository::<LedgerDeltas, Ledger>::new(db.pool.clone());
+    assert_eq!(repo.load_meta("a").await.unwrap(), None);
+    sqlx::query("INSERT INTO ledger_deltas VALUES ('a', 7, 3, '{\"sum\": 3}')")
+        .execute(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(repo.load_meta("a").await.unwrap(), Some(ViewMeta::new("a".into(), 7, 3)));
+    assert!(matches!(repo.load("a").await, Err(PersistenceError::Deserialization(_))));
     db.close().await;
 }
 
@@ -309,10 +321,7 @@ async fn columns_of_other_types_are_deserialization_errors_not_panics() {
     .unwrap();
     let repo = PostgresViewRepository::<Mistyped, Ledger>::new(db.pool.clone());
     assert!(matches!(repo.load("a").await, Err(PersistenceError::Deserialization(_))));
-    assert!(matches!(
-        repo.load_stored("a").await,
-        Err(PersistenceError::Deserialization(_))
-    ));
+    assert!(matches!(repo.load_meta("a").await, Err(PersistenceError::Deserialization(_))));
     assert!(matches!(repo.list().await, Err(PersistenceError::Deserialization(_))));
     assert!(matches!(
         repo.range("a", "b").await,
@@ -362,7 +371,7 @@ async fn unrelated_view_uniqueness_is_technical_and_stale_versions_are_conflicts
             .await,
         Err(PersistenceError::Unexpected(_))
     ));
-    let stored = repo.load_stored("two").await.unwrap().unwrap();
+    let stored = repo.load("two").await.unwrap().unwrap();
     assert_eq!(stored.view, other);
     assert_eq!(stored.revision, 1);
     db.close().await;
@@ -520,7 +529,7 @@ async fn a_document_is_stored_as_written_and_reads_back_from_json_and_jsonb() {
         assert_eq!(stored().await, text, "revision {revision}");
     }
     assert_eq!(
-        in_json.load("a").await.unwrap(),
+        in_json.load("a").await.unwrap().map(|stored| stored.view),
         Some(Ordered {
             beta: 4,
             alpha: vec![1, 2],
@@ -528,7 +537,7 @@ async fn a_document_is_stored_as_written_and_reads_back_from_json_and_jsonb() {
         })
     );
     assert_eq!(
-        in_jsonb.load("a").await.unwrap(),
+        in_jsonb.load("a").await.unwrap().map(|stored| stored.view),
         Some(OrderedInJsonb {
             beta: 4,
             alpha: vec![1, 2],

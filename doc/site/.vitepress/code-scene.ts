@@ -1,6 +1,6 @@
 // Code scenes: a fragment of a real source file with its important blocks marked, each with a note.
 //
-//     ```scene demo/encore/back-end/src/concert/domain/commands/book_seat.rs
+//     ```scene demo/ticketing-example/back-end/src/concert/domain/commands/book_seat.rs
 //     @show impl Decide<Concert> for BookSeat
 //
 //     @line fn decide(
@@ -11,14 +11,25 @@
 //     ```
 //
 // The path starts at the repository's root. A fragment and a block are addressed by a text of the source, never by line
-// numbers or by markers in it. What the scene shows: `@show` takes the item or statement that starts on the line with
-// the text, with the attributes above it; `@lines` takes that line alone. Several of them follow one another in the
-// order of the file; a gap between two is shown as `// …`, and none shows the whole file. Doc comments are left out:
-// the page explains. A derive list keeps the derives of cqrsx and folds the rest: `#[derive(Events, …)]`; a list without
-// one of them is left out. What is marked, inside what is shown: `@block` takes the statement that starts on the line, with
-// its body; `@line` takes that line alone; either may name its colour, `@block:green` (light blue and light orange
-// in turn otherwise). In all of them `a .. b` runs from the line of `a` through `b`. A text the
-// source no longer has fails the build, so a scene cannot point at code that has changed under it.
+// numbers or by markers in it. A text the source no longer has fails the build, so a scene cannot point at code that
+// has changed under it.
+//
+// What the scene shows, each directive by the line with its text: `@show` takes the item or statement that starts
+// there, with the attributes above it; `@lines` takes that line alone; `@fold` takes the statement that starts there
+// without its body. A text under one of these directives is a comment the scene adds to the code: above the fragment
+// for `@show` and `@lines` (where the fragment stands), in the place of the body for `@fold` (what the body is about).
+// Several of them follow one another in the order of the file, and none shows the whole file.
+//
+// How it shows it. Doc comments are left out: the page explains. A derive list keeps the derives of cqrsx and folds
+// the rest: `#[derive(Events, …)]`; a list without one of them is left out. What is skipped inside a body is shown as
+// `// …`; what is skipped between two whole items of the file is a blank line. A statement is never left open: a
+// shown line that begins one brings the lines that end it, `}` for `impl … {`, `) -> T {` and `}` for `fn f(`, the
+// last call for the first line of a chain; a fragment that still leaves a bracket without its pair (the middle of a
+// statement, shown without its first line) fails the build.
+//
+// What is marked, inside what is shown: `@block` takes the statement that starts on the line, with its body; `@line`
+// takes that line alone; either may name its colour, `@block:green` (light blue and light orange in turn otherwise).
+// In `@lines`, `@line` and `@block`, `a .. b` runs from the line of `a` through `b`.
 //
 // The fragment goes through the page's own highlighter as a `rust` block; `sceneTransformer` marks every line with the
 // blocks it belongs to, and the `CodeScene` component of the theme marks them and shows their notes.
@@ -27,20 +38,24 @@ import path from 'node:path'
 import type { ShikiTransformer } from 'shiki'
 import type { MarkdownRenderer } from 'vitepress'
 
-type Directive = { kind: 'show' | 'lines' | 'line' | 'block'; tone?: string; from: string; to?: string; note: string[] }
+type Directive = { kind: 'show' | 'lines' | 'fold' | 'line' | 'block'; tone?: string; from: string; to?: string; note: string[] }
 
 // The colours a marked block may name: `@block:green …`. A block without one takes light blue and light orange in turn.
-const TONES = ['blue', 'orange', 'indigo', 'green', 'amber', 'plum', 'grey']
+const TONES = ['blue', 'orange', 'darkorange', 'indigo', 'green', 'amber', 'plum', 'grey']
 type Range = { start: number; end: number } // line indexes, both inclusive
+// A comment the scene adds before a line: above a fragment, or in the place of a folded body.
+type Comment = { text: string; above: boolean }
 
 const indentOf = (line: string) => line.length - line.trimStart().length
 const isBlank = (line: string) => line.trim() === ''
 const closes = (line: string) => /^[)\]}]/.test(line.trimStart())
+// The last line of an item of the file: at its margin, it closes a bracket or ends a statement.
+const completes = (line: string) => indentOf(line) === 0 && (closes(line) || /[;}]\s*$/.test(line))
 const decorates = (line: string) => /^(#\[|\/\/\/)/.test(line.trimStart())
 const documents = (line: string) => /^\/\/[/!]/.test(line.trimStart())
 
 // The derives of the framework: a scene keeps them and folds the rest of a derive list into `…`.
-const FRAMEWORK_DERIVES = new Set(['Event', 'Events', 'Command', 'Decide', 'Task', 'Rejection'])
+const FRAMEWORK_DERIVES = new Set(['Events', 'Command', 'Decide', 'Rejection'])
 
 /** A derive list as a scene shows it: `#[derive(Debug, Clone, Events)]` becomes `#[derive(Events, …)]`, the derives of
  *  the framework first; a list without one is left out (`undefined`); any other line is shown as it is. */
@@ -54,15 +69,16 @@ function foldDerives(line: string): string | undefined {
   if (kept.length === 0) return undefined
   return `${indent}#[derive(${kept.join(', ')}${kept.length < names.length ? ', …' : ''})]`
 }
-const shows = (directive: Directive) => directive.kind === 'show' || directive.kind === 'lines'
+const range = (from: number, to: number) => Array.from({ length: Math.max(to - from, 0) }, (_, i) => from + i)
+const shows = (directive: Directive) => ['show', 'lines', 'fold'].includes(directive.kind)
 
 function parse(body: string): Directive[] {
   const directives: Directive[] = []
   for (const line of body.split('\n')) {
-    const directive = /^@(show|lines|line|block)(?::(\w+))?\s+(.+?)\s*$/.exec(line)
+    const directive = /^@(show|lines|fold|line|block)(?::(\w+))?\s+(.+?)\s*$/.exec(line)
     if (directive) {
       const [, kind, tone, text] = directive
-      if (tone !== undefined && (!TONES.includes(tone) || kind === 'show' || kind === 'lines')) {
+      if (tone !== undefined && (!TONES.includes(tone) || ['show', 'lines', 'fold'].includes(kind))) {
         throw new Error(`scene: "${line.trim()}" names a colour a marked block does not have (${TONES.join(', ')})`)
       }
       const [from, to] = text.split(/\s+\.\.\s+/)
@@ -70,7 +86,7 @@ function parse(body: string): Directive[] {
     } else if (directives.length) {
       directives[directives.length - 1].note.push(line.trim())
     } else if (!isBlank(line)) {
-      throw new Error(`scene: "${line.trim()}" stands before the first @show, @line or @block`)
+      throw new Error(`scene: "${line.trim()}" stands before the first directive`)
     }
   }
   return directives
@@ -95,44 +111,115 @@ function blockEnd(lines: string[], start: number): number {
   return end
 }
 
+/** The lines that end the statement starting on `start`, when it runs over several lines: the lines at its own indent
+ *  that close a bracket (`) -> T {`, `} else {`, `}`), and its last line when it ends deeper (a chain of calls). */
+function endsOf(lines: string[], start: number): number[] {
+  const end = blockEnd(lines, start)
+  const indent = indentOf(lines[start])
+  const ends: number[] = []
+  for (let i = start + 1; i <= end; i++) {
+    if (!isBlank(lines[i]) && indentOf(lines[i]) === indent) ends.push(i)
+  }
+  if (end > start && indentOf(lines[end]) > indent) ends.push(end)
+  return ends
+}
+
 function rangeOf(lines: string[], directive: Directive, where: string): Range {
   let start = lineWith(lines, directive.from, 0, where)
   const last = directive.to === undefined ? start : lineWith(lines, directive.to, start, where)
   if (directive.kind === 'show') {
     while (start > 0 && indentOf(lines[start - 1]) === indentOf(lines[start]) && decorates(lines[start - 1])) start--
   }
-  const exact = directive.kind === 'line' || directive.kind === 'lines'
+  const exact = directive.kind !== 'show' && directive.kind !== 'block'
   return { start, end: exact ? last : blockEnd(lines, last) }
 }
 
-/** The shown parts in the order of the file, without doc comments, a gap between two marked `// …`, dedented as one. */
-function excerpt(all: string[], ranges: Range[]): string[] {
-  const kept: { line: string; at: number }[] = []
-  for (const { start, end } of [...ranges].sort((a, b) => a.start - b.start)) {
+/** The shown parts in the order of the file, each open statement with the lines that end it, without doc comments,
+ *  dedented as one. What is skipped inside a body is marked `// …`; what is skipped between two items of the file is
+ *  a blank line. A comment of the scene stands before its line (`comments`, by that line): above a fragment, at the
+ *  depth of the fragment, or before the line that closes a fold, at the depth of the body. */
+function excerpt(all: string[], ranges: Range[], comments: Map<number, Comment>): string[] {
+  const shown = new Set<number>()
+  for (const { start, end } of ranges) {
     for (let at = start; at <= end; at++) {
-      if (kept.length && at <= kept[kept.length - 1].at) continue
-      if (documents(all[at])) continue
-      const line = foldDerives(all[at])
-      if (line !== undefined) kept.push({ line, at })
+      shown.add(at)
+      for (const closing of endsOf(all, at)) shown.add(closing)
     }
   }
+  // What a reader sees of a line: nothing of a doc comment or of a derive list without a derive of the framework.
+  const seen = (at: number) => (documents(all[at]) ? undefined : foldDerives(all[at]))
+  const kept = [...shown].sort((a, b) => a - b).filter((at) => seen(at) !== undefined)
   const lines: string[] = []
-  kept.forEach(({ line, at }, i) => {
-    const skipped = i > 0 ? all.slice(kept[i - 1].at + 1, at) : []
-    if (skipped.some((each) => !isBlank(each) && !documents(each))) lines.push(`${' '.repeat(indentOf(line))}// …`)
-    else if (skipped.some(isBlank)) lines.push('')
+  kept.forEach((at, i) => {
+    const line = seen(at) as string
+    const between = i > 0 ? range(kept[i - 1] + 1, at) : []
+    const skipped = between.filter((each) => !isBlank(all[each]) && seen(each) !== undefined)
+    // The mark of a gap stands as deep as what it skips: before a closing line, that is the body.
+    const depth = skipped.length ? Math.max(indentOf(line), Math.min(...skipped.map((each) => indentOf(all[each])))) : 0
+    // Between two whole items of the file nothing is cut in two, and a blank line is enough.
+    const betweenItems = depth === 0 && i > 0 && completes(all[kept[i - 1]])
+    const comment = comments.get(at)
+    if (comment?.above) lines.push(`${' '.repeat(indentOf(line))}// ${comment.text}`)
+    else if (skipped.length && !betweenItems) lines.push(`${' '.repeat(depth)}// ${comment?.text ?? '…'}`)
+    else if (between.some((each) => isBlank(all[each]))) lines.push('')
     lines.push(line)
   })
   const indent = Math.min(...lines.filter((line) => !isBlank(line)).map(indentOf))
   return lines.map((line) => line.slice(indent))
 }
 
+// What holds no bracket of the code: a raw string, a string, a character, a comment.
+const QUIET = /r(#+)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])'|\/\/.*$/gm
+const PAIRS: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+
+/** The first bracket of a fragment without its pair, with its line (from 1), if there is one. */
+function unpaired(lines: string[]): { bracket: string; line: number } | undefined {
+  // A quiet part keeps its line breaks, so that the lines still count.
+  const code = lines.join('\n').replace(QUIET, (quiet) => quiet.replace(/[^\n]/g, ' '))
+  const open: { bracket: string; line: number }[] = []
+  let line = 1
+  for (const char of code) {
+    if (char === '\n') line++
+    else if ('([{'.includes(char)) open.push({ bracket: char, line })
+    else if (char in PAIRS && open.pop()?.bracket !== PAIRS[char]) return { bracket: char, line }
+  }
+  return open[0]
+}
+
 /** The code a scene shows and, for every step, its lines in that code and its note. */
 export function buildScene(source: string, body: string, file: string) {
   const all = source.trimEnd().split('\n')
   const directives = parse(body)
-  const shown = directives.filter(shows).map((directive) => rangeOf(all, directive, file))
-  const lines = shown.length ? excerpt(all, shown) : all
+  const showing = directives.filter(shows)
+  const shown = showing.map((directive) => rangeOf(all, directive, file))
+  // The comment of a fragment stands above its first line, the comment of a fold before the line that closes it.
+  const comments = new Map<number, Comment>()
+  showing.forEach((directive, i) => {
+    const comment = directive.note.join(' ').trim()
+    if (directive.kind !== 'fold') {
+      // Above the first line a reader sees: a doc comment of the fragment is left out.
+      let first = shown[i].start
+      while (first < shown[i].end && documents(all[first])) first++
+      if (comment) comments.set(first, { text: comment, above: true })
+      return
+    }
+    const closing = endsOf(all, shown[i].start).pop()
+    if (closing === undefined || closing === shown[i].start + 1 || !comment) {
+      throw new Error(
+        `scene: "@fold ${directive.from}" needs a statement with a body in ${file} and, under it, ` +
+          'the comment that stands for the body',
+      )
+    }
+    comments.set(closing, { text: comment, above: false })
+  })
+  const lines = shown.length ? excerpt(all, shown, comments) : all
+  const loose = unpaired(lines)
+  if (loose) {
+    throw new Error(
+      `scene: "${loose.bracket}" has no pair in the shown part of ${file} ` +
+        `(line ${loose.line}: "${lines[loose.line - 1].trim()}"): show the statement from its first line`,
+    )
+  }
   const steps = directives
     .filter((directive) => !shows(directive))
     .map((directive) => ({

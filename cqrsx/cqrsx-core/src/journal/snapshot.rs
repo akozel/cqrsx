@@ -13,4 +13,9 @@ pub struct SerializedSnapshot {
     pub last_sequence: usize,
     /// The revision of the snapshot: the one to write (on a write) or the one stored (on a read).
     pub revision: usize,
+    /// What the state was computed with. Before `|`: the version of the aggregate's state and the stored formats of
+    /// its events above version 1. After it: the stored formats of the events the state folds. A store uses the
+    /// snapshot when the first half is its own and it reads every format of the second; otherwise it replays the
+    /// history.
+    pub format: String,
 }

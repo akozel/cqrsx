@@ -9,16 +9,15 @@ mod task_handler;
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
+use quote::quote;
 use syn::{DeriveInput, ItemFn};
 
-/// What an observer knows of one command besides its decision: on a struct, implements
-/// `cqrsx_core::domain::command::Command`. Its name is the type's (`CancelBooking`); the fields marked `#[label]` are its
-/// labels, in field order, each as its name and its `Display`. On an enum of commands, every variant carrying one
-/// command type (`CancelBooking(CancelBooking)`), it implements the same by delegation to the variant's type. An
-/// attribute with arguments or on a field without a name, an attribute on a field of an enum's variant, a variant
-/// without exactly one field and a union do not compile.
+/// The name an observer reports a command by: on a struct, implements `cqrsx_core::domain::command::Command` with the
+/// type's name (`CancelBooking`). On an enum of commands, every variant carrying one command type
+/// (`CancelBooking(CancelBooking)`), it implements the same by delegation to the variant's type. A variant without
+/// exactly one field and a union do not compile.
 /// Examples: `cqrsx_core::domain::command::Command`.
-#[proc_macro_derive(Command, attributes(label))]
+#[proc_macro_derive(Command)]
 pub fn derive_command(input: TokenStream) -> TokenStream {
     run(command::expand_command, input.into()).into()
 }
@@ -35,35 +34,43 @@ pub fn derive_decide(input: TokenStream) -> TokenStream {
     run(command::expand_decide, input.into()).into()
 }
 
-/// The stored name and version of one event type: `#[event(name = "BookingCancelled", version = "1.0")]` on the
-/// type implements `cqrsx_core::domain::event::Event` with them. Both are stored with every event of the type and
-/// never change. A missing attribute or key, another key, a key given twice, a value that is not a string and an
-/// empty value do not compile. Examples: `cqrsx_core::domain::event::Event`.
-#[proc_macro_derive(Event, attributes(event))]
-pub fn derive_event(input: TokenStream) -> TokenStream {
-    run(event::expand_event, input.into()).into()
+/// The stored name, version and format chain of one event type: `#[event(name = "BookingCancelled", version = 1)]` on
+/// the type implements `cqrsx_core::domain::event::Event` with them. Both are stored with every event of the type and
+/// never change. A later version names the one before it, `previous = Type` (a path is fine), and brings it up by a
+/// `From<Previous>` or a `Step<Previous>`; the type then reads every stored format of its chain. The attribute stands
+/// above or below the type's `#[derive(…)]`, and the type stays as it is written.
+///
+/// Checked when the application compiles: the first version is 1; the previous version is exactly one less; the step
+/// between the two is written. Does not compile: a missing key, another key, a key given twice, the attribute given
+/// twice, a name that is not a string, is empty or holds `;` or `|`, a version that is not a positive `i32`, a
+/// `previous` that is not a type, a type or an enum with parameters or a `where` clause, an item that is not a type.
+/// Examples: `cqrsx_core::domain::event::Event`.
+#[proc_macro_attribute]
+pub fn event(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    run_on_type(event::expand_event, arguments.into(), &item.into()).into()
 }
 
 /// An aggregate's enum of events, every variant carrying one event type (`SeatBooked(SeatBooked)`): implements
-/// `cqrsx_core::domain::event::Events`, whose `event_type` and `event_version` are the `Event` of the variant's
-/// type. A variant without exactly one field, or whose type has no `#[derive(Event)]`, does not compile; other
-/// attributes of the enum (`#[serde(tag = "type")]`) stay as they are. Examples: `cqrsx_core::domain::event::Event`.
+/// `cqrsx_core::domain::event::Events`, whose `event_type` and `event_version` are the `Event` of the variant's type,
+/// whose `FORMATS` are those of the variants in order, and which stores the JSON of the variant's struct and picks the
+/// variant by the stored format. A variant without exactly one field, or whose type has no `#[event(…)]`, does
+/// not compile; nor do two variants that read one name and version, or an enum with parameters or a `where` clause.
+/// Other attributes of the enum (`#[serde(tag = "type")]`) stay as they are. Examples:
+/// `cqrsx_core::domain::event::Event`.
 #[proc_macro_derive(Events)]
 pub fn derive_events(input: TokenStream) -> TokenStream {
     run(event::expand_events, input.into()).into()
 }
 
-/// The wire format of a task's payload: `#[task(name = "encore_record_cancellation", version = 1)]` on the type
+/// The wire format of a task's payload: `#[task(name = "record_cancellation", version = 1)]` on the type
 /// implements `cqrsx_core::task::Task` with them (`TYPE`, `VERSION`). A queued task keeps them, so
-/// they never change. The fields of a struct marked `#[label]` are its `LABELS`, in field order: the task keeps them
-/// in its metadata, not in its body. A missing attribute or key, another key, a key given twice, a type that is not a
-/// string or is empty and a version that is not a positive `i32` do not compile; nor does a `#[label]` with arguments,
-/// twice, on a field without a name or off a struct, on a field whose key `#[serde(rename, flatten, skip,
-/// skip_serializing)]` changes or drops, or with `#[serde(rename_all)]` on the struct. Examples:
+/// they never change. The attribute stands above or below the type's `#[derive(…)]`, and the type stays as it is
+/// written. A missing key, another key, a key given twice, the attribute given twice, a type that is not a string or
+/// is empty, a version that is not a positive `i32` and an item that is not a type do not compile. Examples:
 /// `cqrsx_core::task::Task`.
-#[proc_macro_derive(Task, attributes(task, label))]
-pub fn derive_task(input: TokenStream) -> TokenStream {
-    run(task::expand_task, input.into()).into()
+#[proc_macro_attribute]
+pub fn task(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    run_on_type(task::expand_task, arguments.into(), &item.into()).into()
 }
 
 /// A business refusal as the API and the activity feed report it, on an enum of rejections: implements
@@ -104,6 +111,20 @@ fn run_attribute(
         .unwrap_or_else(syn::Error::into_compile_error)
 }
 
+/// Parses the type an attribute is on and expands it with the attribute's arguments, next to the type as it is
+/// written. The type stays whatever the expansion says: a refused expansion is its `compile_error!` and not also every
+/// use of a type that is gone. An item that is not a type stays as well, next to its `compile_error!`.
+fn run_on_type(
+    expand: fn(TokenStream2, &DeriveInput) -> syn::Result<TokenStream2>,
+    arguments: TokenStream2,
+    item: &TokenStream2,
+) -> TokenStream2 {
+    let implementation = syn::parse2(item.clone())
+        .and_then(|input| expand(arguments, &input))
+        .unwrap_or_else(syn::Error::into_compile_error);
+    quote! { #item #implementation }
+}
+
 /// Parses a derive input and expands it; an input that does not parse and a refused expansion become a
 /// `compile_error!` at their place.
 fn run(expand: fn(&DeriveInput) -> syn::Result<TokenStream2>, input: TokenStream2) -> TokenStream2 {
@@ -115,7 +136,6 @@ fn run(expand: fn(&DeriveInput) -> syn::Result<TokenStream2>, input: TokenStream
 #[cfg(test)]
 mod tests {
     use super::*;
-    use quote::quote;
 
     fn named(input: &DeriveInput) -> syn::Result<TokenStream2> {
         let ident = &input.ident;
@@ -155,6 +175,34 @@ mod tests {
         );
         let unparsable = run_attribute(named_function, &TokenStream2::new(), quote! { struct Seat; }).to_string();
         assert!(unparsable.starts_with(":: core :: compile_error !"), "{unparsable}");
+    }
+
+    fn named_type(arguments: TokenStream2, input: &DeriveInput) -> syn::Result<TokenStream2> {
+        let ident = &input.ident;
+        let arguments = arguments.into_iter();
+        Ok(quote! { const _: &str = stringify!(#ident #(#arguments)*); })
+    }
+
+    fn refused_type(_: TokenStream2, input: &DeriveInput) -> syn::Result<TokenStream2> {
+        Err(syn::Error::new_spanned(&input.ident, "refused"))
+    }
+
+    #[test]
+    fn run_on_type_keeps_the_type_as_written_next_to_its_expansion_or_its_error() {
+        let seat = quote! { #[derive(Clone)] struct Seat { row: u8 } };
+        assert_eq!(
+            run_on_type(named_type, quote! { x }, &seat).to_string(),
+            quote! { #seat const _: &str = stringify!(Seat x); }.to_string()
+        );
+        assert_eq!(
+            run_on_type(refused_type, TokenStream2::new(), &seat).to_string(),
+            quote! { #seat ::core::compile_error! { "refused" } }.to_string()
+        );
+        let unparsable = run_on_type(named_type, TokenStream2::new(), &quote! { fn seat() {} }).to_string();
+        assert!(
+            unparsable.starts_with("fn seat () { } :: core :: compile_error !"),
+            "{unparsable}"
+        );
     }
 
     #[test]

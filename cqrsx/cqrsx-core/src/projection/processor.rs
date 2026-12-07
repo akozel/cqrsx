@@ -28,7 +28,7 @@
 //! # pub struct Counted;
 //! # impl Events for Counted {
 //! #     fn event_type(&self) -> &'static str { "counted" }
-//! #     fn event_version(&self) -> &'static str { "1" }
+//! #     fn event_version(&self) -> i32 { 1 }
 //! # }
 //! # #[derive(Debug, thiserror::Error)]
 //! # #[error("never")]
@@ -94,11 +94,11 @@
 //! // The processor applies the journal in the background; the document and the checkpoint follow.
 //! let mut total = None;
 //! for _ in 0..100 {
-//!     total = totals.load("c-1").await?.filter(|total| total.count == 3);
+//!     total = totals.load("c-1").await?.filter(|stored| stored.view.count == 3);
 //!     if total.is_some() { break; }
 //!     tokio::time::sleep(Duration::from_millis(10)).await;
 //! }
-//! assert_eq!(total.map(|total| total.count), Some(3));
+//! assert_eq!(total.map(|stored| stored.view.count), Some(3));
 //! shutdown.cancel();
 //! running.await?;
 //! let status = checkpoints.status(Some("totals")).await?;
@@ -117,7 +117,7 @@ mod rebuild;
 use crate::{
     diagnostics,
     domain::aggregate::Aggregate,
-    journal::{repository::EventRepository, upcaster::EventUpcaster, wakeup::CommitWakeup},
+    journal::{repository::EventRepository, wakeup::CommitWakeup},
     projection::{
         EventHandler, RebuildableProjection,
         checkpoint::{CheckpointError, CheckpointKey, CheckpointStore, Claimed},
@@ -175,7 +175,6 @@ pub struct ProjectionProcessor<A: Aggregate, R, C> {
     repository: Arc<R>,
     checkpoints: Arc<C>,
     projection: Arc<dyn RebuildableProjection<A>>,
-    upcasters: Vec<Box<dyn EventUpcaster>>,
     observer: Arc<dyn ProjectionObserver>,
     wakeup: CommitWakeup,
     config: ProcessorConfig,
@@ -188,7 +187,6 @@ impl<A: Aggregate, R, C> fmt::Debug for ProjectionProcessor<A, R, C> {
             .field("name", &self.name)
             .field("aggregate_type", &A::TYPE)
             .field("owner", &self.owner)
-            .field("upcasters", &self.upcasters.len())
             .field("config", &self.config)
             .finish_non_exhaustive()
     }
@@ -221,17 +219,10 @@ where
             repository,
             checkpoints,
             projection,
-            upcasters: Vec::new(),
             observer: Arc::new(NoObserver),
             wakeup: CommitWakeup::new(),
             config,
         }
-    }
-
-    /// Upcasters applied to every event read from the journal, live and on a rebuild, in order.
-    pub fn with_upcasters(mut self, upcasters: Vec<Box<dyn EventUpcaster>>) -> Self {
-        self.upcasters = upcasters;
-        self
     }
 
     pub fn with_observer(mut self, observer: Arc<dyn ProjectionObserver>) -> Self {
@@ -267,10 +258,8 @@ where
     /// one lease), moves the checkpoint and releases the row at once.
     pub async fn run(self, shutdown: CancellationToken) {
         let permits = Arc::new(Semaphore::new(self.config.write_concurrency().min(Semaphore::MAX_PERMITS)));
-        let upcasters = Arc::new(self.upcasters);
         let rebuilder = Arc::new(HistoryRebuilder::new(
             self.repository.clone(),
-            upcasters.clone(),
             self.projection.clone(),
             permits.clone(),
         ));
@@ -284,7 +273,6 @@ where
             checkpoints: self.checkpoints,
             config: self.config,
             observer: self.observer,
-            upcasters,
             delivery,
             wakeup: self.wakeup,
             shutdown,
@@ -303,7 +291,6 @@ pub(super) struct ProcessorContext<A: Aggregate, R, C> {
     pub(super) checkpoints: Arc<C>,
     pub(super) config: ProcessorConfig,
     pub(super) observer: Arc<dyn ProjectionObserver>,
-    pub(super) upcasters: Arc<Vec<Box<dyn EventUpcaster>>>,
     pub(super) delivery: OrderedDelivery<A>,
     pub(super) wakeup: CommitWakeup,
     pub(super) shutdown: CancellationToken,
@@ -336,12 +323,26 @@ where
                             self.observer.lease(LeaseChange::Lost);
                             continue; // the row may be free again at once
                         }
+                        Exit::Yielded { pause } => {
+                            diagnostics::log_projection_change(projection, aggregate_type, "lease released");
+                            self.observer.lease(LeaseChange::Released);
+                            tokio::select! {
+                                _ = self.shutdown.cancelled() => return,
+                                _ = tokio::time::sleep(pause) => {}
+                            }
+                            continue;
+                        }
                     }
                 }
                 Ok(None) => {}
-                Err(error) => {
-                    diagnostics::log_projection_failure(projection, aggregate_type, Operation::Checkpoints, error.category(), 0)
-                }
+                Err(error) => diagnostics::log_projection_failure(
+                    projection,
+                    aggregate_type,
+                    Operation::Checkpoints,
+                    error.category(),
+                    None,
+                    0,
+                ),
             }
             tokio::select! {
                 _ = self.shutdown.cancelled() => return,

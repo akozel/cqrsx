@@ -41,8 +41,8 @@ impl Events for Delta {
     fn event_type(&self) -> &'static str {
         "delta"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -146,7 +146,7 @@ impl ProjectionObserver for Recording {
     }
 }
 
-fn config() -> ProcessorConfig {
+pub(crate) fn config() -> ProcessorConfig {
     ProcessorConfig::builder()
         .poll_interval(Duration::from_millis(50))
         .page_size(100)
@@ -260,7 +260,7 @@ pub(crate) async fn caught_up<R: EventRepository>(journal: &R, database: &Databa
             {
                 let mut same = true;
                 for id in keys {
-                    same &= views.load(id).await.unwrap() == fold(journal, id).await;
+                    same &= views.load(id).await.unwrap().map(|stored| stored.view) == fold(journal, id).await;
                 }
                 if same {
                     return status;

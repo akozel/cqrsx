@@ -92,15 +92,86 @@ errors of building and running a framework are in
 |---|---|---|
 | `TestFramework` | `cqrsx-core` (feature `test-utils`) | Aggregate given/when/then tests of a decision and a rejection, without a runtime. |
 | `TestCommandExecutor` | `cqrsx-core` (feature `test-utils`) | Use-case tests over a journal in memory, or a store of the test's own. |
+| `stored_event`, `assert_every_format_has_a_sample`, `stored_history`, `assert_state_sample` | `cqrsx-core` (feature `test-utils`) | Samples of stored events and of a snapshot's state: every format of the events is read, the history of an older release is put in a journal in memory. |
 | `UnavailableStore` | `cqrsx-core` (feature `test-utils`) | An aggregate store that is never reachable, for the unavailable branches. |
 | `TaskContext::new`, `TaskCommand::new` | `cqrsx-core` (`TaskCommand::new`: feature `test-utils`) | Exercise a handler with an attempt, a retry pause and dependencies, and its command with the executors. |
 | `MemoryEventRepository`, `MemoryTaskQueue`, `MemoryCheckpointStore`, `MemoryViewRepository` | `cqrsx-core` (feature `test-utils`) | The stores in memory (`cqrsx_core::memory`): the journal with its outbox, the task queue over that outbox (inspect its delivery and settlement), the checkpoints and the views. |
 | `event_store(InMemory)`, `projections(InMemory)` | `cqrsx-framework` | A whole application over stores in memory: with the framework's feature `test-utils` (a dev-dependency), `run_tasks()` runs the due tasks and `catch_up()` waits for the views; a test's `.provide` replaces a dependency by type. |
 
+The functions of `cqrsx_core::testing::stored` check samples of what the journal stores, each written as a row keeps it:
+a type, a version and a payload. `stored_event` reads one through the chain of versions, as every reader of the journal
+does. `assert_every_format_has_a_sample` demands a decoding sample of every format the events list and of no other.
+`stored_history` makes the rows of an aggregate's journal of them, for a journal in memory beside the snapshot of an older
+release. `assert_state_sample` checks that the events of such a history fold into the state a snapshot sample holds, which
+reads back as it was written.
+
+How a new version of an event is declared and its step checked is on the page [An event changes](https://github.com/akozel/cqrsx/blob/main/doc/site/getting-started/events/versions.md).
+
+```
+# use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Events, event}};
+# use serde::{Deserialize, Serialize};
+# use std::{collections::BTreeMap, convert::Infallible};
+# #[derive(Clone, Debug, PartialEq, Deserialize)]
+# #[event(name = "SeatBooked", version = 1)]
+# struct SeatBookedV1 {
+#     seat: String,
+#     price: u32,
+# }
+# #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+# #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+# struct SeatBooked {
+#     seat: String,
+#     price_cents: u32,
+# }
+# impl From<SeatBookedV1> for SeatBooked {
+#     fn from(v1: SeatBookedV1) -> Self {
+#         Self { seat: v1.seat, price_cents: v1.price * 100 }
+#     }
+# }
+# #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Events)]
+# enum ConcertEvent {
+#     SeatBooked(SeatBooked),
+# }
+# #[derive(Default, Serialize, Deserialize)]
+# struct Concert {
+#     booked: BTreeMap<String, u32>,
+# }
+# impl Aggregate for Concert {
+#     const TYPE: &'static str = "concert";
+#     type Id = String;
+#     type Command = ();
+#     type Event = ConcertEvent;
+#     type Rejection = Infallible;
+#     type Rules = ();
+#     fn apply(&mut self, ConcertEvent::SeatBooked(booked): ConcertEvent) {
+#         self.booked.insert(booked.seat, booked.price_cents);
+#     }
+# }
+# impl Decide<Concert> for () {
+#     fn decide(self, _: &Concert, _: &()) -> Result<ConcertEvent, Infallible> {
+#         Ok(ConcertEvent::SeatBooked(SeatBooked { seat: "B4".into(), price_cents: 8000 }))
+#     }
+# }
+use cqrsx_core::testing::stored::{assert_every_format_has_a_sample, assert_state_sample, stored_event};
+
+const SEAT_BOOKED_V1: &str = r#"{"seat":"B4","price":80}"#;
+const SEAT_BOOKED_V2: &str = r#"{"seat":"B4","price_cents":8000}"#;
+
+// Every format of the events has a sample, and every sample decodes.
+assert_every_format_has_a_sample::<ConcertEvent>(&[("SeatBooked", 1, SEAT_BOOKED_V1), ("SeatBooked", 2, SEAT_BOOKED_V2)]);
+// The meaning of the step: 80 euros are 8000 cents.
+assert_eq!(
+    stored_event::<ConcertEvent>("SeatBooked", 1, SEAT_BOOKED_V1).unwrap(),
+    stored_event::<ConcertEvent>("SeatBooked", 2, SEAT_BOOKED_V2).unwrap(),
+);
+// The state a snapshot holds is what the stored events fold into.
+assert_state_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"booked":{"B4":8000}}"#);
+```
+
 ## Crates
 
 The core has one feature, `test-utils` (the stores in memory and the test tools, for tests), and does not know a database.
-The framework, which holds the PostgreSQL and MongoDB stores as modules behind features, and the derive macros are crates
+The framework, which holds the PostgreSQL and MongoDB stores as modules behind features, and the macros are crates
 of their own:
 [Crates and their boundaries](https://github.com/akozel/cqrsx/blob/main/doc/crates.md).
 
@@ -112,7 +183,7 @@ of their own:
 - [Command path](https://github.com/akozel/cqrsx/blob/main/doc/command-path.html), [read path](https://github.com/akozel/cqrsx/blob/main/doc/read-path.html), [task path](https://github.com/akozel/cqrsx/blob/main/doc/task-path.html): how
   a command, an event and a task travel through the framework, step by step, with their guarantees and weak spots.
 - [`demo/`](https://github.com/akozel/cqrsx/blob/main/demo/README.md): the demo projects, among them
-  [Encore](https://github.com/akozel/cqrsx/blob/main/demo/encore/README.md), a complete application on the library, with a
-  UI, an X-ray of both databases and load tests.
+  [the box office](https://github.com/akozel/cqrsx/blob/main/demo/ticketing-example/README.md), a complete application on
+  the library, with a UI.
 - [The repository's README](https://github.com/akozel/cqrsx/blob/main/README.md): building, the local database, the test suite and coverage.
 - [`cqrsx-framework/sql/`](https://github.com/akozel/cqrsx/tree/main/cqrsx/cqrsx-framework/sql): the canonical schemas and the operator script that requeues a failed task.

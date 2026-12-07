@@ -9,10 +9,10 @@ const EVENT_SELECTION: &str = "aggregate_type, aggregate_id, sequence, event_typ
 
 /// The columns of a snapshot row: the order in which the snapshot writes bind them and [`SNAPSHOT_SELECTION`] selects
 /// them.
-const SNAPSHOT_COLUMNS: &str = "aggregate_type, aggregate_id, last_sequence, revision, payload";
+const SNAPSHOT_COLUMNS: &str = "aggregate_type, aggregate_id, last_sequence, revision, format, payload";
 
 /// [`SNAPSHOT_COLUMNS`] as `select_snapshot` selects them: the state as its text.
-const SNAPSHOT_SELECTION: &str = "aggregate_type, aggregate_id, last_sequence, revision, payload::text AS payload";
+const SNAPSHOT_SELECTION: &str = "aggregate_type, aggregate_id, last_sequence, revision, format, payload::text AS payload";
 
 /// Every statement of the repository over its two tables, formatted when the repository is built and shared by its
 /// clones. A text never changes afterwards, so SQLx prepares each one once per connection. The writes bind the JSON as
@@ -42,8 +42,8 @@ pub(crate) struct SqlTexts {
     /// The first snapshot of an aggregate (revision 1); one already there for the same `last_sequence` leaves the
     /// statement without a row, which the write reads as a conflict.
     pub(super) insert_snapshot: String,
-    /// A later snapshot over the one of the revision before it ($6); any other revision in the table leaves the
-    /// statement without a row, a conflict. It binds $1 to $5 as `insert_snapshot` does.
+    /// A later snapshot over the one of the revision before it ($7); any other revision in the table leaves the
+    /// statement without a row, a conflict. It binds $1 to $6 as `insert_snapshot` does.
     pub(super) update_snapshot: String,
     pub(super) select_snapshot: String,
 }
@@ -121,13 +121,13 @@ SELECT DISTINCT aggregate_id
             insert_snapshot: format!(
                 "
 INSERT INTO {snapshots} ({SNAPSHOT_COLUMNS})
-VALUES ($1, $2, $3, $4, $5::json) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
+VALUES ($1, $2, $3, $4, $5, $6::json) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
             ),
             update_snapshot: format!(
                 "
 UPDATE {snapshots}
-  SET last_sequence = $3, revision = $4, payload = $5::json
-  WHERE aggregate_type = $1 AND aggregate_id = $2 AND revision = $6"
+  SET last_sequence = $3, revision = $4, format = $5, payload = $6::json
+  WHERE aggregate_type = $1 AND aggregate_id = $2 AND revision = $7"
             ),
             select_snapshot: format!(
                 "
@@ -149,9 +149,9 @@ mod tests {
     fn every_text_is_pinned_over_the_tables_it_was_built_for() {
         let sql = SqlTexts::new("ledger_events", "ledger_snapshots");
         let event = "aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, metadata";
-        let snapshot = "aggregate_type, aggregate_id, last_sequence, revision, payload";
+        let snapshot = "aggregate_type, aggregate_id, last_sequence, revision, format, payload";
         let selected_event = "aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload::text AS payload, metadata::text AS metadata";
-        let selected_snapshot = "aggregate_type, aggregate_id, last_sequence, revision, payload::text AS payload";
+        let selected_snapshot = "aggregate_type, aggregate_id, last_sequence, revision, format, payload::text AS payload";
         let pinned = [
             (
                 "select_events",
@@ -206,13 +206,13 @@ mod tests {
                 "insert_snapshot",
                 sql.insert_snapshot.as_str(),
                 format!(
-                    "\nINSERT INTO ledger_snapshots ({snapshot})\nVALUES ($1, $2, $3, $4, $5::json) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
+                    "\nINSERT INTO ledger_snapshots ({snapshot})\nVALUES ($1, $2, $3, $4, $5, $6::json) ON CONFLICT (aggregate_type, aggregate_id, last_sequence) DO NOTHING"
                 ),
             ),
             (
                 "update_snapshot",
                 sql.update_snapshot.as_str(),
-                "\nUPDATE ledger_snapshots\n  SET last_sequence = $3, revision = $4, payload = $5::json\n  WHERE aggregate_type = $1 AND aggregate_id = $2 AND revision = $6"
+                "\nUPDATE ledger_snapshots\n  SET last_sequence = $3, revision = $4, format = $5, payload = $6::json\n  WHERE aggregate_type = $1 AND aggregate_id = $2 AND revision = $7"
                     .to_owned(),
             ),
             (

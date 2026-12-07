@@ -30,8 +30,8 @@ impl Events for Event {
     fn event_type(&self) -> &'static str {
         "ValueSet"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -63,18 +63,19 @@ async fn stored_rows_keep_their_formats_load_from_snapshot_and_tail_and_continue
             .bind(event["aggregate_id"].as_str().unwrap())
             .bind(event["sequence"].as_i64().unwrap())
             .bind(event["event_type"].as_str().unwrap())
-            .bind(event["event_version"].as_str().unwrap())
+            .bind(i32::try_from(event["event_version"].as_i64().unwrap()).unwrap())
             .bind(&event["payload"]).bind(&event["metadata"])
             .execute(&db.pool).await.unwrap();
     }
     for snapshot in fixture["snapshots"].as_array().unwrap() {
         sqlx::query(
-            "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, payload) VALUES ($1,$2,$3,$4,$5)",
+            "INSERT INTO snapshots (aggregate_type, aggregate_id, last_sequence, revision, format, payload) VALUES ($1,$2,$3,$4,$5,$6)",
         )
         .bind(snapshot["aggregate_type"].as_str().unwrap())
         .bind(snapshot["aggregate_id"].as_str().unwrap())
         .bind(snapshot["last_sequence"].as_i64().unwrap())
         .bind(snapshot["revision"].as_i64().unwrap())
+        .bind(snapshot["format"].as_str().unwrap())
         .bind(&snapshot["payload"])
         .execute(&db.pool)
         .await
@@ -126,7 +127,7 @@ async fn stored_rows_keep_their_formats_load_from_snapshot_and_tail_and_continue
         .unwrap();
     assert_eq!(row.get::<String, _>("aggregate_type"), State::TYPE);
     assert_eq!(row.get::<String, _>("event_type"), "ValueSet");
-    assert_eq!(row.get::<String, _>("event_version"), "1");
+    assert_eq!(row.get::<i32, _>("event_version"), 1);
     assert_eq!(row.get::<Value, _>("payload"), json!({"ValueSet":{"value":50}}));
     assert_eq!(row.get::<Value, _>("metadata"), json!({"origin":"next-commit"}));
     assert_eq!(row.get::<Uuid, _>("command_id"), Uuid::from(command_id));

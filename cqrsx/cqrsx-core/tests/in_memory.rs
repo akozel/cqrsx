@@ -23,6 +23,8 @@ mod planning;
 mod projection;
 #[path = "in_memory/reactions.rs"]
 mod reactions;
+#[path = "in_memory/snapshot_format.rs"]
+mod snapshot_format;
 #[path = "in_memory/support.rs"]
 mod support;
 #[path = "in_memory/task_command.rs"]

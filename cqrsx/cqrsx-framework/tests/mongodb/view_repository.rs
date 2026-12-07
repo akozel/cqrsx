@@ -26,7 +26,7 @@ async fn a_view_is_inserted_updated_and_loaded_with_its_context() {
         .await
         .unwrap();
     assert_eq!(
-        views.load_stored("l1").await.unwrap(),
+        views.load("l1").await.unwrap(),
         Some(StoredView {
             id: "l1".into(),
             revision: 1,
@@ -42,9 +42,8 @@ async fn a_view_is_inserted_updated_and_loaded_with_its_context() {
         .update_view(second.clone(), ViewMeta::new("l1".into(), 1, 2))
         .await
         .unwrap();
-    assert_eq!(views.load("l1").await.unwrap(), Some(second.clone()));
     assert_eq!(
-        views.load_stored("l1").await.unwrap(),
+        views.load("l1").await.unwrap(),
         Some(StoredView {
             id: "l1".into(),
             revision: 2,
@@ -102,7 +101,7 @@ async fn a_duplicate_insert_a_stale_version_and_an_overflow_are_explicit() {
         Err(PersistenceError::Unexpected(_))
     ));
     assert_eq!(
-        views.load_stored("l1").await.unwrap(),
+        views.load("l1").await.unwrap(),
         Some(StoredView {
             id: "l1".into(),
             revision: 1,
@@ -120,7 +119,6 @@ async fn missing_and_corrupt_documents_are_explicit() {
     let mongo = Mongo::start().await;
     let views = views(&mongo.database);
     assert!(views.load("none").await.unwrap().is_none());
-    assert!(views.load_stored("none").await.unwrap().is_none());
     let valid = doc! { "total": 1_i64, "history": [[1_i64, 1_i32]] };
     mongo
         .database
@@ -139,18 +137,42 @@ async fn missing_and_corrupt_documents_are_explicit() {
             matches!(views.load(id).await, Err(PersistenceError::Deserialization(_))),
             "{id}"
         );
-        assert!(
-            matches!(views.load_stored(id).await, Err(PersistenceError::Deserialization(_))),
-            "{id}"
-        );
     }
     assert_eq!(
-        views.load("valid").await.unwrap(),
+        views.load("valid").await.unwrap().map(|stored| stored.view),
         Some(Balance {
             total: 1,
             history: vec![(1, 1)]
         })
     );
+    mongo.close().await;
+}
+
+/// A document of another shape cannot be decoded, but it still has its revision and its last event: what a rebuild
+/// needs of the document it replaces. A document without them, or with a negative event number, is explicit.
+#[tokio::test]
+async fn the_meta_of_a_document_that_does_not_decode_is_read_from_the_collection() {
+    let mongo = Mongo::start().await;
+    let views = views(&mongo.database);
+    assert_eq!(views.load_meta("none").await.unwrap(), None);
+    mongo
+        .database
+        .collection::<Document>(NAME)
+        .insert_many([
+            doc! { "_id": "old", "revision": 7_i64, "last_sequence": 3_i64, "payload": { "sum": 3_i64 } },
+            doc! { "_id": "negative", "revision": 1_i64, "last_sequence": -1_i64, "payload": {} },
+            doc! { "_id": "no-revision", "last_sequence": 1_i64, "payload": {} },
+        ])
+        .await
+        .unwrap();
+    assert_eq!(views.load_meta("old").await.unwrap(), Some(ViewMeta::new("old".into(), 7, 3)));
+    assert!(matches!(views.load("old").await, Err(PersistenceError::Deserialization(_))));
+    for id in ["negative", "no-revision"] {
+        assert!(
+            matches!(views.load_meta(id).await, Err(PersistenceError::Deserialization(_))),
+            "{id}"
+        );
+    }
     mongo.close().await;
 }
 
@@ -255,7 +277,7 @@ async fn stress_concurrent_writers_of_one_mongo_document_converge() {
                 while let Some(result) = tasks.join_next().await {
                     result.unwrap().unwrap();
                 }
-                let stored = repository.load_stored(&id).await.unwrap().unwrap();
+                let stored = repository.load(&id).await.unwrap().unwrap();
                 let expected: Vec<_> = (1..=total).map(|sequence| (sequence, sequence as i32)).collect();
                 assert_eq!(
                     stored.view.history, expected,

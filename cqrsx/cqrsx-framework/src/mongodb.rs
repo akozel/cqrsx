@@ -113,8 +113,8 @@ pub(crate) mod test_support {
         fn event_type(&self) -> &'static str {
             "delta"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -412,11 +412,11 @@ mod tests {
 
     fn pool_size(value: Option<&str>) -> Result<NonZeroU32, SettingsError> {
         let lookup = |name: &str| {
-            (name == "ENCORE_MONGODB_POOL_SIZE")
+            (name == "TICKETING_MONGODB_POOL_SIZE")
                 .then(|| value.map(str::to_owned))
                 .flatten()
         };
-        Settings::from_lookup("ENCORE", lookup, &ApplicationDefaults::LIBRARY).map(|settings| settings.mongodb().pool_size())
+        Settings::from_lookup("TICKETING", lookup, &ApplicationDefaults::LIBRARY).map(|settings| settings.mongodb().pool_size())
     }
 
     #[test]
@@ -424,13 +424,13 @@ mod tests {
         assert_eq!(pool_size(None).unwrap(), DEFAULT_MONGODB_POOL_SIZE);
         assert_eq!(pool_size(Some("64")).unwrap().get(), 64);
         let error = pool_size(Some("0")).unwrap_err();
-        assert!(error.to_string().contains("ENCORE_MONGODB_POOL_SIZE"), "{error}");
+        assert!(error.to_string().contains("TICKETING_MONGODB_POOL_SIZE"), "{error}");
     }
 
     #[tokio::test]
     async fn the_mongo_plan_overrides_what_the_uri_says() {
-        let config = MongoDbSettings::new("mongodb://localhost:27018", NonZeroU32::new(12).unwrap(), "encore_read");
-        let plan = config.client_plan("encore-backend");
+        let config = MongoDbSettings::new("mongodb://localhost:27018", NonZeroU32::new(12).unwrap(), "ticketing_read");
+        let plan = config.client_plan("ticketing-example");
         let mut options = ClientOptions::parse(
             "mongodb://localhost:27018/?maxPoolSize=50&appName=other&connectTimeoutMS=100&serverSelectionTimeoutMS=100",
         )
@@ -448,14 +448,14 @@ mod tests {
                 Some(12),
                 Some(Duration::from_secs(3)),
                 Some(Duration::from_secs(3)),
-                Some("encore-backend")
+                Some("ticketing-example")
             )
         );
         assert_eq!(
             plan.description(),
             BTreeMap::from(
                 [
-                    ("mongodb.application_name", "encore-backend"),
+                    ("mongodb.application_name", "ticketing-example"),
                     ("mongodb.connect_timeout", "3 s"),
                     ("mongodb.max_pool_size", "12"),
                     ("mongodb.server_selection_timeout", "3 s"),
@@ -465,7 +465,7 @@ mod tests {
         );
         assert_eq!(
             (config.uri(), config.database()),
-            ("mongodb://localhost:27018", "encore_read")
+            ("mongodb://localhost:27018", "ticketing_read")
         );
     }
 }

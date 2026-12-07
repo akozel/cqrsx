@@ -24,13 +24,13 @@ use std::sync::Arc;
 ///
 /// ```
 /// use cqrsx_core::{
-///     task::Task,
+///     task::task,
 ///     worker::{TaskResult, context::TaskContext, handlers::TaskHandlers, task_handler},
 /// };
 /// use serde::{Deserialize, Serialize};
 /// use std::sync::Arc;
 ///
-/// #[derive(Serialize, Deserialize, Task)]
+/// #[derive(Serialize, Deserialize)]
 /// #[task(name = "send_e_ticket", version = 1)]
 /// struct SendETicket {
 ///     seat: String,
@@ -71,16 +71,6 @@ pub struct TaskHandlers {
 impl TaskHandlers {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// The handlers of `adapters` with `dependencies` already provided, to which more can still be registered: for an
-    /// assembly that gathered both from several modules, as `cqrsx-framework` does.
-    pub fn from_adapters(adapters: Vec<BoxedTaskAdapter>, dependencies: Dependencies) -> Self {
-        Self {
-            adapters,
-            dependencies,
-            ..Self::default()
-        }
     }
 
     /// `handler` for the tasks of its payload type `T`, decoded from JSON
@@ -164,8 +154,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "Recorded"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -327,29 +317,6 @@ mod tests {
             TaskDispatcherError::DuplicateFormat(TaskFormat::of::<Stamp>())
         );
         assert_eq!(refusal(TaskHandlers::new()), TaskDispatcherError::Empty);
-    }
-
-    #[tokio::test]
-    async fn assembled_handlers_are_built_with_the_dependencies_they_were_given() {
-        let adapters = vec![BoxedTaskAdapter::json::<Record, _>(RecordHandler)];
-        let dependencies = Dependencies::default().provide(Arc::new(String::from("module")));
-        let dispatcher = TaskHandlers::from_adapters(adapters, dependencies)
-            .executor::<Ledger, _>(Arc::new(Conflicting))
-            .build()
-            .unwrap();
-        let record = Record { ledger: "fox".into() };
-        assert_eq!(
-            dispatcher.dispatch(Arc::new(attempt(&record)), Duration::ZERO).await,
-            TaskResult::retry("module: conflict")
-        );
-        let adapters = vec![BoxedTaskAdapter::json::<Record, _>(RecordHandler)];
-        assert_eq!(
-            TaskHandlers::from_adapters(adapters, Dependencies::default()).build().err(),
-            Some(TaskDispatcherError::MissingDependency {
-                format: TaskFormat::of::<Record>(),
-                dependency: DependencyId::of::<String>().name(),
-            })
-        );
     }
 
     #[test]

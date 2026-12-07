@@ -1,0 +1,102 @@
+@import 'tailwindcss';
+
+/* The palette of the documentation site: the concert in indigo, a booking in green, a fan in yellow.
+   Light or dark by the system's setting. */
+:root {
+  color-scheme: light dark;
+  --bg: #f6f6f7;
+  --surface: #ffffff;
+  --line: #e2e2e3;
+  --ink: #2b2b30;
+  --ink-soft: #67676c;
+  --ink-faint: #a3a3a8;
+  --concert: #3451b2;
+  --concert-soft: #e6e9fb;
+  --booking: #18794e;
+  --booking-soft: #d3f0e1;
+  --fan: #8a5a00;
+  --fan-soft: #fbedc0;
+  --danger: #b8272c;
+  --danger-soft: #fbe2e4;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1b1b1f;
+    --surface: #202127;
+    --line: #33343b;
+    --ink: #dfdfd6;
+    --ink-soft: #98989f;
+    --ink-faint: #6a6a71;
+    --concert: #a8b1ff;
+    --concert-soft: #2b2f55;
+    --booking: #3dd68c;
+    --booking-soft: #17382b;
+    --fan: #f9b44e;
+    --fan-soft: #3f3214;
+    --danger: #f66f81;
+    --danger-soft: #45191f;
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-ink-faint: var(--ink-faint);
+  --color-concert: var(--concert);
+  --color-concert-soft: var(--concert-soft);
+  --color-booking: var(--booking);
+  --color-booking-soft: var(--booking-soft);
+  --color-fan: var(--fan);
+  --color-fan-soft: var(--fan-soft);
+  --color-danger: var(--danger);
+  --color-danger-soft: var(--danger-soft);
+}
+
+@theme {
+  /* A seat with a command on its way; a seat a rule has just refused; a seat that has just changed hands. */
+  --animate-waiting: waiting 0.9s ease-in-out infinite;
+  --animate-refused: refused 0.4s ease-in-out;
+  --animate-arrive: arrive 0.3s ease-out;
+
+  @keyframes waiting {
+    50% {
+      opacity: 0.45;
+      transform: scale(0.92);
+    }
+  }
+  @keyframes refused {
+    20%,
+    60% {
+      transform: translateX(-4px);
+    }
+    40%,
+    80% {
+      transform: translateX(4px);
+    }
+  }
+  @keyframes arrive {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+  }
+}
+
+html {
+  background: var(--bg);
+  color: var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

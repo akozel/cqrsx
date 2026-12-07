@@ -1,0 +1,68 @@
+[
+  {
+    "_id": {
+      "projection": "concert_halls",
+      "aggregate_type": "Concert"
+    },
+    "position": {
+      "$numberLong": "827"
+    },
+    "delivered": {
+      "$numberLong": "11"
+    },
+    "rebuild_requested": false,
+    "rebuild_pace_ms": {
+      "$numberLong": "0"
+    },
+    "rebuild_cursor": null,
+    "rebuilt": {
+      "$numberLong": "0"
+    },
+    "owner": null,
+    "lease_token": null,
+    "lease_until": null,
+    "failures": {
+      "$numberLong": "0"
+    },
+    "last_error": null,
+    "rebuild_keys": [],
+    "updated_at": {
+      "$date": {
+        "$numberLong": "1796522975096"
+      }
+    }
+  },
+  {
+    "_id": {
+      "projection": "fan_wallets",
+      "aggregate_type": "Fan"
+    },
+    "position": {
+      "$numberLong": "823"
+    },
+    "delivered": {
+      "$numberLong": "9"
+    },
+    "rebuild_requested": false,
+    "rebuild_pace_ms": {
+      "$numberLong": "0"
+    },
+    "rebuild_cursor": null,
+    "rebuilt": {
+      "$numberLong": "0"
+    },
+    "owner": null,
+    "lease_token": null,
+    "lease_until": null,
+    "failures": {
+      "$numberLong": "0"
+    },
+    "last_error": null,
+    "rebuild_keys": [],
+    "updated_at": {
+      "$date": {
+        "$numberLong": "1796522975094"
+      }
+    }
+  }
+]

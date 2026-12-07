@@ -26,8 +26,8 @@ use std::fmt;
 /// #     fn event_type(&self) -> &'static str {
 /// #         "SeatBooked"
 /// #     }
-/// #     fn event_version(&self) -> &'static str {
-/// #         "1.0"
+/// #     fn event_version(&self) -> i32 {
+/// #         1
 /// #     }
 /// # }
 /// # struct BookSeat {

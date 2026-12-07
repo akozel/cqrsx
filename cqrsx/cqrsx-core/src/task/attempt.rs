@@ -1,5 +1,5 @@
 //! Immutable handler-visible input without queue ownership credentials.
-use super::{move_labels, validate_metadata, validate_payload};
+use super::{validate_metadata, validate_payload};
 use crate::task::{Task, TaskValidationError, format::TaskFormat};
 use serde_json::Value;
 use uuid::Uuid;
@@ -37,16 +37,11 @@ impl TaskAttempt {
         })
     }
     /// The first claim of a new task carrying `payload` and `metadata`, with a random task ID;
-    /// for invoking task handlers outside the runtime, e.g. in their tests. The fields of `P::LABELS` move from the
-    /// payload to the metadata, as in a published task.
+    /// for invoking task handlers outside the runtime, e.g. in their tests.
     pub fn try_first<P: Task>(payload: &P, metadata: Value) -> Result<Self, TaskValidationError> {
         let format = TaskFormat::of::<P>();
         let payload = serde_json::to_value(payload).map_err(|_| TaskValidationError::Serialization)?;
-        let mut attempt = Self::try_new(Uuid::new_v4(), format, payload, metadata, 1)?;
-        if !P::LABELS.is_empty() {
-            move_labels(P::LABELS, &mut attempt.payload, &mut attempt.metadata);
-        }
-        Ok(attempt)
+        Self::try_new(Uuid::new_v4(), format, payload, metadata, 1)
     }
 
     /// Stable identity of the durable task across claims and redelivery.

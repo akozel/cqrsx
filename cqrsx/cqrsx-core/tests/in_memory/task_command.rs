@@ -17,7 +17,7 @@ use cqrsx_core::{
     },
     journal::{repository::EventRepository, serialized_event::SerializedEvent, store::EventSourcedStore},
     memory::event_repository::MemoryEventRepository,
-    task::{NewTask, Task, attempt::TaskAttempt, format::TaskFormat},
+    task::{NewTask, attempt::TaskAttempt, format::TaskFormat, task},
     worker::{
         TaskResult, adapter::boxed::BoxedTaskAdapter, context::TaskCommand, dispatcher::TaskDispatcher, handlers::TaskHandlers,
         task_handler,
@@ -41,8 +41,8 @@ impl Events for Booked {
     fn event_type(&self) -> &'static str {
         "booked"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -86,8 +86,8 @@ impl Events for Recorded {
     fn event_type(&self) -> &'static str {
         "recorded"
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -130,8 +130,8 @@ impl Events for MailboxEvent {
             Self::Delivered { .. } => "delivered",
         }
     }
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 
@@ -170,21 +170,21 @@ impl Aggregate for Mailbox {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "record_in_wallet", version = 1)]
 struct RecordInWallet {
     fan: String,
     ticket: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "notify", version = 1)]
 struct Notify {
     fan: String,
     ticket: String,
 }
 
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "mail_ticket", version = 1)]
 struct MailTicket {
     ticket: String,

@@ -39,7 +39,7 @@ impl AggregateStore<Ledger> for LostAcknowledgementStore {
 
     async fn commit(
         &self,
-        events: Vec<Delta>,
+        events: Vec<LedgerEvent>,
         context: Self::Context,
         stamp: EventStamp,
         tasks: &[cqrsx_core::task::NewTask],

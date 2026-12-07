@@ -1,6 +1,7 @@
 # Crates and their boundaries
 
-The library's workspace (`cqrsx/Cargo.toml`) has four crates; each demo project in `demo/` is a workspace of its own.
+The library's workspace (`cqrsx/Cargo.toml`) has four crates; the back-end of each demo project
+(`demo/<project>/back-end/`) is a workspace of its own.
 `cqrsx-macros`, `cqrsx-core` and `cqrsx-framework` are published on crates.io ([Publishing](#publishing)); `cqrsx-fixtures` is
 `publish = false`.
 
@@ -15,7 +16,7 @@ database drivers it asks for and no others.
 
 | Crate | Purpose | Knows | Must not know | Public surface |
 |---|---|---|---|---|
-| [`cqrsx-macros`](../cqrsx/cqrsx-macros/README.md) | the derives `Event`, `Events`, `Command`, `Decide`, `Task`, `Rejection` and the attribute `task_handler` | `syn`, `quote`; the paths of `::cqrsx_core` its expansions name | anything of `cqrsx-core` at compile time | no features; 6 derives, 1 attribute |
+| [`cqrsx-macros`](../cqrsx/cqrsx-macros/README.md) | the derives `Events`, `Command`, `Decide`, `Rejection` and the attributes `event`, `task`, `task_handler` | `syn`, `quote`; the paths of `::cqrsx_core` its expansions name | anything of `cqrsx-core` at compile time | no features; 4 derives, 3 attributes |
 | [`cqrsx-core`](../cqrsx/cqrsx-core/README.md) | the core: aggregates, command execution, reactions, projections and their processor, views, tasks and their runtime, the backend in memory and the test tools of an application | `cqrsx-macros` | a database, a store crate, the framework, the application | one feature, `test-utils` (the backend in memory and the test tools, for the tests of the other crates and of the application; the core's own tests always have it); about 145 public types |
 | [`cqrsx-framework`](../cqrsx/cqrsx-framework/README.md) | the assembly of an application from modules over the stores in PostgreSQL and MongoDB (its modules `postgres` and `mongodb`, behind features), its settings, its process | `cqrsx-core`; `sqlx`, `mongodb` and `axum` by feature | business rules; the logic of the components it assembles | six features: `event-store-postgres` (the default: the journal, the snapshots, the outbox and the task queue in PostgreSQL), `projections-postgres` (the views and their checkpoints in PostgreSQL), `projections-mongodb` (the same in MongoDB), `axum` (the HTTP API over axum), `operation-utils` (the operations that read without a bound or change the read side), `test-utils` (the framework in memory, `InMemory`, and the helpers of a test of it; enables `cqrsx-core/test-utils`); about 40 public types |
 | [`cqrsx-fixtures`](../cqrsx/cqrsx-fixtures/src/lib.rs) | test fixtures of the workspace: database containers on leased ports, captured logs, isolated test processes | `testcontainers`, `sqlx`, `mongodb`, `tracing` | `cqrsx-core` and the framework | no features; 2 public types, 4 functions |
@@ -32,17 +33,13 @@ checks the list against `cargo metadata`.
 ```text
 cqrsx-core -> cqrsx-core [dev; feature test-utils]
 cqrsx-core -> cqrsx-framework
-cqrsx-core -> encore-backend
-cqrsx-core -> encore-backend [dev; feature test-utils]
 cqrsx-core -> ticketing-example
 cqrsx-core -> ticketing-example [dev; feature test-utils]
 cqrsx-fixtures -> cqrsx-core [dev]
 cqrsx-fixtures -> cqrsx-framework [dev]
 cqrsx-framework -> cqrsx-framework [dev; no-default; feature test-utils]
-cqrsx-framework -> encore-backend [dev; feature projections-mongodb, axum, operation-utils, test-utils]
-cqrsx-framework -> encore-backend [feature projections-mongodb, axum, operation-utils]
 cqrsx-framework -> ticketing-example [dev; feature test-utils]
-cqrsx-framework -> ticketing-example [feature projections-mongodb, axum]
+cqrsx-framework -> ticketing-example [feature projections-mongodb, axum, operation-utils]
 cqrsx-macros -> cqrsx-core
 ```
 
@@ -63,9 +60,9 @@ cqrsx-macros -> cqrsx-core
   Logic placed in the framework would be missing for an application that assembles the core by hand. The stores are its
   modules behind features: a store module implements the ports of the core and reaches the builder only through its
   marker.
-- **The derive macros name only `::cqrsx_core`.** An expansion refers to the core's public items and to `cqrsx_core::__private`
+- **The macros name only `::cqrsx_core`.** An expansion refers to the core's public items and to `cqrsx_core::__private`
   (what the expansions need, not an API); the core names itself `cqrsx_core` (`extern crate self as cqrsx_core`) so its own code
-  uses the derives too. A macro crate cannot depend on the crate whose traits it implements.
+  uses the macros too. A macro crate cannot depend on the crate whose traits it implements.
 - **The test tools (`cqrsx_core::testing`) are written on the public API of the core.** A tool that needs a private part
   points at a gap in that API, which an application would meet as well; the review checks it, the compiler cannot. A
   failed check of a tool is a panic, which the modules of the tools allow for themselves.
@@ -73,9 +70,9 @@ cqrsx-macros -> cqrsx-core
   pool is made, the log lines to warm up) the caller passes in. So a crate uses the fixtures in its own unit tests
   without a second copy of its types in the test binary.
 - **No facades.** A type is imported from the module that defines it; there are no flattening re-exports, no
-  compatibility namespaces and no `pub use` of another crate's API, with one exception: each derive macro is
-  re-exported by the core next to the trait it implements (`cqrsx_core::domain::event::{Event, Events}`), so one `use`
-  brings both.
+  compatibility namespaces and no `pub use` of another crate's API, with one exception: each macro is
+  re-exported by the core next to the trait it implements (`cqrsx_core::domain::event::{Events, event}`), so one `use`
+  brings a trait and its derive, and an attribute comes from the module of its trait.
 - **A crate's documentation is one text.** `cqrsx-core`, `cqrsx-framework` and `cqrsx-macros` keep a `README.md`, which
   `lib.rs` includes as the crate's documentation; `cqrsx-fixtures` has a single `//!` in `lib.rs`. The rules of an
   application are in the [README of the core](../cqrsx/cqrsx-core/README.md), the components and the names in

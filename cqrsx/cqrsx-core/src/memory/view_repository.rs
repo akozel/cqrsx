@@ -122,11 +122,7 @@ where
     V: View<A>,
     A: Aggregate,
 {
-    async fn load(&self, view_id: &str) -> Result<Option<V>, PersistenceError> {
-        Ok(self.load_stored(view_id).await?.map(|stored| stored.view))
-    }
-
-    async fn load_stored(&self, view_id: &str) -> Result<Option<StoredView<V>>, PersistenceError> {
+    async fn load(&self, view_id: &str) -> Result<Option<StoredView<V>>, PersistenceError> {
         let Some(document) = self.documents().get(view_id).cloned() else {
             return Ok(None);
         };
@@ -168,6 +164,12 @@ where
 
     async fn range(&self, lower: &str, upper: &str) -> Result<Vec<StoredView<V>>, PersistenceError> {
         self.stored(|id| lower <= id && id < upper)
+    }
+
+    async fn load_meta(&self, view_id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+        let documents = self.documents();
+        let document = documents.get(view_id);
+        Ok(document.map(|document| ViewMeta::new(view_id.to_owned(), document.revision, document.last_sequence)))
     }
 }
 
@@ -213,13 +215,13 @@ mod tests {
             format!("{repository:?}"),
             "MemoryViewRepository { documents: Mutex { data: {}, poisoned: false, .. } }"
         );
-        assert_eq!(repository.load("a").await.unwrap(), None);
+        assert_eq!(repository.load("a").await.unwrap().map(|stored| stored.view), None);
         repository
             .update_view(Sequences(vec![1]), ViewMeta::new("a".into(), 0, 1))
             .await
             .unwrap();
         assert_eq!(
-            repository.load_stored("a").await.unwrap(),
+            repository.load("a").await.unwrap(),
             Some(StoredView {
                 id: "a".into(),
                 revision: 1,
@@ -245,7 +247,10 @@ mod tests {
             .update_view(Sequences(vec![1, 2]), ViewMeta::new("a".into(), 1, 2))
             .await
             .unwrap();
-        assert_eq!(repository.load("a").await.unwrap(), Some(Sequences(vec![1, 2])));
+        assert_eq!(
+            repository.load("a").await.unwrap().map(|stored| stored.view),
+            Some(Sequences(vec![1, 2]))
+        );
         assert_eq!(listed(&repository).await, [("a".into(), 2, 2, Sequences(vec![1, 2]))]);
     }
 
@@ -271,7 +276,7 @@ mod tests {
         };
         projection.handle("b", &[event]).await.unwrap();
         assert_eq!(
-            repository.load_stored("b").await.unwrap(),
+            repository.load("b").await.unwrap(),
             Some(StoredView {
                 id: "b".into(),
                 revision: 5,
@@ -327,6 +332,33 @@ mod tests {
                 view: Sequences(vec![1, 2, 3]),
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn the_meta_of_a_document_is_read_without_decoding_it() {
+        let repository = Repository::default();
+        assert_eq!(repository.load_meta("a").await.unwrap(), None);
+        repository.put("a", 3, 2, &Sequences(vec![1, 2])).unwrap();
+        assert_eq!(
+            repository.load_meta("a").await.unwrap(),
+            Some(ViewMeta::new("a".into(), 3, 2))
+        );
+        repository.documents().insert(
+            "other".into(),
+            Document {
+                revision: 5,
+                last_sequence: 4,
+                payload: serde_json::json!({ "sum": 4 }),
+            },
+        );
+        assert_eq!(
+            repository.load_meta("other").await.unwrap(),
+            Some(ViewMeta::new("other".into(), 5, 4))
+        );
+        assert!(matches!(
+            repository.load("other").await,
+            Err(PersistenceError::Deserialization(_))
+        ));
     }
 
     #[tokio::test]

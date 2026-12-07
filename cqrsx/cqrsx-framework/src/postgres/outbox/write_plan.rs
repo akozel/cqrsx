@@ -17,12 +17,14 @@ pub(super) enum SnapshotWrite {
     Insert {
         aggregate_id: String,
         payload: String,
+        format: String,
         revision: i64,
         last_sequence: i64,
     },
     Update {
         aggregate_id: String,
         payload: String,
+        format: String,
         revision: i64,
         last_sequence: i64,
     },
@@ -36,6 +38,7 @@ impl SnapshotWrite {
                 payload,
                 last_sequence,
                 revision,
+                format,
             }) => {
                 let revision = checked_bigint(revision)?;
                 let last_sequence = checked_bigint(last_sequence)?;
@@ -46,6 +49,7 @@ impl SnapshotWrite {
                     Self::Insert {
                         aggregate_id,
                         payload,
+                        format,
                         revision,
                         last_sequence,
                     }
@@ -53,6 +57,7 @@ impl SnapshotWrite {
                     Self::Update {
                         aggregate_id,
                         payload,
+                        format,
                         revision,
                         last_sequence,
                     }
@@ -63,8 +68,8 @@ impl SnapshotWrite {
     fn bind_count(&self) -> usize {
         match self {
             Self::None => 0,
-            Self::Insert { .. } => 5,
-            Self::Update { .. } => 6,
+            Self::Insert { .. } => 6,
+            Self::Update { .. } => 7,
         }
     }
 }
@@ -139,7 +144,7 @@ mod tests {
             sequence,
             aggregate_type: "test".into(),
             event_type: "recorded".into(),
-            event_version: "1".into(),
+            event_version: 1,
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now(),
@@ -161,6 +166,7 @@ mod tests {
                     payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 1,
+                    format: "v1|delta.1".into(),
                 }),
             ),
             (
@@ -170,6 +176,7 @@ mod tests {
                     payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 2,
+                    format: "v1|delta.1".into(),
                 }),
             ),
         ] {
@@ -193,6 +200,7 @@ mod tests {
                     payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 1,
+                    format: "v1|delta.1".into(),
                 }),
                 &[][..],
                 "a snapshot requires a committed domain event",
@@ -205,6 +213,7 @@ mod tests {
                     payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 0,
+                    format: "v1|delta.1".into(),
                 }),
                 &[][..],
                 "snapshot revision must be positive",
@@ -237,6 +246,7 @@ mod tests {
                     payload: json!({}).to_string(),
                     last_sequence: overflow,
                     revision: 1,
+                    format: "v1|delta.1".into(),
                 }),
             ),
             (
@@ -246,6 +256,7 @@ mod tests {
                     payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: overflow,
+                    format: "v1|delta.1".into(),
                 }),
             ),
         ] {
@@ -267,7 +278,7 @@ mod tests {
         assert!(matches!(validate_bind_count(5_957, 0), Err(PersistenceError::Unexpected(_))));
         assert!(validate_bind_count(usize::MAX, 0).is_err());
         // Snapshot binds count toward the same statement limit as the tasks.
-        for snapshot_binds in [5, 6] {
+        for snapshot_binds in [6, 7] {
             assert!(validate_bind_count(5_956, snapshot_binds).is_ok());
             assert!(validate_bind_count(5_957, snapshot_binds).is_err());
         }
@@ -288,8 +299,9 @@ mod tests {
                     payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 1,
+                    format: "v1|delta.1".into(),
                 }),
-                5,
+                6,
             ),
             (
                 Some(SerializedSnapshot {
@@ -297,8 +309,9 @@ mod tests {
                     payload: json!({}).to_string(),
                     last_sequence: 1,
                     revision: 2,
+                    format: "v1|delta.1".into(),
                 }),
-                6,
+                7,
             ),
         ] {
             let snapshot = SnapshotWrite::try_new(update.clone()).unwrap();

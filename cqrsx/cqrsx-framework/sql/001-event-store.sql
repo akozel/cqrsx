@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS events
     aggregate_id   text                         NOT NULL,
     sequence       bigint CHECK (sequence >= 0) NOT NULL,
     event_type     text                         NOT NULL,
-    event_version  text                         NOT NULL,
+    event_version  integer CHECK (event_version > 0) NOT NULL,
     -- The command that committed the event and the first command of its chain (equal for a command that starts one).
     command_id     uuid                         NOT NULL,
     correlation_id uuid                         NOT NULL,
@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS snapshots
     aggregate_id     text                                 NOT NULL,
     last_sequence    bigint CHECK (last_sequence >= 0)    NOT NULL,
     revision         bigint CHECK (revision >= 0)         NOT NULL,
+    format           text                                 NOT NULL,
     payload          json                                 NOT NULL,
     PRIMARY KEY (aggregate_type, aggregate_id, last_sequence)
 );

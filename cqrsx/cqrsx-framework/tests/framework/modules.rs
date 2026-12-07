@@ -1,5 +1,5 @@
 //! The modules of the framework's tests: a box office whose bookings go into the fans' wallets by a step of a chain, whose
-//! recorded tickets are mailed through a dependency, with a view of the halls; written with the derive macros.
+//! recorded tickets are mailed through a dependency, with a view of the halls; written with the macros.
 use cqrsx_core::{
     command::{
         CommandError,
@@ -8,13 +8,13 @@ use cqrsx_core::{
     domain::{
         aggregate::Aggregate,
         command::{Command, Decide},
-        event::{Event, EventEnvelope, Events},
+        event::{EventEnvelope, Events, event},
         rejection::Rejection,
     },
     reactions::{Decided, Reactions, Then},
     task::{
-        Task,
         policy::{RetryPause, TaskPolicy},
+        task,
     },
     view::View,
     worker::{TaskResult, context::TaskCommand, task_handler},
@@ -37,12 +37,31 @@ pub(crate) struct Show {
     pub(crate) seats: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-#[event(name = "seat_booked", version = "1")]
+/// The booking as the box office first stored it: the fan under `holder`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[event(name = "seat_booked", version = 1)]
+pub(crate) struct SeatBookedV1 {
+    pub(crate) seat: String,
+    pub(crate) holder: String,
+    pub(crate) booking_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[event(name = "seat_booked", version = 2, previous = SeatBookedV1)]
 pub(crate) struct SeatBooked {
     pub(crate) seat: String,
     pub(crate) fan: String,
     pub(crate) booking_id: Uuid,
+}
+
+impl From<SeatBookedV1> for SeatBooked {
+    fn from(first: SeatBookedV1) -> Self {
+        Self {
+            seat: first.seat,
+            fan: first.holder,
+            booking_id: first.booking_id,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Events)]
@@ -54,7 +73,6 @@ pub(crate) enum ShowEvent {
 #[derive(Clone, Debug, Command)]
 pub(crate) struct BookSeat {
     pub(crate) seat: String,
-    #[label]
     pub(crate) fan: String,
     pub(crate) booking_id: Uuid,
 }
@@ -108,8 +126,8 @@ pub(crate) struct Wallet {
     pub(crate) tickets: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Event)]
-#[event(name = "ticket_recorded", version = "1")]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[event(name = "ticket_recorded", version = 1)]
 pub(crate) struct TicketRecorded {
     pub(crate) seat: String,
 }
@@ -152,11 +170,11 @@ impl Decide<Wallet> for Record {
     }
 }
 
-/// A recorded ticket is mailed to its fan.
+/// A recorded ticket is mailed to its fan; the metadata of the task names the template of the letter.
 impl Reactions for Wallet {
     fn react(decided: &Decided<'_, Self>, then: &mut Then) {
         match decided.event {
-            WalletEvent::TicketRecorded(recorded) => then.task(MailTicket {
+            WalletEvent::TicketRecorded(recorded) => then.with_metadata([("template", "ticket")]).task(MailTicket {
                 to: decided.aggregate_id.clone(),
                 seat: recorded.seat.clone(),
             }),
@@ -165,7 +183,7 @@ impl Reactions for Wallet {
 }
 
 /// The step of the chain: the ticket goes into the fan's wallet.
-#[derive(Debug, Serialize, Deserialize, Task)]
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "record_ticket", version = 1)]
 pub(crate) struct RecordTicket {
     pub(crate) fan: String,
@@ -178,11 +196,10 @@ pub(crate) async fn record_ticket(task: RecordTicket, command: TaskCommand) -> T
     command.execute::<Wallet>(&task.fan, Record { seat: task.seat }).await.into()
 }
 
-/// The e-mail of a ticket, to the fan its label names.
-#[derive(Debug, Serialize, Deserialize, Task)]
+/// The e-mail of a ticket to a fan.
+#[derive(Debug, Serialize, Deserialize)]
 #[task(name = "mail_ticket", version = 1)]
 pub(crate) struct MailTicket {
-    #[label]
     pub(crate) to: String,
     pub(crate) seat: String,
 }
@@ -372,6 +389,7 @@ pub(crate) async fn repeat_a_booking_older_than_the_snapshot_and_find_the_halls_
 pub(crate) struct TaskRow {
     pub(crate) task_type: String,
     pub(crate) id: Uuid,
+    pub(crate) payload: serde_json::Value,
     pub(crate) metadata: serde_json::Value,
 }
 
@@ -390,7 +408,7 @@ pub(crate) fn walk_the_chain_from_the_mail_to_the_booking(tasks: &[TaskRow], eve
     let id_of = |metadata: &serde_json::Value, key: &str| -> Uuid { metadata[key].as_str().unwrap().parse().unwrap() };
     let mails: Vec<_> = tasks
         .iter()
-        .filter(|task| task.task_type == "mail_ticket" && task.metadata["to"] == "fox")
+        .filter(|task| task.task_type == "mail_ticket" && task.payload["to"] == "fox")
         .collect();
     let [mail] = &mails[..] else {
         panic!("one e-mail to fox");

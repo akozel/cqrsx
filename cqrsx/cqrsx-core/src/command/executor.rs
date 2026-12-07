@@ -80,8 +80,8 @@ impl<A: Aggregate + 'static, S: AggregateStore<A>> StoreCommandExecutor<A, S> {
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Clone)]
@@ -193,8 +193,8 @@ where
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Clone)]
@@ -284,8 +284,8 @@ where
     /// #     fn event_type(&self) -> &'static str {
     /// #         "SeatBooked"
     /// #     }
-    /// #     fn event_version(&self) -> &'static str {
-    /// #         "1.0"
+    /// #     fn event_version(&self) -> i32 {
+    /// #         1
     /// #     }
     /// # }
     /// # #[derive(Clone)]
@@ -458,8 +458,8 @@ mod tests {
     };
 
     use crate::domain::command::Decide;
-    use crate::domain::event::EventEnvelope;
     use crate::domain::event::Events;
+    use crate::domain::event::{DecodeError, EventEnvelope};
     use crate::journal::AggregateContext;
     use serde::{Deserialize, Serialize};
 
@@ -499,8 +499,8 @@ mod tests {
             "recorded"
         }
 
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -1218,6 +1218,66 @@ mod tests {
             assert!(log.contains(category));
         }
         assert!(!log.contains("private_"));
+    }
+
+    async fn log_of_a_command_that_cannot_load(load_error: fn() -> PersistenceError) -> String {
+        let (result, log) = crate::diagnostics::test_support::capture(async {
+            dummy_executor(DummyStore::failing(load_error), 3)
+                .execute(
+                    &"private_id@example.com".into(),
+                    CommandId::generate(),
+                    DummyCommand::Record("private_command".into()),
+                )
+                .await
+        })
+        .await;
+        assert_eq!(result, Err(CommandError::Unavailable));
+        log
+    }
+
+    #[tokio::test]
+    async fn a_format_newer_than_the_code_is_logged_once_with_the_format() {
+        let log = log_of_a_command_that_cannot_load(|| {
+            PersistenceError::Deserialization(Box::new(DecodeError::UnknownFormat {
+                event_type: "seat.booked".into(),
+                event_version: 3,
+            }))
+        })
+        .await;
+        assert_eq!(log.lines().count(), 1, "{log}");
+        for field in [
+            "command execution failed",
+            "aggregate_type=\"dummy\"",
+            "category=\"deserialization\"",
+            "decode=\"unknown_format\"",
+            "event_type=\"seat.booked\"",
+            "event_version=3",
+        ] {
+            assert!(log.contains(field), "missing {field}: {log}");
+        }
+        assert!(!log.contains("private_"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn a_payload_that_does_not_decode_is_logged_without_its_text() {
+        let log = log_of_a_command_that_cannot_load(|| {
+            let source = serde_json::from_str::<u8>("\"private_value\"").unwrap_err();
+            assert!(
+                source.to_string().contains("private_value"),
+                "the text of serde holds the payload"
+            );
+            PersistenceError::Deserialization(Box::new(DecodeError::Payload {
+                event_type: "seat".into(),
+                event_version: 1,
+                source,
+            }))
+        })
+        .await;
+        assert_eq!(log.lines().count(), 1, "{log}");
+        for field in ["decode=\"payload\"", "event_type=\"seat\"", "event_version=1"] {
+            assert!(log.contains(field), "missing {field}: {log}");
+        }
+        assert!(!log.contains("private_") && !log.contains("invalid type"), "{log}");
     }
 
     /// The state a duplicate found in the loaded events leaves: the store was loaded once and never asked, however many
@@ -1952,8 +2012,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "added"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 

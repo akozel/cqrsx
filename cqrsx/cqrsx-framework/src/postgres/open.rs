@@ -135,7 +135,10 @@ pub(crate) const JOURNAL_TABLES: [(&str, &str); 3] = [
         "aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, recorded_at, payload, \
          metadata, tx",
     ),
-    ("snapshots", "aggregate_type, aggregate_id, last_sequence, revision, payload"),
+    (
+        "snapshots",
+        "aggregate_type, aggregate_id, last_sequence, revision, format, payload",
+    ),
     (
         "transactional_outbox",
         "id, aggregate_type, aggregate_id, aggregate_sequence, task_type, task_version, payload, metadata, status, \
@@ -295,6 +298,22 @@ mod tests {
             assert!(lacking.to_string().contains("last_sequence"), "{lacking}");
             assert_eq!(lacking.cause(), FailureCause::Configuration);
         }
+        // A journal of a schema without the format of a snapshot is refused, naming the column.
+        sqlx::raw_sql("ALTER TABLE snapshots DROP COLUMN format")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let lacking = probe(&database.pool, &[JOURNAL_TABLES[1]]).await.unwrap_err();
+        assert!(lacking.to_string().contains("format"), "{lacking}");
+        assert!(
+            matches!(lacking, PostgresOpenError::Schema { table: "snapshots", .. }),
+            "{lacking:?}"
+        );
+        assert_eq!(lacking.cause(), FailureCause::Configuration);
+        sqlx::raw_sql("ALTER TABLE snapshots ADD COLUMN format text NOT NULL DEFAULT ''")
+            .execute(&database.pool)
+            .await
+            .unwrap();
         sqlx::raw_sql("DROP TABLE transactional_outbox")
             .execute(&database.pool)
             .await

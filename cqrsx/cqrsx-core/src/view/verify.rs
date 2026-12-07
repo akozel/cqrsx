@@ -16,7 +16,7 @@
 //! # pub struct Counted;
 //! # impl Events for Counted {
 //! #     fn event_type(&self) -> &'static str { "counted" }
-//! #     fn event_version(&self) -> &'static str { "1" }
+//! #     fn event_version(&self) -> i32 { 1 }
 //! # }
 //! # #[derive(Debug, thiserror::Error)]
 //! # #[error("never")]
@@ -221,8 +221,8 @@ mod tests {
         fn event_type(&self) -> &'static str {
             "added"
         }
-        fn event_version(&self) -> &'static str {
-            "1"
+        fn event_version(&self) -> i32 {
+            1
         }
     }
 
@@ -384,11 +384,8 @@ mod tests {
     }
 
     impl ViewRepository<Total, Counter> for CommitAfterListing {
-        async fn load(&self, id: &str) -> Result<Option<Total>, PersistenceError> {
+        async fn load(&self, id: &str) -> Result<Option<StoredView<Total>>, PersistenceError> {
             self.documents.load(id).await
-        }
-        async fn load_stored(&self, id: &str) -> Result<Option<StoredView<Total>>, PersistenceError> {
-            self.documents.load_stored(id).await
         }
         async fn update_view(&self, view: Total, context: ViewMeta) -> Result<(), PersistenceError> {
             self.documents.update_view(view, context).await
@@ -403,6 +400,9 @@ mod tests {
         }
         async fn range(&self, lower: &str, upper: &str) -> Result<Vec<StoredView<Total>>, PersistenceError> {
             self.documents.range(lower, upper).await
+        }
+        async fn load_meta(&self, id: &str) -> Result<Option<ViewMeta>, PersistenceError> {
+            self.documents.load_meta(id).await
         }
     }
 
@@ -434,7 +434,7 @@ mod tests {
             sequence: 1,
             aggregate_type: Counter::TYPE.into(),
             event_type: "added".into(),
-            event_version: "1".into(),
+            event_version: 1,
             command_id: CommandId::generate(),
             correlation_id: CommandId::generate(),
             recorded_at: Utc::now().trunc_subsecs(6),
@@ -447,5 +447,107 @@ mod tests {
             .unwrap_err();
         assert!(!error.to_string().is_empty());
         assert!(matches!(error, PersistenceError::Deserialization(_)));
+    }
+
+    /// The amount as the aggregate first stored it: whole units.
+    #[derive(Debug, Clone, PartialEq, Deserialize)]
+    #[crate::domain::event::event(name = "tallied", version = 1)]
+    struct TalliedV1 {
+        amount: i64,
+    }
+
+    /// The amount in hundredths, the current version.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[crate::domain::event::event(name = "tallied", version = 2, previous = TalliedV1)]
+    struct Tallied {
+        hundredths: i64,
+    }
+
+    impl From<TalliedV1> for Tallied {
+        fn from(v1: TalliedV1) -> Self {
+            Self {
+                hundredths: v1.amount * 100,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, crate::domain::event::Events)]
+    enum TallyEvent {
+        Tallied(Tallied),
+    }
+
+    #[derive(Debug, Default, Clone, Serialize, Deserialize)]
+    struct Tally;
+
+    impl Aggregate for Tally {
+        const TYPE: &'static str = "tally";
+        type Id = String;
+        type Command = ();
+        type Event = TallyEvent;
+        type Rejection = Never;
+        type Rules = ();
+        fn apply(&mut self, _: TallyEvent) {}
+    }
+
+    impl Decide<Tally> for () {
+        fn decide(self, _: &Tally, _: &()) -> Result<TallyEvent, Never> {
+            Ok(TallyEvent::Tallied(Tallied { hundredths: 0 }))
+        }
+    }
+
+    #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+    struct Hundredths {
+        sum: i64,
+    }
+
+    impl View<Tally> for Hundredths {
+        const NAME: &'static str = "hundredths";
+        fn apply(&mut self, event: &EventEnvelope<Tally>) {
+            let TallyEvent::Tallied(Tallied { hundredths }) = &event.payload;
+            self.sum += hundredths;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_history_with_an_event_of_an_older_version_verifies_as_the_current_one() {
+        let journal = MemoryEventRepository::default();
+        let old = SerializedEvent {
+            aggregate_id: "t-1".into(),
+            sequence: 1,
+            aggregate_type: Tally::TYPE.into(),
+            event_type: "tallied".into(),
+            event_version: 1,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
+            payload: serde_json::json!({ "amount": 2 }).to_string(),
+            metadata: serde_json::json!({}).to_string(),
+        };
+        let current = SerializedEvent::try_from(&EventEnvelope::<Tally> {
+            aggregate_id: "t-1".into(),
+            sequence: 2,
+            command_id: CommandId::generate(),
+            correlation_id: CommandId::generate(),
+            recorded_at: Utc::now().trunc_subsecs(6),
+            payload: TallyEvent::Tallied(Tallied { hundredths: 300 }),
+            metadata: Default::default(),
+        })
+        .unwrap();
+        assert_eq!(current.event_version, 2);
+        journal.persist::<Tally>(&[old], None).await.unwrap();
+        journal.persist::<Tally>(&[current], None).await.unwrap();
+        // The document is built from the events of the current version: 200 from the old one, 300 from the new.
+        let documents = MemoryViewRepository::<Hundredths, Tally>::default();
+        documents.put("t-1", 1, 2, &Hundredths { sum: 500 }).unwrap();
+        let verification = super::verify::<Hundredths, Tally>(&journal, &documents).await.unwrap();
+        assert_eq!(
+            verification,
+            Verification {
+                checked: 1,
+                behind_documents: 0,
+                behind_events: 0,
+                differences: vec![]
+            }
+        );
     }
 }

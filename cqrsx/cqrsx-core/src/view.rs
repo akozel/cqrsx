@@ -1,14 +1,12 @@
-//! Read models: the [`View`] contract, the type of the observer of a view's persistence errors, and the submodules
-//! that keep views up to date ([`projection`]), store them ([`repository`]) and check them ([`verify`]). The
-//! checkpoint key of a view, [`CheckpointKey::of`], is also defined here, so that `projection::checkpoint` does not
-//! name views.
+//! Read models: the [`View`] contract and the submodules that keep views up to date ([`projection`]), store them
+//! ([`repository`]) and check them ([`verify`]). The checkpoint key of a view, [`CheckpointKey::of`], is also defined
+//! here, so that `projection::checkpoint` does not name views.
 pub mod projection;
 pub mod repository;
 pub mod verify;
 
 use crate::{
     domain::{aggregate::Aggregate, event::EventEnvelope},
-    journal::PersistenceError,
     projection::checkpoint::CheckpointKey,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -29,31 +27,6 @@ pub trait View<A: Aggregate>: Debug + Default + Serialize + DeserializeOwned + S
     /// Folds one event of the aggregate into the document.
     fn apply(&mut self, event: &EventEnvelope<A>);
 }
-
-/// Observes persistence errors from projection reads and event handling.
-///
-/// Borrows the original error while preserving ownership and the result for its caller.
-///
-/// The observer does not recover, suppress or replace the failure.
-///
-/// ```
-/// use cqrsx_core::{journal::PersistenceError, view::PersistenceErrorObserver};
-/// use std::sync::{
-///     Arc,
-///     atomic::{AtomicUsize, Ordering},
-/// };
-///
-/// // Counts the failures, e.g. for a metric.
-/// let failures = Arc::new(AtomicUsize::new(0));
-/// let counted = Arc::clone(&failures);
-/// let observer: Box<PersistenceErrorObserver> = Box::new(move |_error: &PersistenceError| {
-///     counted.fetch_add(1, Ordering::Relaxed);
-/// });
-///
-/// observer(&PersistenceError::Conflict);
-/// assert_eq!(failures.load(Ordering::Relaxed), 1);
-/// ```
-pub type PersistenceErrorObserver = dyn Fn(&PersistenceError) + Send + Sync + 'static;
 
 impl CheckpointKey {
     /// The row of the projection of the view `V` over the journal of `A`: the view's name and the aggregate's type.

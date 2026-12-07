@@ -99,7 +99,7 @@ pub(super) fn event(id: &str, sequence: usize) -> SerializedEvent {
         sequence,
         aggregate_type: TestAggregate::TYPE.to_owned(),
         event_type: payload.event_type().to_owned(),
-        event_version: "1".to_owned(),
+        event_version: 1,
         command_id: CommandId::generate(),
         correlation_id: CommandId::generate(),
         recorded_at: Utc::now().trunc_subsecs(6),
@@ -121,8 +121,8 @@ impl Events for TestEvent {
         "recorded"
     }
 
-    fn event_version(&self) -> &'static str {
-        "1"
+    fn event_version(&self) -> i32 {
+        1
     }
 }
 

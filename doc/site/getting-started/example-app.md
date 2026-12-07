@@ -9,7 +9,7 @@ The rest of the book builds one application: the **box office** of a small conce
 adds one part of it, in real code you can download: `demo/ticketing-example`. Its business fits on one
 figure.
 
-The **hall** has five rows of eight seats: row A costs 120, rows B and C 80, rows D and E 50. An organiser
+The **hall** has five rows of eight seats: row A costs 120, rows B and C 80, rows D and E 50.90. An organiser
 **announces** a concert; a fan **books** a seat or **cancels** a booking. The **concert** keeps the rules
 of all three actions and may refuse any of them.
 

@@ -1,0 +1,58 @@
+---
+aside: false
+pageClass: wide
+---
+
+# What a version does not do
+
+::: warning Draft
+A draft of the chapter on event versions: how the engine behaves when an event changes, and why.
+:::
+
+A version turns one stored event into one current event, using only that event and its envelope. Every change of an
+application lands somewhere in this table. The middle column is what the application writes for the change; the last
+column is what notices when the application forgets it or gets it wrong.
+
+| The change | What the application writes | What notices a mistake |
+|---|---|---|
+| A field is renamed, retyped or made required | a new version and its step | a sample and the check, if the version is forgotten: old rows no longer parse (`payload`); the compiler, if the step is |
+| **A field changes meaning, same shape**: units, sign, time zone | a new version and its step | **nothing**: the old events parse, the samples pass |
+| A new field with a default | no version and `#[serde(default)]`, only if old nodes may ignore the field | nothing: an old node drops the field and decides without it |
+| A field is removed | no version | an old node, at the first new event: the field it requires is missing (`payload`) |
+| An event type is renamed | a new version under the new name; the old version keeps the old name | the check: the rows of the old name are unread (`unknown_format`) |
+| A new event type | a variant of version 1 | the engine: old nodes refuse it wherever it lies |
+| An event is no longer written | its variant and its `apply` stay for good | the check, if the variant is removed (`unknown_format`) |
+| A step was wrong and is corrected | the fix, a raised `STATE_VERSION`, a rebuild of the views | the sample of the state |
+| The state's type or `apply` | a raised `STATE_VERSION` | the sample of the state |
+| A value type parses more strictly | not allowed: a value type may accept more values, never fewer | the check: old rows fail (`payload`) |
+| A view's shape or `apply` | a new name; a field next to the old one, then a rebuild; or a rebuild and `verify` | the view's failure, for a shape; nothing, for a meaning |
+| A task's payload | a new task version, with the old handler kept | nothing: a task without a handler waits in silence |
+
+A new field with a default is safe only when code that ignores the field still decides right. For example, a
+`discount` that changes what a seat costs is not such a field.
+
+Some changes are made with new events, never with a version:
+
+- **One event into several, or several into one.** The old type stays, the new events are written from the release
+  on, and `apply` reads both.
+- **A value that depends on other events of the aggregate.** `apply` and the fold of a view have the state for it;
+  a step sees one event only.
+- **An event that moves to another aggregate, id or `Aggregate::TYPE`.** The journal is never rewritten.
+
+## What is not promised
+
+- **No compatibility forward.** After the first event of a new version or type, the release cannot be rolled back
+  for the aggregates that hold one.
+- **No release without a stop** of the old nodes for such a change.
+- **No step that refuses.** A step cannot reject a stored value.
+- **No quarantine** of a row that no build reads.
+- **No check at start-up.** The release runs the check of the journal itself.
+- **No format on a view.** A document does not say which code wrote it, so a changed view is noticed only when it
+  fails to decode.
+- **A whole history in memory.** A replay after a release holds all the events of one aggregate at once.
+- **Formats only with the engine's own parts.**
+  - A custom `AggregateStore` writes no format on its snapshots unless it builds one itself.
+  - An enum of events written by hand that lists no formats (`FORMATS`) has only the first half of a snapshot's
+    format checked.
+
+Rules 19–25 of `.claude/rules/cqrsx-application.md`; guarantees G-40 to G-43 of `doc/guarantees.md`.

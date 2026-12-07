@@ -1,20 +1,18 @@
-//! The operations of the feature `operation-utils`: what changes the read side or reads without a bound, and the
-//! mechanism that runs tasks. Their criterion, and what stays public without the feature, is the API rule of the
-//! framework in [`doc/components.md`](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules).
+//! The operations of the feature `operation-utils`: what changes the read side or reads without a bound. Their
+//! criterion, and what stays public without the feature, is the API rule of the framework in [`doc/components.md`](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules).
 use crate::{
     Cqrsx,
     views::{CheckpointFuture, JournalTotals, PersistenceFuture, RegisteredView, ViewQuery, Views, ViewsError},
 };
 use cqrsx_core::{
     domain::{aggregate::Aggregate, event::EventEnvelope},
-    journal::{PersistenceError, feed::Position, repository::EventRepository},
+    journal::{PersistenceError, check::JournalCheck, repository::EventRepository},
     projection::checkpoint::{CheckpointKey, CheckpointStore, RebuildReply},
     view::{
         View,
         repository::ViewRepository,
         verify::{Verification, verify},
     },
-    worker::{adapter::boxed::BoxedTaskAdapter, dispatcher::TaskDispatcher},
 };
 use std::{fmt::Display, future::Future, time::Duration};
 
@@ -69,17 +67,46 @@ where
     }
 }
 
-impl Cqrsx {
-    /// The task handlers of every module in one dispatcher, with their dependencies and the executors of every
-    /// aggregate type; `None` without a task type.
-    pub fn dispatcher(&self) -> Option<&TaskDispatcher<BoxedTaskAdapter>> {
-        self.dispatcher.as_deref()
-    }
+/// The check of the journal of one aggregate type, its type erased: what an aggregate or a view of a module gives the
+/// framework so that [`Cqrsx::check_journals`] names every type once.
+#[derive(Clone, Copy)]
+pub(crate) struct JournalChecker {
+    pub(crate) aggregate_type: &'static str,
+    check: for<'a> fn(&'a Cqrsx) -> PersistenceFuture<'a, JournalCheck>,
+}
 
+impl JournalChecker {
+    /// The check of the journal of `A`.
+    pub(crate) fn of<A: Aggregate + 'static>() -> Self {
+        Self {
+            aggregate_type: A::TYPE,
+            check: |cqrsx| Box::pin(cqrsx.check_journal::<A>()),
+        }
+    }
+}
+
+impl Cqrsx {
     /// The committed events of the aggregate `id` of type `A`, from its journal alone, without a snapshot (on
     /// PostgreSQL through the pool of whole-history reads, without a statement timeout).
     pub async fn history<A: Aggregate>(&self, id: &A::Id) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
         self.stores.history::<A>(&id.to_string()).await
+    }
+
+    /// Whether this build reads the journal of `A`: every event of the type decoded once, on PostgreSQL through the
+    /// pool of whole-history reads, without a statement timeout. For a release pipeline: before a deploy by the new
+    /// build, before a rollback by the old one.
+    pub async fn check_journal<A: Aggregate>(&self) -> Result<JournalCheck, PersistenceError> {
+        self.stores.check_journal::<A>().await
+    }
+
+    /// The check of the journal of every aggregate type the build names, each once, in the order of
+    /// their registration: the aggregates of the modules and the aggregates of their views.
+    pub async fn check_journals(&self) -> Result<Vec<JournalCheck>, PersistenceError> {
+        let mut checks = Vec::with_capacity(self.journal_checkers.len());
+        for checker in &self.journal_checkers {
+            checks.push((checker.check)(self).await?);
+        }
+        Ok(checks)
     }
 }
 
@@ -108,14 +135,6 @@ impl Views<'_> {
     /// Every document of the view `name` against the fold of the part of its history it applied (D-20).
     pub async fn verify(&self, name: &str) -> Result<Verification, ViewsError> {
         Ok(self.cqrsx.views.maintained(name)?.verify().await?)
-    }
-
-    /// The events of `aggregate_type` above `after`, counted up to `cap`: how far a view of the type whose checkpoint
-    /// stands at `after` is behind.
-    pub async fn count_after(&self, aggregate_type: &str, after: Position, cap: u64) -> Result<u64, ViewsError> {
-        let view = self.cqrsx.views.iter().find(|view| view.aggregate_type() == aggregate_type);
-        let view = view.ok_or_else(|| ViewsError::UnknownAggregateType(aggregate_type.to_owned()))?;
-        Ok(view.count_after(after, cap).await?)
     }
 
     /// The size of the journals of the views' aggregate types: their events and aggregates, each type once.
@@ -218,21 +237,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_views_count_their_journal_and_its_size() {
+    async fn the_views_count_the_size_of_their_journals() {
         let (cqrsx, _) = framework().await;
         book_every(&cqrsx, &[("s-1", "A1", "fox"), ("s-1", "A2", "panda"), ("s-2", "A1", "fox")]).await;
         let views = cqrsx.views();
-        assert_eq!(views.count_after("show", Position::START, 10).await.unwrap(), 3);
-        assert_eq!(
-            views.count_after("show", Position::START, 2).await.unwrap(),
-            2,
-            "up to the cap"
-        );
-        assert_eq!(views.count_after("wallet", Position::START, 10).await.unwrap(), 0);
-        assert_eq!(
-            views.count_after("seat", Position::START, 10).await.unwrap_err().to_string(),
-            "no view of the aggregate type `seat` is registered"
-        );
         assert_eq!(
             views.totals().await.unwrap(),
             JournalTotals {
@@ -274,7 +282,7 @@ mod tests {
             .view::<Seats, Show>())
     }
 
-    /// Two views of one aggregate type: `totals` reads the journal of the type once, `count_after` asks the first view.
+    /// Two views of one aggregate type: `totals` reads the journal of the type once.
     #[tokio::test]
     async fn two_views_over_one_aggregate_type_count_its_journal_once() {
         let cqrsx = memory_builder().module(shows_with_two_views).build().await.unwrap();
@@ -288,6 +296,5 @@ mod tests {
             },
             "the shows once, not once per view"
         );
-        assert_eq!(views.count_after("show", Position::START, 10).await.unwrap(), 3);
     }
 }

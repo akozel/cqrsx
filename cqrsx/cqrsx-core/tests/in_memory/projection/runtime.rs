@@ -47,7 +47,7 @@ async fn applied(views: &Views, key: &str, events: usize) {
             .load(key)
             .await
             .unwrap()
-            .is_some_and(|view| view.history.len() == events)
+            .is_some_and(|stored| stored.view.history.len() == events)
         {
             return;
         }

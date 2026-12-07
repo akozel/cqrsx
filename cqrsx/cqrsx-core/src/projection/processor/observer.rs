@@ -1,7 +1,7 @@
 //! What a projection processor reports while it runs: for status pages, event feeds and tests. Every
 //! method has an empty body, so an observer implements what it needs. Reports with borrowed strings come
 //! by reference, the small `Copy` events by value.
-use crate::journal::feed::Position;
+use crate::{domain::event::EventFormat, journal::feed::Position};
 use std::{fmt, time::Duration};
 
 /// Observes one processor. Called on the processor's task, so an observer returns quickly and never
@@ -70,6 +70,9 @@ pub struct Failed<'a> {
     pub handler: &'a str,
     /// What kind of error failed the round; never its message.
     pub category: FailureCategory,
+    /// The stored format the journal could not decode and the word of the failure
+    /// ([`DecodeError::kind`](crate::domain::event::DecodeError::kind)); `None` for every other failure.
+    pub unread: Option<(EventFormat<'a>, &'static str)>,
     /// Where the processor stands: the page's position for a handler failure, the checkpoint otherwise.
     pub position: Position,
     /// Failed rounds in a row, this one included.
@@ -204,6 +207,7 @@ mod tests {
             aggregate_id: None,
             handler: "journal",
             category: FailureCategory::Connection,
+            unread: None,
             position: Position::START,
             failures: 1,
         });

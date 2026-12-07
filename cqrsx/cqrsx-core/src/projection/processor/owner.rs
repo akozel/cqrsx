@@ -7,7 +7,8 @@
 //! moves the checkpoint to the last transaction before the failure, records the failure, clears the window
 //! and reads again from the checkpoint after a pause (repeats are skipped by the contiguity rule). A document
 //! that refuses an event as a gap is healed in place: a rebuild of its key is queued behind the failed job,
-//! and the page waits for the rebuild's receipt as for the job's.
+//! and the page waits for the rebuild's receipt as for the job's. A failure to decode gives the row back for the pause
+//! instead of keeping it: another node, whose code reads the event, may take it meanwhile.
 use super::{
     Operation, ProcessorContext,
     delivery::{DeliveryError, DeliverySlot, Done},
@@ -15,8 +16,11 @@ use super::{
     observer::{Advanced, Applied, Failed, FailureCategory, RebuildPhase, RebuildReason, Rebuilt, Waiting},
 };
 use crate::{
-    diagnostics,
-    domain::{aggregate::Aggregate, event::EventEnvelope},
+    diagnostics::{self, safe_type},
+    domain::{
+        aggregate::Aggregate,
+        event::{EventEnvelope, EventFormat},
+    },
     journal::{PersistenceError, feed::Position, repository::EventRepository},
     projection::checkpoint::{CheckpointStore, Claimed, LeaseToken},
 };
@@ -38,12 +42,19 @@ pub(super) enum Exit {
     Lost,
     /// The processor was stopped: the row was released.
     Stopped,
+    /// The owner could not decode what it read and gave the row back: it claims again after `pause`, and a node
+    /// that can decode claims in between.
+    Yielded { pause: Duration },
 }
 
 /// Why a step ended early.
 enum Interrupt {
     Shutdown,
     Lost,
+    /// A failure another node may not have: the row is given back for `pause`.
+    Yield {
+        pause: Duration,
+    },
 }
 
 /// What the owner woke up for.
@@ -66,12 +77,53 @@ struct Failure {
     handler: String,
     operation: Operation,
     category: FailureCategory,
+    unread: Option<Unread>,
     position: Position,
 }
 
 impl Failure {
     fn text(&self) -> String {
-        format!("{}: {}", self.handler, self.category)
+        match &self.unread {
+            None => format!("{}: {}", self.handler, self.category),
+            Some(unread) => format!(
+                "{}: {}: {} v{} {}",
+                self.handler,
+                self.category,
+                safe_type(&unread.event_type),
+                unread.event_version,
+                unread.kind
+            ),
+        }
+    }
+}
+
+/// The stored format the journal could not decode and the word of the failure, owned until the failure is reported.
+#[derive(Clone)]
+struct Unread {
+    event_type: String,
+    event_version: i32,
+    kind: &'static str,
+}
+
+impl Unread {
+    /// The format named by the `DecodeError` in the chain of `error`, if there is one.
+    fn find(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
+        let error = diagnostics::find_decode_error(error)?;
+        let format = error.format();
+        Some(Self {
+            event_type: format.event_type.to_owned(),
+            event_version: format.event_version,
+            kind: error.kind(),
+        })
+    }
+
+    /// The format and the word as the log and the observer take them.
+    fn report(&self) -> (EventFormat<'_>, &'static str) {
+        let format = EventFormat {
+            event_type: &self.event_type,
+            event_version: self.event_version,
+        };
+        (format, self.kind)
     }
 }
 
@@ -120,7 +172,7 @@ struct CursorPage {
     last_key: String,
     keys: u64,
     pending: usize,
-    failed: Option<FailureCategory>,
+    failed: Option<(FailureCategory, Option<Unread>)>,
 }
 
 /// A live job that waits for the rebuild of its key as for its own answer.
@@ -197,8 +249,21 @@ fn delivery_category(error: &DeliveryError) -> FailureCategory {
     }
 }
 
+/// The format a delivery failed on, when the journal could not decode an event of it.
+fn delivery_unread(error: &DeliveryError) -> Option<Unread> {
+    match error {
+        DeliveryError::Failed(error) => Unread::find(error.as_ref()),
+        DeliveryError::Panicked | DeliveryError::Stopped => None,
+    }
+}
+
 fn is_gap(error: &DeliveryError) -> bool {
     matches!(error, DeliveryError::Failed(error) if matches!(**error, PersistenceError::SequenceGap { .. }))
+}
+
+/// The handler could not decode what the store holds: the events it got were decoded before, so it is its document.
+fn is_unread_document(error: &DeliveryError) -> bool {
+    matches!(error, DeliveryError::Failed(error) if matches!(**error, PersistenceError::Deserialization(_)))
 }
 
 impl<'a, A, R, C> Owner<'a, A, R, C>
@@ -259,6 +324,7 @@ where
                 Ok(()) => {}
                 Err(Interrupt::Lost) => return self.lost(),
                 Err(Interrupt::Shutdown) => return self.drain().await,
+                Err(Interrupt::Yield { pause }) => return self.yield_row(pause).await,
             }
         }
     }
@@ -272,12 +338,13 @@ where
         diagnostics::log_projection_change(self.ctx.key.projection(), self.ctx.key.aggregate_type(), change);
     }
 
-    fn log_failure(&self, operation: Operation, category: FailureCategory, failures: u32) {
+    fn log_failure(&self, operation: Operation, category: FailureCategory, unread: Option<&Unread>, failures: u32) {
         diagnostics::log_projection_failure(
             self.ctx.key.projection(),
             self.ctx.key.aggregate_type(),
             operation,
             category,
+            unread.map(Unread::report),
             failures,
         );
     }
@@ -299,6 +366,7 @@ where
             handler: handler.to_owned(),
             operation,
             category,
+            unread: None,
             position: self.checkpoint,
         });
         self.reading = false;
@@ -407,20 +475,27 @@ where
         {
             Ok(true) => {}
             Ok(false) => return Err(Interrupt::Lost),
-            Err(error) => self.log_failure(Operation::Checkpoints, error.category(), failures),
+            Err(error) => self.log_failure(Operation::Checkpoints, error.category(), None, failures),
         }
         self.ctx.observer.failed(&Failed {
             aggregate_id: failure.key.as_deref(),
             handler: &failure.handler,
             category: failure.category,
+            unread: failure.unread.as_ref().map(Unread::report),
             position: failure.position,
             failures,
         });
-        self.log_failure(failure.operation, failure.category, failures);
+        self.log_failure(failure.operation, failure.category, failure.unread.as_ref(), failures);
         self.pages.clear();
         self.read_position = self.checkpoint;
         self.failed_keys.clear();
         self.pending_failure = None;
+        if failure.category == FailureCategory::Deserialization {
+            // The same code will not read it later: another node may. The row is given back for the pause.
+            return Err(Interrupt::Yield {
+                pause: self.ctx.config.pause(failures),
+            });
+        }
         self.pause_until = Some(Instant::now() + self.ctx.config.pause(failures));
         Ok(())
     }
@@ -549,12 +624,13 @@ where
             _ => None,
         });
         let Some(page) = done else { return Ok(()) };
-        if let Some(category) = page.failed {
+        if let Some((category, unread)) = page.failed {
             self.pending_failure.get_or_insert(Failure {
                 key: None,
                 handler: self.ctx.handler_name.clone(),
                 operation: Operation::Rebuild,
                 category,
+                unread,
                 position: self.checkpoint,
             });
             self.reading = false;
@@ -668,15 +744,15 @@ where
         let mut poison = None;
         for entry in entries {
             let (position, key) = (entry.position, entry.event.aggregate_id.clone());
-            match entry.event.decode::<A>(self.ctx.upcasters.as_slice()) {
+            match entry.event.decode::<A>() {
                 Ok(event) => decoded.push((position, event)),
-                Err(_) => {
-                    poison = Some((position, key));
+                Err(error) => {
+                    poison = Some((position, key, Unread::find(&error)));
                     break;
                 }
             }
         }
-        if let Some((position, _)) = &poison {
+        if let Some((position, _, _)) = &poison {
             decoded.retain(|(p, _)| p < position);
         }
         if !decoded.is_empty() {
@@ -684,13 +760,14 @@ where
             self.page_was_full = full;
             self.read_due = full;
         }
-        if let Some((position, key)) = poison {
+        if let Some((position, key, unread)) = poison {
             let number = self.next_page_number();
             let failure = Failure {
                 key: Some(key),
                 handler: "journal".to_owned(),
                 operation: Operation::Page,
                 category: FailureCategory::Deserialization,
+                unread,
                 position,
             };
             self.pages.push_back(Page {
@@ -786,7 +863,7 @@ where
                 Ok(head) if head > self.read_position => Waiting::Horizon,
                 Ok(_) => Waiting::Idle,
                 Err(error) => {
-                    self.log_failure(Operation::Head, persistence_category(&error), 0);
+                    self.log_failure(Operation::Head, persistence_category(&error), None, 0);
                     Waiting::Idle
                 }
             };
@@ -872,7 +949,13 @@ where
                     position,
                 });
             }
-            Err(ref error) if is_gap(error) && !self.failed_keys.contains(&key) && !self.draining => {
+            // A gap heals at any time. A document that does not decode heals only while the view is rebuilt: then it
+            // is one the rebuild has not replaced yet. At any other time it is a failure, and it is seen.
+            Err(ref error)
+                if (is_gap(error) || (self.rebuild.is_some() && is_unread_document(error)))
+                    && !self.failed_keys.contains(&key)
+                    && !self.draining =>
+            {
                 // Healed in place: the page waits for the rebuild's receipt as for the job's.
                 let waiter = Waiter {
                     page: outcome.page,
@@ -893,6 +976,7 @@ where
                     handler: self.ctx.handler_name.clone(),
                     operation: Operation::Page,
                     category: delivery_category(&error),
+                    unread: delivery_unread(&error),
                     position,
                 };
                 page.pending -= 1;
@@ -950,6 +1034,7 @@ where
             }
             Err(error) => {
                 let category = delivery_category(&error);
+                let unread = delivery_unread(&error);
                 for waiter in entry.waiting {
                     if let Some(page) = self.pages.iter_mut().find(|page| page.number == waiter.page) {
                         page.pending -= 1;
@@ -961,6 +1046,7 @@ where
                                 handler: self.ctx.handler_name.clone(),
                                 operation: Operation::Page,
                                 category,
+                                unread: unread.clone(),
                                 position,
                             },
                         ));
@@ -972,7 +1058,7 @@ where
                 if entry.cursor_member {
                     if let Some(page) = self.rebuild.as_mut().and_then(|run| run.page.as_mut()) {
                         page.pending -= 1;
-                        page.failed.get_or_insert(category);
+                        page.failed.get_or_insert((category, unread));
                     }
                 } else if !had_waiters {
                     if entry.reason == RebuildReason::Requested {
@@ -983,6 +1069,7 @@ where
                         handler: self.ctx.handler_name.clone(),
                         operation: Operation::Rebuild,
                         category,
+                        unread,
                         position: self.checkpoint,
                     });
                 }
@@ -1021,14 +1108,70 @@ where
                 }
             }
         }
+        self.release_row().await;
+        Exit::Stopped
+    }
+
+    /// Reports an unfinished rebuild and releases the row.
+    async fn release_row(&self) {
         if self.rebuild.is_some() {
             self.ctx.observer.rebuild_phase(RebuildPhase::Interrupted);
             self.log_change("rebuild interrupted");
         }
         if let Err(error) = self.ctx.checkpoints.release(&self.ctx.key, self.token).await {
-            self.log_failure(Operation::Checkpoints, error.category(), 0);
+            self.log_failure(Operation::Checkpoints, error.category(), None, 0);
         }
-        Exit::Stopped
+    }
+
+    /// Gives the row back after a failure another node may not have. A rebuild is not interrupted for it: the keys
+    /// being rebuilt are finished, however long their pace takes, and their page is recorded; the requests of keys
+    /// already taken from the row are run, for they would be lost with this owner; no new page starts. The lease is
+    /// kept meanwhile. A stop of the processor during the wait ends it the way a stop does.
+    async fn yield_row(mut self, pause: Duration) -> Exit {
+        self.draining = true;
+        let requested: Vec<String> = self.requested.drain(..).collect();
+        for key in requested {
+            if self.in_flight.contains_key(&key) {
+                self.requested.push_back(key);
+                continue;
+            }
+            match self.spawn_rebuild(key, RebuildJob::Requested).await {
+                Ok(()) => {}
+                Err(Interrupt::Shutdown) => return self.drain().await,
+                Err(Interrupt::Lost | Interrupt::Yield { .. }) => return self.lost(),
+            }
+        }
+        loop {
+            if self.keeper.is_lost() || self.advance_completed().await.is_err() || self.complete_cursor_page().await.is_err() {
+                return self.lost();
+            }
+            if self.outcomes.is_empty() && self.rebuild_outcomes.is_empty() {
+                break;
+            }
+            let woke = tokio::select! {
+                biased;
+                _ = self.ctx.shutdown.cancelled() => Woke::Shutdown,
+                _ = self.keeper.until_lost() => Woke::Lost,
+                Some(joined) = self.outcomes.join_next(), if !self.outcomes.is_empty() => Woke::Live(joined),
+                Some(joined) = self.rebuild_outcomes.join_next(), if !self.rebuild_outcomes.is_empty() => Woke::Rebuild(joined),
+            };
+            match woke {
+                Woke::Shutdown => return self.drain().await,
+                woke => {
+                    if self.handle(woke).await.is_err() {
+                        return self.lost();
+                    }
+                }
+            }
+        }
+        // A requested key whose rebuild failed waits in memory: it goes back to the row for the next owner.
+        for key in std::mem::take(&mut self.requested) {
+            if let Err(error) = self.ctx.checkpoints.request_rebuild_key(&self.ctx.key, &key).await {
+                self.log_failure(Operation::Checkpoints, error.category(), None, 0);
+            }
+        }
+        self.release_row().await;
+        Exit::Yielded { pause }
     }
 }
 

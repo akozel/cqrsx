@@ -61,20 +61,20 @@ export default defineConfig({
       },
       {
         // The example app, step by step: what it is, its model, then a chapter for every kind of part: the pages that
-        // declare it, its configuration and its tests. How the engine works inside is the part after it.
+        // declare it, its configuration and its tests; last, the configuration of the framework as a whole. How the
+        // engine works inside is the part after it.
         text: 'Getting started',
         items: [
           { text: 'Example app: a box office', link: '/getting-started/example-app' },
-          { text: 'Model before code', link: '/getting-started/model' },
-          { text: 'An aggregate', link: '/getting-started/aggregate/aggregate' },
-          chapter('Commands', 'getting-started/commands', [
-            ['A command', 'command'],
-            ['Configuration', 'configuration'],
-          ]),
+          { text: '<span class="sidebar-bookmark">Model before code</span>', link: '/getting-started/model' },
+          { text: 'Aggregates', link: '/getting-started/aggregate/aggregate' },
+          { text: 'Commands', link: '/getting-started/commands/command' },
           chapter('Events', 'getting-started/events', [
             ['An event', 'event'],
-            ['Testing', 'testing'],
+            ['An event changes', 'versions'],
           ]),
+          // The aggregate with its commands and events, tested: after the three chapters it needs.
+          { text: 'Testing the aggregate', link: '/getting-started/testing' },
           chapter('Views and queries', 'getting-started/views-and-queries', [
             ['A view', 'view'],
             ['A query', 'query'],
@@ -87,6 +87,8 @@ export default defineConfig({
             ['Configuration', 'configuration'],
             ['Testing', 'testing'],
           ]),
+          // The framework as a whole, put to work: a service page, last, with a gear before it.
+          { text: '<span class="sidebar-gear">Configuration</span>', link: '/getting-started/configuration' },
         ],
       },
       {
@@ -101,6 +103,16 @@ export default defineConfig({
             ['Two processes, one aggregate', 'two-processes'],
             ['A crash during a commit', 'crash-in-commit'],
             ['Where an event came from', 'causation'],
+          ]),
+          // DRAFT: the chapter on event versions, a summary of epic 15 for the owner's reading.
+          chapter('Event versions (draft)', 'under-the-hood/event-versions', [
+            ['An old event, read today', 'old-event'],
+            ['An event the build cannot read', 'unreadable'],
+            ['A snapshot of another release', 'snapshot'],
+            ['A view of another shape', 'view-shape'],
+            ['Two releases at once', 'two-releases'],
+            ['Before a deploy or a rollback', 'journal-check'],
+            ['What a version does not do', 'limits'],
           ]),
         ],
       },
