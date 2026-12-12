@@ -12,8 +12,9 @@
 //!   the reason is kept, at most 2048 characters;
 //! - a recovery takes the expired leases, by their end and then id, up to its limit: a task with attempts left is
 //!   pending again after the queue's redelivery backoff, the others fail (`worker lease expired`);
-//! - the tasks without a handler are the pending ones of a format the caller does not name whose time came at least
-//!   the given pause ago, counted by format with the longest wait, in the order of type and version; nothing changes.
+//! - the stored formats are the formats of the tasks that may still run, once per state: every pending task whatever
+//!   its time, every task in work whatever its lease, and the failed ones that finished within the window; a completed
+//!   task is never named. They come in the order of type by bytes, version and state; nothing changes.
 //!
 //! Where it differs from PostgreSQL:
 //! - the clock is Tokio's (`tokio::time::Instant`), not the server's, so a paused test clock moves the pauses and the
@@ -21,20 +22,21 @@
 //! - every statement holds the journal's lock: there are no concurrent transactions to skip (`SKIP LOCKED`), and two
 //!   claims never overlap, as in PostgreSQL;
 //! - a row is always a valid delivery (`NewTask` checked it), so none is left to recovery for that;
-//! - nothing keeps when a task was created or finished;
+//! - nothing keeps when a task was created; when it finished or failed is kept by the clock of Tokio;
 //! - [`lose_settlements`](MemoryTaskQueue::lose_settlements) lets a test lose the acknowledgements, as a process that
 //!   stops after the effect and before its settlement.
 use crate::{
     memory::event_repository::{MemoryEventRepository, OutboxEntry, OutboxRow},
     task::{NewTask, attempt::TaskAttempt, format::TaskFormat, policy::redelivery_backoff},
     worker::queue::{
-        QueueRequestError, TaskProcessingError, TaskQueue, TasksWithoutHandler,
+        QueueRequestError, StoredTaskFormat, StoredTaskStatus, TaskProcessingError, TaskQueue,
         lease::{LeasedTask, TaskLease},
         settlement::{LeaseRecoveryReport, SettlementRequest, SettlementResult, TaskFailure, TaskFailureCause},
     },
 };
 use chrono::Utc;
 use std::{
+    collections::BTreeMap,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -88,6 +90,8 @@ pub(crate) struct Delivery {
     available_at: Instant,
     lease: Option<Lease>,
     last_error: Option<String>,
+    /// When the task completed or failed, by the clock of Tokio.
+    finished_at: Option<Instant>,
 }
 
 impl Delivery {
@@ -104,6 +108,7 @@ impl Delivery {
             available_at: now + delay,
             lease: None,
             last_error: None,
+            finished_at: None,
         }
     }
 }
@@ -256,11 +261,13 @@ impl TaskQueue for MemoryTaskQueue {
             match request {
                 SettlementRequest::Completed => {
                     delivery.status = TaskStatus::Completed;
+                    delivery.finished_at = Some(now);
                     delivery.last_error = None;
                     SettlementResult::Completed
                 }
                 SettlementRequest::Failed { reason: text } => {
                     delivery.status = TaskStatus::Failed;
+                    delivery.finished_at = Some(now);
                     delivery.last_error = reason(&text);
                     failure(attempt, TaskFailureCause::HandlerFailure)
                 }
@@ -268,6 +275,7 @@ impl TaskQueue for MemoryTaskQueue {
                     delivery.last_error = reason(&text);
                     if delivery.attempts >= i32::from(row.entry.task.max_attempts().get()) {
                         delivery.status = TaskStatus::Failed;
+                        delivery.finished_at = Some(now);
                         failure(attempt, TaskFailureCause::AttemptLimitReached)
                     } else {
                         delivery.status = TaskStatus::Pending;
@@ -293,6 +301,7 @@ impl TaskQueue for MemoryTaskQueue {
                 delivery.last_error = Some(LEASE_EXPIRED.to_owned());
                 if delivery.attempts >= i32::from(task.max_attempts().get()) {
                     delivery.status = TaskStatus::Failed;
+                    delivery.finished_at = Some(now);
                     failures.push(TaskFailure {
                         task_id: task.id(),
                         format: task.format().clone(),
@@ -309,41 +318,34 @@ impl TaskQueue for MemoryTaskQueue {
         }))
     }
 
-    async fn without_handler(
-        &self,
-        handled: &[TaskFormat],
-        waiting: Duration,
-    ) -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> {
-        i64::try_from(waiting.as_millis()).map_err(|_| QueueRequestError::InvalidWaitingTime)?;
+    async fn stored_formats(&self, failed_within: Duration) -> Result<Vec<StoredTaskFormat>, TaskProcessingError> {
+        i64::try_from(failed_within.as_millis()).map_err(|_| QueueRequestError::InvalidFailedWindow)?;
         let now = Instant::now();
-        Ok(self.journal.outbox_rows(|rows| {
-            let mut found: Vec<TasksWithoutHandler> = Vec::new();
+        let found: BTreeMap<(String, i32, StoredTaskStatus), TaskFormat> = self.journal.outbox_rows(|rows| {
+            let mut found = BTreeMap::new();
             for row in rows.iter() {
-                let format = row.entry.task.format();
-                // A task planned for later has not waited yet.
-                let Some(waited) = now.checked_duration_since(row.delivery.available_at) else {
-                    continue;
+                let status = match row.delivery.status {
+                    TaskStatus::Pending => StoredTaskStatus::Pending,
+                    TaskStatus::Processing => StoredTaskStatus::Processing,
+                    TaskStatus::Failed => StoredTaskStatus::Failed,
+                    TaskStatus::Completed => continue,
                 };
-                if row.delivery.status != TaskStatus::Pending || waited < waiting || handled.contains(format) {
+                let recent = row
+                    .delivery
+                    .finished_at
+                    .is_some_and(|finished| now.saturating_duration_since(finished) <= failed_within);
+                if status == StoredTaskStatus::Failed && !recent {
                     continue;
                 }
-                match found.iter_mut().find(|tasks| &tasks.format == format) {
-                    Some(tasks) => {
-                        tasks.tasks += 1;
-                        tasks.waiting = tasks.waiting.max(waited);
-                    }
-                    None => found.push(TasksWithoutHandler {
-                        format: format.clone(),
-                        tasks: 1,
-                        waiting: waited,
-                    }),
-                }
+                let format = row.entry.task.format();
+                found.insert((format.task_type().to_owned(), format.task_version(), status), format.clone());
             }
-            found.sort_by(|a, b| {
-                (a.format.task_type(), a.format.task_version()).cmp(&(b.format.task_type(), b.format.task_version()))
-            });
             found
-        }))
+        });
+        Ok(found
+            .into_iter()
+            .map(|((_, _, status), format)| StoredTaskFormat { format, status })
+            .collect())
     }
 }
 
@@ -431,83 +433,367 @@ mod tests {
         );
     }
 
-    /// What the queue counts as waiting without a handler, with the format, the number and the longest wait.
-    fn waits(name: &str, tasks: u64, seconds: u64) -> TasksWithoutHandler {
-        TasksWithoutHandler {
-            format: format(name),
-            tasks,
-            waiting: Duration::from_secs(seconds),
+    fn versioned(name: &str, version: i32, n: u32) -> NewTask {
+        NewTask::from_payload(TaskFormat::try_new(name, version).unwrap(), json!({ "n": n })).unwrap()
+    }
+
+    /// What the queue names: a format in a state.
+    fn named(name: &str, version: i32, status: StoredTaskStatus) -> StoredTaskFormat {
+        StoredTaskFormat {
+            format: TaskFormat::try_new(name, version).unwrap(),
+            status,
         }
     }
 
+    const WINDOW: Duration = Duration::from_secs(100);
+
+    /// A task of `name` version 1 published alone, claimed and settled with `request`.
+    async fn finish(journal: &MemoryEventRepository, queue: &MemoryTaskQueue, name: &str, request: SettlementRequest) {
+        publish(journal, name, 1, &[task(name, 1)]).await;
+        let claimed = queue.claim(&format(name), "w", 1, LEASE).await.unwrap();
+        queue.settle(&claimed[0], request).await.unwrap();
+    }
+
+    fn failed() -> SettlementRequest {
+        SettlementRequest::Failed { reason: "no".into() }
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn the_tasks_without_a_handler_are_the_due_pending_ones_of_the_other_formats_by_format() {
+    async fn an_empty_queue_and_a_queue_of_completed_tasks_name_no_format() {
         let journal = MemoryEventRepository::default();
         let queue = MemoryTaskQueue::new(journal.clone());
-        let minute = Duration::from_secs(60);
-        let later = task("refund", 4).with_schedule(TaskSchedule::after(Duration::from_secs(600)).unwrap());
-        let newer = NewTask::from_payload(TaskFormat::try_new("mail", 2).unwrap(), json!({})).unwrap();
-        publish(&journal, "a", 1, &[task("refund", 1), task("notify", 2), later]).await;
-        tokio::time::advance(Duration::from_secs(30)).await;
-        publish(&journal, "b", 1, &[task("refund", 3), task("mail", 5), newer]).await;
-        let handled = [format("notify")];
-        assert!(
-            queue.without_handler(&handled, minute).await.unwrap().is_empty(),
-            "none has waited a minute yet"
-        );
+        assert!(queue.stored_formats(WINDOW).await.unwrap().is_empty());
+        finish(&journal, &queue, "mail", SettlementRequest::Completed).await;
+        finish(&journal, &queue, "refund", SettlementRequest::Completed).await;
+        assert_eq!(statuses(&queue), [(TaskStatus::Completed, 1); 2]);
+        assert!(queue.stored_formats(WINDOW).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_task_is_named_whether_its_time_is_long_past_just_now_or_in_the_future() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        let past = task("past", 1).with_schedule(TaskSchedule::at(Utc::now() - chrono::TimeDelta::days(30)));
+        let later = task("later", 2).with_schedule(TaskSchedule::after(Duration::from_secs(86_400)).unwrap());
+        publish(&journal, "a", 1, &[past, task("now", 3), later]).await;
         assert_eq!(
-            queue.without_handler(&handled, Duration::ZERO).await.unwrap(),
+            queue.stored_formats(WINDOW).await.unwrap(),
             [
-                waits("mail", 1, 0),
-                TasksWithoutHandler {
-                    format: TaskFormat::try_new("mail", 2).unwrap(),
-                    tasks: 1,
-                    waiting: Duration::ZERO
-                },
-                waits("refund", 2, 30),
-            ],
-            "by type and version; the task planned for later is not counted"
+                named("later", 1, StoredTaskStatus::Pending),
+                named("now", 1, StoredTaskStatus::Pending),
+                named("past", 1, StoredTaskStatus::Pending),
+            ]
         );
-        tokio::time::advance(Duration::from_secs(40)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_in_work_is_named_while_its_lease_holds_and_after_it_ran_out_until_a_recovery() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        publish(&journal, "a", 1, &[task("mail", 1)]).await;
+        queue.claim(&format("mail"), "w", 1, LEASE).await.unwrap();
+        let in_work = [named("mail", 1, StoredTaskStatus::Processing)];
+        assert_eq!(queue.stored_formats(WINDOW).await.unwrap(), in_work);
+        tokio::time::advance(LEASE * 2).await;
+        assert_eq!(queue.stored_formats(WINDOW).await.unwrap(), in_work, "no recovery yet");
+        queue.recover_expired(10).await.unwrap();
         assert_eq!(
-            queue.without_handler(&handled, minute).await.unwrap(),
-            [waits("refund", 1, 70)],
-            "only the task that has waited a minute"
+            queue.stored_formats(WINDOW).await.unwrap(),
+            [named("mail", 1, StoredTaskStatus::Pending)],
+            "a recovered task waits again"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_task_is_named_within_the_window_with_its_bound_and_not_after_it() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        finish(&journal, &queue, "outside", failed()).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        finish(&journal, &queue, "boundary", failed()).await;
+        tokio::time::advance(Duration::from_secs(49)).await;
+        finish(&journal, &queue, "inside", failed()).await;
+        tokio::time::advance(Duration::from_secs(51)).await;
         assert_eq!(
-            queue.without_handler(&[], minute).await.unwrap(),
-            [waits("notify", 1, 70), waits("refund", 1, 70)],
-            "a caller without handlers: every format"
-        );
-        // A task in work and a failed task are not waiting: the first has an owner, the second an operator.
-        let claimed = queue.claim(&format("refund"), "w", 1, LEASE).await.unwrap();
-        assert_eq!(queue.without_handler(&handled, Duration::ZERO).await.unwrap().len(), 3);
-        assert_eq!(
-            queue.without_handler(&handled, Duration::ZERO).await.unwrap()[2],
-            waits("refund", 1, 40),
-            "the older refund is in work"
-        );
-        let failed = SettlementRequest::Failed { reason: "no".into() };
-        queue.settle(&claimed[0], failed).await.unwrap();
-        tokio::time::advance(Duration::from_secs(600)).await;
-        assert_eq!(
-            queue.without_handler(&handled, minute).await.unwrap(),
+            queue.stored_formats(WINDOW).await.unwrap(),
             [
-                waits("mail", 1, 640),
-                TasksWithoutHandler {
-                    format: TaskFormat::try_new("mail", 2).unwrap(),
-                    tasks: 1,
-                    waiting: Duration::from_secs(640)
-                },
-                waits("refund", 2, 640),
+                named("boundary", 1, StoredTaskStatus::Failed),
+                named("inside", 1, StoredTaskStatus::Failed),
             ],
-            "the failed refund is not counted, the one planned for later has now waited 70 s"
+            "the failure 100 s ago is in, the one 101 s ago is out; the fresh one stays"
         );
-        assert_eq!(statuses(&queue)[1], (TaskStatus::Pending, 0), "the check changes nothing");
+        tokio::time::advance(Duration::from_millis(1)).await;
         assert_eq!(
-            queue.without_handler(&handled, Duration::MAX).await.unwrap_err(),
-            QueueRequestError::InvalidWaitingTime.into()
+            queue.stored_formats(WINDOW).await.unwrap(),
+            [named("inside", 1, StoredTaskStatus::Failed)]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_freshest_failure_of_a_format_decides_and_a_format_of_old_failures_leaves_its_neighbours() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        publish(&journal, "mixed", 1, &[task("mixed", 1), task("mixed", 2)]).await;
+        let claimed = queue.claim(&format("mixed"), "w", 1, LEASE).await.unwrap();
+        queue.settle(&claimed[0], failed()).await.unwrap();
+        finish(&journal, &queue, "b_old", failed()).await;
+        tokio::time::advance(Duration::from_secs(90)).await;
+        finish(&journal, &queue, "a_fresh", failed()).await;
+        finish(&journal, &queue, "c_fresh", failed()).await;
+        let claimed = queue.claim(&format("mixed"), "w", 1, LEASE).await.unwrap();
+        queue.settle(&claimed[0], failed()).await.unwrap();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert_eq!(
+            queue.stored_formats(WINDOW).await.unwrap(),
+            [
+                named("a_fresh", 1, StoredTaskStatus::Failed),
+                named("c_fresh", 1, StoredTaskStatus::Failed),
+                named("mixed", 1, StoredTaskStatus::Failed),
+            ],
+            "b_old failed 101 s ago and is out between two fresh ones; mixed has an old failure and a fresh one"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_format_in_two_and_in_three_states_is_named_once_per_state() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        publish(
+            &journal,
+            "a",
+            1,
+            &[task("mail", 1), task("mail", 2), task("mail", 3), task("two", 4)],
+        )
+        .await;
+        let claimed = queue.claim(&format("mail"), "w", 1, LEASE).await.unwrap();
+        queue.settle(&claimed[0], failed()).await.unwrap();
+        queue.claim(&format("mail"), "w", 1, LEASE).await.unwrap();
+        queue.claim(&format("two"), "w", 1, LEASE).await.unwrap();
+        assert_eq!(
+            queue.stored_formats(WINDOW).await.unwrap(),
+            [
+                named("mail", 1, StoredTaskStatus::Pending),
+                named("mail", 1, StoredTaskStatus::Processing),
+                named("mail", 1, StoredTaskStatus::Failed),
+                named("two", 1, StoredTaskStatus::Processing),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_that_waits_again_after_a_retry_is_named_as_pending_only() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        publish(&journal, "a", 1, &[task("mail", 1)]).await;
+        let claimed = queue.claim(&format("mail"), "w", 1, LEASE).await.unwrap();
+        let retry = SettlementRequest::Retry {
+            delay: Duration::from_secs(3600),
+            reason: "busy".into(),
+        };
+        queue.settle(&claimed[0], retry).await.unwrap();
+        assert_eq!(
+            queue.stored_formats(WINDOW).await.unwrap(),
+            [named("mail", 1, StoredTaskStatus::Pending)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_formats_come_by_type_bytes_then_numeric_version_whatever_the_number_of_tasks_or_the_order_of_writes() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        let mut tasks = Vec::new();
+        for (n, (name, version)) in [("mail_digest", 1), ("mail", 10), ("zeta", 1), ("mail", 2), ("mail", 1)]
+            .into_iter()
+            .enumerate()
+        {
+            tasks.push(versioned(name, version, n as u32));
+        }
+        for (n, name) in ["Mail", "MAIL", "mail_Z", "é", "mail__x", "a"].into_iter().enumerate() {
+            tasks.push(versioned(name, 1, 100 + n as u32));
+        }
+        tasks.extend((0..50).map(|n| versioned("mail", 2, 200 + n)));
+        tasks.push(versioned("aaa_only_one", 7, 300));
+        publish(&journal, "a", 1, &tasks).await;
+        let formats: Vec<(String, i32)> = queue
+            .stored_formats(WINDOW)
+            .await
+            .unwrap()
+            .iter()
+            .map(|stored| (stored.format.task_type().to_owned(), stored.format.task_version()))
+            .collect();
+        let expected: Vec<(&str, i32)> = vec![
+            ("MAIL", 1),
+            ("Mail", 1),
+            ("a", 1),
+            ("aaa_only_one", 7),
+            ("mail", 1),
+            ("mail", 2),
+            ("mail", 10),
+            ("mail_Z", 1),
+            ("mail__x", 1),
+            ("mail_digest", 1),
+            ("zeta", 1),
+            ("é", 1),
+        ];
+        let expected: Vec<(String, i32)> = expected.iter().map(|(name, version)| (name.to_string(), *version)).collect();
+        assert_eq!(
+            formats, expected,
+            "bytes: capitals, `_Z` before `__`, before `_d`, ASCII before é"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn three_hundred_formats_in_each_of_three_states_are_named_once_each_in_order() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        let tasks: Vec<NewTask> = (0..300)
+            .flat_map(|n| ["p", "q", "r"].map(|prefix| versioned(&format!("{prefix}{n:03}"), 1, n)))
+            .collect();
+        publish(&journal, "a", 1, &tasks).await;
+        for n in 0..300 {
+            queue.claim(&format(&format!("q{n:03}")), "w", 1, LEASE).await.unwrap();
+            let claimed = queue.claim(&format(&format!("r{n:03}")), "w", 1, LEASE).await.unwrap();
+            queue.settle(&claimed[0], failed()).await.unwrap();
+        }
+        let formats = queue.stored_formats(WINDOW).await.unwrap();
+        assert_eq!(formats.len(), 900);
+        let mut expected = Vec::new();
+        for (prefix, status) in [
+            ('p', StoredTaskStatus::Pending),
+            ('q', StoredTaskStatus::Processing),
+            ('r', StoredTaskStatus::Failed),
+        ] {
+            expected.extend((0..300).map(|n| named(&format!("{prefix}{n:03}"), 1, status)));
+        }
+        assert_eq!(formats, expected, "each type has one version and one state: by type bytes");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_window_may_be_zero_or_ten_years_and_one_that_does_not_fit_is_refused() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        finish(&journal, &queue, "mail", failed()).await;
+        let named_failed = [named("mail", 1, StoredTaskStatus::Failed)];
+        assert_eq!(
+            queue.stored_formats(Duration::ZERO).await.unwrap(),
+            named_failed,
+            "the bound is included"
+        );
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(queue.stored_formats(Duration::ZERO).await.unwrap().is_empty());
+        let ten_years = Duration::from_secs(3650 * 86_400);
+        assert_eq!(queue.stored_formats(ten_years).await.unwrap(), named_failed);
+        let largest = Duration::from_millis(i64::MAX as u64);
+        assert_eq!(queue.stored_formats(largest).await.unwrap(), named_failed);
+        let too_long = Duration::from_millis(i64::MAX as u64 + 1);
+        let refused = TaskProcessingError::from(QueueRequestError::InvalidFailedWindow);
+        assert_eq!(queue.stored_formats(too_long).await.unwrap_err(), refused);
+        assert_eq!(queue.stored_formats(Duration::MAX).await.unwrap_err(), refused);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reading_the_formats_changes_nothing() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        publish(&journal, "a", 1, &[task("mail", 1), task("refund", 2)]).await;
+        queue.claim(&format("refund"), "w", 1, LEASE).await.unwrap();
+        finish(&journal, &queue, "audit", failed()).await;
+        let before = queue.tasks();
+        queue.stored_formats(WINDOW).await.unwrap();
+        queue.stored_formats(Duration::ZERO).await.unwrap();
+        assert_eq!(queue.tasks(), before);
+    }
+
+    mod against_a_direct_walk {
+        use super::*;
+        use proptest::prelude::*;
+        use std::collections::BTreeSet;
+
+        /// How a task of the random queue ends up: pending, in work, failed long ago, failed just now, completed.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Fate {
+            Pending,
+            InWork,
+            FailedLongAgo,
+            FailedNow,
+            Completed,
+        }
+
+        fn fate() -> impl Strategy<Value = Fate> {
+            prop_oneof![
+                Just(Fate::Pending),
+                Just(Fate::InWork),
+                Just(Fate::FailedLongAgo),
+                Just(Fate::FailedNow),
+                Just(Fate::Completed),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            #[test]
+            fn the_answer_is_the_set_of_formats_and_states_a_walk_of_the_tasks_finds(
+                items in proptest::collection::vec((0..4usize, 1..4i32, fate()), 0..30)
+            ) {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
+                let day = Duration::from_secs(86_400);
+                let types = ["mail", "mail_digest", "Refund", "é"];
+                runtime.block_on(async {
+                    let journal = MemoryEventRepository::default();
+                    let queue = MemoryTaskQueue::new(journal.clone());
+                    let mut old_ids = BTreeSet::new();
+                    let mut sequence = 0;
+                    // The settled and in-work tasks are written one by one and claimed at once, while no task of
+                    // their format waits; the pending ones come last.
+                    for phase in [Fate::FailedLongAgo, Fate::FailedNow, Fate::Completed, Fate::InWork, Fate::Pending] {
+                        if matches!(phase, Fate::FailedNow) {
+                            tokio::time::advance(10 * day).await;
+                        }
+                        for (kind, version, fate) in &items {
+                            if *fate != phase {
+                                continue;
+                            }
+                            sequence += 1;
+                            let new = versioned(types[*kind], *version, sequence);
+                            let id = new.id();
+                            publish(&journal, &format!("agg{sequence}"), 1, &[new]).await;
+                            if matches!(phase, Fate::Pending) {
+                                continue;
+                            }
+                            let claimed = queue.claim(&TaskFormat::try_new(types[*kind], *version).unwrap(), "w", 1, LEASE).await.unwrap();
+                            let request = match phase {
+                                Fate::Completed => SettlementRequest::Completed,
+                                Fate::FailedLongAgo | Fate::FailedNow => failed(),
+                                _ => continue,
+                            };
+                            queue.settle(&claimed[0], request).await.unwrap();
+                            if matches!(phase, Fate::FailedLongAgo) {
+                                old_ids.insert(id);
+                            }
+                        }
+                    }
+                    let expected: Vec<StoredTaskFormat> = queue
+                        .tasks()
+                        .iter()
+                        .filter_map(|queued| {
+                            let status = match queued.status {
+                                TaskStatus::Pending => StoredTaskStatus::Pending,
+                                TaskStatus::Processing => StoredTaskStatus::Processing,
+                                TaskStatus::Failed if !old_ids.contains(&queued.entry.task.id()) => StoredTaskStatus::Failed,
+                                TaskStatus::Failed | TaskStatus::Completed => return None,
+                            };
+                            Some((queued.entry.task.format().task_type().to_owned(), queued.entry.task.format().task_version(), status))
+                        })
+                        .collect::<BTreeSet<_>>()
+                        .into_iter()
+                        .map(|(name, version, status)| named(&name, version, status))
+                        .collect();
+                    let answer = queue.stored_formats(day).await.unwrap();
+                    assert_eq!(answer, expected);
+                });
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

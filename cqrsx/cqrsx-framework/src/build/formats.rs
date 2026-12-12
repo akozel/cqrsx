@@ -1,15 +1,27 @@
 //! The check of the stored formats when a framework is built: the journal of every aggregate type the modules name is
-//! asked which formats it holds, and a format the events of the type do not list refuses the build.
+//! asked which formats it holds, and a format the events of the type do not list refuses the build; the queue is asked
+//! which formats of tasks may still run, and a version of a task type the build handles that it has no handler for
+//! refuses it too.
 use super::BuildError;
 #[cfg(feature = "event-store-postgres")]
 use crate::postgres::event_repository::PostgresEventRepository;
-use crate::{diagnostics::log_stored_formats, views::PersistenceFuture};
+use crate::{
+    diagnostics::{log_stored_formats, log_stored_task_formats},
+    views::PersistenceFuture,
+};
 use cqrsx_core::{
     domain::aggregate::Aggregate,
     journal::{PersistenceError, check::FormatCheck},
+    task::format::TaskFormat,
+    worker::queue::{TaskProcessingError, check::TaskFormatCheck},
 };
 #[cfg(feature = "test-utils")]
-use cqrsx_core::{journal::check::check_formats, memory::event_repository::MemoryEventRepository};
+use cqrsx_core::{
+    journal::check::check_formats,
+    memory::{event_repository::MemoryEventRepository, task_queue::MemoryTaskQueue},
+    worker::queue::check::check_task_formats,
+};
+use std::time::Duration;
 
 /// Where the build reads the stored formats of a journal from, one line per store: the journal in memory, or the journal
 /// in PostgreSQL over the connection that asked for the schema, so that the check opens no connection of its own.
@@ -75,6 +87,54 @@ pub(crate) async fn check_stored_formats(journal: &mut FormatSource<'_>, checker
     Ok(())
 }
 
+/// Where the build reads the formats of the tasks from, one line per store: the queue in memory, or the queue in
+/// PostgreSQL over the connection that asked for the schema.
+pub(crate) enum TaskFormatSource<'s> {
+    #[cfg(feature = "test-utils")]
+    Memory(&'s MemoryTaskQueue),
+    #[cfg(feature = "event-store-postgres")]
+    Postgres(&'s mut sqlx::PgConnection),
+}
+
+impl TaskFormatSource<'_> {
+    /// The formats of the tasks that may still run, compared with `handled`.
+    async fn check(&mut self, handled: &[TaskFormat], failed_within: Duration) -> Result<TaskFormatCheck, TaskProcessingError> {
+        match self {
+            #[cfg(feature = "test-utils")]
+            Self::Memory(queue) => check_task_formats(*queue, handled, failed_within).await,
+            #[cfg(feature = "event-store-postgres")]
+            Self::Postgres(connection) => {
+                let stored = crate::postgres::task_queue::stored_formats::stored_formats_over(connection, failed_within).await?;
+                Ok(TaskFormatCheck::of(stored, handled))
+            }
+        }
+    }
+}
+
+/// Asks the queue once for the formats of the tasks that may still run and compares them with `handled`, the formats
+/// the build has handlers for. A version of a task type the build handles that it has no handler for refuses the build,
+/// naming every such format; formats of other types are logged once. A build without handlers does not ask.
+pub(crate) async fn check_stored_task_formats(
+    queue: &mut TaskFormatSource<'_>,
+    handled: &[TaskFormat],
+    failed_within: Duration,
+) -> Result<(), BuildError> {
+    if handled.is_empty() {
+        return Ok(());
+    }
+    let check = queue
+        .check(handled, failed_within)
+        .await
+        .map_err(|source| BuildError::StoredTaskFormats { source })?;
+    if !check.is_handled() {
+        return Err(BuildError::TasksWithoutHandler {
+            formats: check.without_handler,
+        });
+    }
+    log_stored_task_formats(&check);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,10 +154,11 @@ mod tests {
             event::{EventEnvelope, Events, Step, Stored, event},
         },
         journal::repository::{EventRepository, StoredFormat},
-        memory::event_repository::MemoryEventRepository,
+        memory::{event_repository::MemoryEventRepository, task_queue::MemoryTaskQueue},
         reactions::{Decided, Reactions, Then},
         testing::stored::stored_history,
         view::View,
+        worker::queue::{StoredTaskFormat, StoredTaskStatus, check::TaskFormatCheck},
     };
     use serde::{Deserialize, Serialize};
 
@@ -386,5 +447,301 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(FlightEvent::FORMATS.len(), 2);
+    }
+
+    /// A queue in memory, and the tasks of the formats it is given: each written by a journal of its own, then left
+    /// pending, claimed (in work) or claimed and failed, as the state says.
+    struct Tasks {
+        journal: MemoryEventRepository,
+        queue: MemoryTaskQueue,
+        written: usize,
+    }
+
+    #[derive(Clone, Copy)]
+    enum State {
+        Pending,
+        InWork,
+        Failed,
+        Completed,
+    }
+
+    impl Tasks {
+        fn new() -> Self {
+            let journal = MemoryEventRepository::default();
+            Self {
+                queue: MemoryTaskQueue::new(journal.clone()),
+                journal,
+                written: 0,
+            }
+        }
+
+        async fn put(&mut self, task_type: &str, version: i32, state: State) {
+            use cqrsx_core::{
+                task::NewTask,
+                worker::queue::{TaskQueue, settlement::SettlementRequest},
+            };
+            self.written += 1;
+            let format = TaskFormat::try_new(task_type, version).unwrap();
+            let task = NewTask::from_payload(format.clone(), serde_json::json!({})).unwrap();
+            let events = stored_history::<Flight>(&format!("f-{}", self.written), &[("boarded", 1, "{}")]);
+            self.journal
+                .persist_with_tasks::<Flight>(&events, None, &[task])
+                .await
+                .unwrap();
+            if matches!(state, State::Pending) {
+                return;
+            }
+            let claimed = self.queue.claim(&format, "w", 1, Duration::from_secs(60)).await.unwrap();
+            let request = match state {
+                State::Failed => SettlementRequest::Failed { reason: "no".into() },
+                State::Completed => SettlementRequest::Completed,
+                State::Pending | State::InWork => return,
+            };
+            self.queue.settle(&claimed[0], request).await.unwrap();
+        }
+    }
+
+    fn handled(formats: &[(&str, i32)]) -> Vec<TaskFormat> {
+        formats
+            .iter()
+            .map(|(task_type, version)| TaskFormat::try_new(*task_type, *version).unwrap())
+            .collect()
+    }
+
+    const WINDOW: Duration = Duration::from_secs(3 * 86_400);
+
+    /// The log lines of `check_stored_task_formats` over `tasks` at `info`, and its answer.
+    async fn task_logged(tasks: &Tasks, handled: &[TaskFormat]) -> (Result<(), BuildError>, String) {
+        let warm_up = || {
+            let check = |other_types| TaskFormatCheck {
+                stored: Vec::new(),
+                without_handler: Vec::new(),
+                other_types,
+            };
+            log_stored_task_formats(&check(Vec::new()));
+            log_stored_task_formats(&check(vec![StoredTaskFormat {
+                format: TaskFormat::try_new("prime", 1).unwrap(),
+                status: StoredTaskStatus::Pending,
+            }]));
+        };
+        let mut source = TaskFormatSource::Memory(&tasks.queue);
+        cqrsx_fixtures::logs::capture_at(
+            tracing::Level::INFO,
+            warm_up,
+            check_stored_task_formats(&mut source, handled, WINDOW),
+        )
+        .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_stored_format_with_a_handler_passes_with_one_info_line_and_a_handler_without_tasks_is_no_error() {
+        let mut tasks = Tasks::new();
+        tasks.put("record_ticket", 1, State::Pending).await;
+        tasks.put("mail_ticket", 1, State::InWork).await;
+        tasks.put("mail_ticket", 1, State::Failed).await;
+        let handlers = handled(&[("record_ticket", 1), ("mail_ticket", 1), ("audit", 1)]);
+        let (checked, log) = task_logged(&tasks, &handlers).await;
+        checked.unwrap();
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(
+            log.contains("INFO") && log.contains("stored_formats=2") && log.contains(r#"operation="check_task_formats""#),
+            "a format in work and failed is one format: {log}"
+        );
+        assert!(
+            log.contains("the build has a handler for every stored version of its task types")
+                && log.contains(r#"component="framework""#),
+            "{log}"
+        );
+        assert!(!log.contains("WARN"), "{log}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_version_of_a_handled_type_without_a_handler_refuses_the_build_in_every_state_that_may_still_run() {
+        for state in [State::Pending, State::InWork, State::Failed] {
+            let mut tasks = Tasks::new();
+            tasks.put("record_ticket", 1, State::Pending).await;
+            tasks.put("record_ticket", 2, state).await;
+            let before = tasks.queue.tasks();
+            let (checked, log) = task_logged(&tasks, &handled(&[("record_ticket", 1)])).await;
+            let refused = checked.unwrap_err();
+            let states = match state {
+                State::Pending => "pending",
+                State::InWork => "processing",
+                State::Failed | State::Completed => "failed",
+            };
+            assert_eq!(
+                refused.to_string(),
+                format!("the queue holds tasks of formats this build has no handler for: record_ticket v2 ({states})")
+            );
+            assert!(matches!(&refused, BuildError::TasksWithoutHandler { formats } if formats.len() == 1));
+            assert_eq!(refused.cause(), FailureCause::Defect);
+            assert_eq!(refused.cause().exit_code(), std::process::ExitCode::from(70));
+            assert!(log.is_empty(), "a refusal logs nothing itself: {log}");
+            assert_eq!(tasks.queue.tasks(), before, "the check changes no task");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_tasks_the_build_does_not_run_stay_as_they_were_and_a_build_with_the_handler_takes_them() {
+        use cqrsx_core::worker::queue::TaskQueue;
+        let mut tasks = Tasks::new();
+        tasks.put("record_ticket", 2, State::Pending).await;
+        let (checked, _) = task_logged(&tasks, &handled(&[("record_ticket", 1)])).await;
+        checked.unwrap_err();
+        assert!(
+            tasks
+                .queue
+                .claim(
+                    &TaskFormat::try_new("record_ticket", 1).unwrap(),
+                    "w",
+                    1,
+                    Duration::from_secs(60)
+                )
+                .await
+                .unwrap()
+                .is_empty(),
+            "the build with only version 1 takes none"
+        );
+        let (checked, _) = task_logged(&tasks, &handled(&[("record_ticket", 1), ("record_ticket", 2)])).await;
+        checked.unwrap();
+        let format = TaskFormat::try_new("record_ticket", 2).unwrap();
+        assert_eq!(
+            tasks
+                .queue
+                .claim(&format, "w", 1, Duration::from_secs(60))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failure_outside_the_window_and_a_completed_task_do_not_refuse_the_build() {
+        let mut tasks = Tasks::new();
+        tasks.put("record_ticket", 2, State::Failed).await;
+        tasks.put("record_ticket", 3, State::Completed).await;
+        let handlers = handled(&[("record_ticket", 1)]);
+        let (checked, _) = task_logged(&tasks, &handlers).await;
+        checked.unwrap_err();
+        tokio::time::advance(WINDOW + Duration::from_secs(1)).await;
+        let (checked, log) = task_logged(&tasks, &handlers).await;
+        checked.unwrap();
+        assert!(log.contains("stored_formats=0"), "{log}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_format_without_a_handler_is_named_once_with_its_states_in_the_order_of_type_and_version() {
+        let mut tasks = Tasks::new();
+        tasks.put("record_ticket", 3, State::InWork).await;
+        tasks.put("record_ticket", 2, State::Failed).await;
+        tasks.put("record_ticket", 2, State::Pending).await;
+        tasks.put("mail_ticket", 7, State::Pending).await;
+        tasks.put("mail_ticket", 1, State::Pending).await;
+        let handlers = handled(&[("record_ticket", 1), ("mail_ticket", 1)]);
+        let (checked, _) = task_logged(&tasks, &handlers).await;
+        assert_eq!(
+            checked.unwrap_err().to_string(),
+            "the queue holds tasks of formats this build has no handler for: mail_ticket v7 (pending), \
+             record_ticket v2 (pending, failed), record_ticket v3 (processing)"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_build_without_handlers_does_not_ask_the_queue() {
+        let mut tasks = Tasks::new();
+        tasks.put("record_ticket", 1, State::Pending).await;
+        tasks.put("mail_ticket", 1, State::Failed).await;
+        let (checked, log) = task_logged(&tasks, &[]).await;
+        checked.unwrap();
+        assert!(log.is_empty(), "no line: the queue was not asked: {log}");
+        // The same queue, asked with an impossible window, would fail: the build with no handler never asks.
+        let mut source = TaskFormatSource::Memory(&tasks.queue);
+        check_stored_task_formats(&mut source, &[], Duration::MAX).await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_type_the_build_has_no_handler_for_is_another_process_and_one_warning_names_its_formats() {
+        let mut tasks = Tasks::new();
+        tasks.put("record_ticket", 1, State::Pending).await;
+        tasks.put("audit", 1, State::Pending).await;
+        tasks.put("audit", 1, State::InWork).await;
+        tasks.put("billing", 4, State::Failed).await;
+        let (checked, log) = task_logged(&tasks, &handled(&[("record_ticket", 1)])).await;
+        checked.unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(lines[0].contains("INFO") && lines[0].contains("stored_formats=3"), "{log}");
+        assert!(
+            lines[1].contains("WARN")
+                && lines[1].contains(r#"formats="audit v1 (pending, processing), billing v4 (failed)""#)
+                && lines[1].contains("the queue holds tasks of types this build has no handler for")
+                && lines[1].contains(r#"operation="check_task_formats""#),
+            "{log}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_names_the_versions_of_the_types_the_build_handles_and_not_the_other_types() {
+        let mut tasks = Tasks::new();
+        tasks.put("record_ticket", 2, State::Pending).await;
+        tasks.put("audit", 1, State::Pending).await;
+        let (checked, _) = task_logged(&tasks, &handled(&[("record_ticket", 1)])).await;
+        let refused = checked.unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the queue holds tasks of formats this build has no handler for: record_ticket v2 (pending)"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_type_from_the_queue_reaches_the_text_and_the_log_only_as_a_plain_identifier() {
+        let mut tasks = Tasks::new();
+        let evil = "secret\nforged line \"quoted\"";
+        tasks.put(evil, 1, State::Pending).await;
+        tasks.put("record_ticket", 2, State::Pending).await;
+        let (checked, log) = task_logged(&tasks, &handled(&[("record_ticket", 1)])).await;
+        let refused = checked.unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "the queue holds tasks of formats this build has no handler for: record_ticket v2 (pending)"
+        );
+        assert!(log.is_empty());
+        // Another process's task type with the same name: the warning prints it as `unknown`.
+        let mut tasks = Tasks::new();
+        tasks.put(evil, 1, State::Pending).await;
+        let (checked, log) = task_logged(&tasks, &handled(&[("record_ticket", 1)])).await;
+        checked.unwrap();
+        assert!(log.contains(r#"formats="unknown v1 (pending)""#), "{log}");
+        assert!(!log.contains("secret") && !log.contains("forged"), "{log}");
+        // The same name as a version of the build's own type cannot be: a name that is no identifier has no handler.
+        let shown = BuildError::TasksWithoutHandler {
+            formats: vec![StoredTaskFormat {
+                format: TaskFormat::try_new(evil, 3).unwrap(),
+                status: StoredTaskStatus::Failed,
+            }],
+        };
+        assert_eq!(
+            shown.to_string(),
+            "the queue holds tasks of formats this build has no handler for: unknown v3 (failed)"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_queue_that_does_not_answer_fails_the_build_as_a_failure_of_the_moment() {
+        let tasks = Tasks::new();
+        let mut source = TaskFormatSource::Memory(&tasks.queue);
+        let failed = check_stored_task_formats(&mut source, &handled(&[("record_ticket", 1)]), Duration::MAX)
+            .await
+            .unwrap_err();
+        assert!(matches!(&failed, BuildError::StoredTaskFormats { .. }), "{failed:?}");
+        assert_eq!(failed.cause(), FailureCause::Runtime);
+        assert_eq!(failed.cause().exit_code(), std::process::ExitCode::from(75));
+        assert!(
+            failed
+                .to_string()
+                .starts_with("the formats of the tasks in the queue could not be read: "),
+            "{failed}"
+        );
     }
 }

@@ -1,10 +1,10 @@
 //! The settings read from their variables: the lock limits, the projection processors and the operations over the views,
 //! each with the bounds that name the variable they refuse.
 use super::{
-    COMMAND_LOCK_MAX_WAIT_MS, COMMAND_LOCK_MAX_WAITERS, DEFAULT_PROJECTION_LAG_CAP, PROJECTION_KEY_BUFFER, PROJECTION_LAG_CAP,
-    PROJECTION_LEASE_MS, PROJECTION_MAX_BATCH, PROJECTION_PAGE, PROJECTION_POLL_MS, PROJECTION_REBUILD_KEYS,
-    PROJECTION_RETRY_BASE_MS, PROJECTION_RETRY_MAX_MS, PROJECTION_WAKE_DELAY_MS, PROJECTION_WRITE_CONCURRENCY, SettingsError,
-    VariableReader,
+    COMMAND_LOCK_MAX_WAIT_MS, COMMAND_LOCK_MAX_WAITERS, DEFAULT_FAILED_TASK_WINDOW, DEFAULT_PROJECTION_LAG_CAP,
+    FAILED_TASK_WINDOW_MS, MAX_FAILED_TASK_WINDOW, PROJECTION_KEY_BUFFER, PROJECTION_LAG_CAP, PROJECTION_LEASE_MS,
+    PROJECTION_MAX_BATCH, PROJECTION_PAGE, PROJECTION_POLL_MS, PROJECTION_REBUILD_KEYS, PROJECTION_RETRY_BASE_MS,
+    PROJECTION_RETRY_MAX_MS, PROJECTION_WAKE_DELAY_MS, PROJECTION_WRITE_CONCURRENCY, SettingsError, VariableReader,
 };
 use cqrsx_core::{
     command::locks::{DEFAULT_LOCK_MAX_WAIT, DEFAULT_LOCK_MAX_WAITERS, LockLimits, LockLimitsError},
@@ -94,6 +94,19 @@ pub(super) fn projection_config(read: &VariableReader) -> Result<ProcessorConfig
 pub(super) fn lag_cap(read: &VariableReader) -> Result<NonZeroU64, SettingsError> {
     let cap = read.value(PROJECTION_LAG_CAP, DEFAULT_PROJECTION_LAG_CAP.get())?;
     NonZeroU64::new(cap).ok_or_else(|| read.invalid(PROJECTION_LAG_CAP, "must be positive"))
+}
+
+/// How long a failed task counts as one that may still run: from no time at all (the failed tasks are not looked at)
+/// to [`MAX_FAILED_TASK_WINDOW`].
+pub(super) fn failed_task_window(read: &VariableReader) -> Result<Duration, SettingsError> {
+    let window = read.millis(FAILED_TASK_WINDOW_MS, DEFAULT_FAILED_TASK_WINDOW)?;
+    if window > MAX_FAILED_TASK_WINDOW {
+        return Err(read.invalid(
+            FAILED_TASK_WINDOW_MS,
+            &format!("must not exceed {}", MAX_FAILED_TASK_WINDOW.as_millis()),
+        ));
+    }
+    Ok(window)
 }
 
 #[cfg(test)]
@@ -261,5 +274,30 @@ mod tests {
             let error = settings(&pairs).unwrap_err().to_string();
             assert!(error.starts_with(&format!("{name}: ")), "{pairs:?}: {error}");
         }
+    }
+
+    const FAILED_WINDOW: &str = "TICKETING_FAILED_TASK_WINDOW_MS";
+
+    fn window(pairs: &[(&'static str, &str)]) -> Result<Duration, SettingsError> {
+        reading(pairs, failed_task_window)
+    }
+
+    #[test]
+    fn the_failed_task_window_defaults_to_three_days_and_holds_nothing_and_ten_years() {
+        assert_eq!(window(&[]).unwrap(), DEFAULT_FAILED_TASK_WINDOW);
+        assert_eq!(window(&[(FAILED_WINDOW, "0")]).unwrap(), Duration::ZERO);
+        let longest = MAX_FAILED_TASK_WINDOW.as_millis().to_string();
+        assert_eq!(window(&[(FAILED_WINDOW, longest.as_str())]).unwrap(), MAX_FAILED_TASK_WINDOW);
+    }
+
+    #[test]
+    fn the_failed_task_window_names_the_variable_it_rejects() {
+        let too_long = (MAX_FAILED_TASK_WINDOW.as_millis() + 1).to_string();
+        for value in [too_long.as_str(), "-1", "three days", "1.5"] {
+            let error = window(&[(FAILED_WINDOW, value)]).unwrap_err().to_string();
+            assert!(error.starts_with(&format!("{FAILED_WINDOW}: ")), "{value}: {error}");
+        }
+        let error = window(&[(FAILED_WINDOW, too_long.as_str())]).unwrap_err().to_string();
+        assert!(error.ends_with("must not exceed 315360000000"), "{error}");
     }
 }

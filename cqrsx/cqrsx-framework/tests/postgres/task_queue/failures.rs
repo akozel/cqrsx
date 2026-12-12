@@ -103,11 +103,11 @@ async fn queue_statements_need_no_transaction_nor_the_right_to_change_settings()
     let task = new_task();
     enqueue(&db.pool, vec![task.clone()]).await;
     let queue = PostgresTaskQueue::new(pool.clone());
-    let waiting = queue.without_handler(&[], Duration::ZERO).await.unwrap();
+    let stored = queue.stored_formats(Duration::ZERO).await.unwrap();
     assert_eq!(
-        waiting.len(),
+        stored.len(),
         1,
-        "the check of the tasks without a handler reads under the same role"
+        "the read of the stored task formats works under the same role"
     );
     let owned = claim(&queue).await.pop().unwrap();
     assert_eq!(

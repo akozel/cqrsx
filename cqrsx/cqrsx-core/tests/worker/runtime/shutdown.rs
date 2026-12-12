@@ -261,12 +261,11 @@ async fn cancellation_in_a_ready_claim_discards_the_batch_without_execution() {
         async fn recover_expired(&self, limit: usize) -> Result<LeaseRecoveryReport, TaskProcessingError> {
             self.inner.recover_expired(limit).await
         }
-        async fn without_handler(
+        async fn stored_formats(
             &self,
-            handled: &[cqrsx_core::task::format::TaskFormat],
-            waiting: std::time::Duration,
-        ) -> Result<Vec<cqrsx_core::worker::queue::TasksWithoutHandler>, TaskProcessingError> {
-            self.inner.without_handler(handled, waiting).await
+            failed_within: std::time::Duration,
+        ) -> Result<Vec<cqrsx_core::worker::queue::StoredTaskFormat>, TaskProcessingError> {
+            self.inner.stored_formats(failed_within).await
         }
     }
     let queue = Arc::new(Queue::default());

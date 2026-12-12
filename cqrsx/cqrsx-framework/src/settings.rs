@@ -26,7 +26,7 @@ use thiserror::Error;
 mod read;
 pub(crate) mod variables;
 
-use read::{below_handler_timeout, command_lock_limits, lag_cap, projection_config};
+use read::{below_handler_timeout, command_lock_limits, failed_task_window, lag_cap, projection_config};
 pub use variables::duration_text;
 use variables::{VariableReader, variable};
 
@@ -53,6 +53,11 @@ pub fn redacted(url: &str) -> String {
 pub const DEFAULT_SNAPSHOT_EVERY: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 /// Events counted at most for how far a view is behind its journal: the cap of `count_after` on PostgreSQL.
 pub const DEFAULT_PROJECTION_LAG_CAP: NonZeroU64 = NonZeroU64::new(100_000).unwrap();
+/// How long a failed task counts as one that may still run, when the build asks the queue for the formats it holds:
+/// three days.
+pub const DEFAULT_FAILED_TASK_WINDOW: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// The longest window of the failed tasks a variable may set: ten years.
+pub const MAX_FAILED_TASK_WINDOW: Duration = Duration::from_secs(3650 * 24 * 60 * 60);
 /// The name the framework gives its connections (PostgreSQL's `application_name`, MongoDB's `appName`) and its log lines.
 pub const DEFAULT_APPLICATION_NAME: &str = "cqrsx";
 /// Where [`Builder::serve`](crate::build::Builder::serve) listens.
@@ -72,10 +77,11 @@ const PROJECTION_MAX_BATCH: &str = "PROJECTION_MAX_BATCH";
 const PROJECTION_REBUILD_KEYS: &str = "PROJECTION_REBUILD_KEYS";
 const PROJECTION_WAKE_DELAY_MS: &str = "PROJECTION_WAKE_DELAY_MS";
 const PROJECTION_LAG_CAP: &str = "PROJECTION_LAG_CAP";
+const FAILED_TASK_WINDOW_MS: &str = "FAILED_TASK_WINDOW_MS";
 const NODE_NAME: &str = "NODE_NAME";
 const HTTP_ADDR: &str = "HTTP_ADDR";
 /// The task runtime's own variables, read without the prefix and untrimmed (`TaskRuntimeConfig::from_lookup`).
-pub(crate) const OUTBOX: [&str; 10] = [
+pub(crate) const OUTBOX: [&str; 9] = [
     "OUTBOX_WORKER_CONCURRENCY",
     "OUTBOX_BUFFER_CAPACITY",
     "OUTBOX_BUFFER_REFILL_PERCENT",
@@ -85,7 +91,6 @@ pub(crate) const OUTBOX: [&str; 10] = [
     "OUTBOX_STORAGE_TIMEOUT_MS",
     "OUTBOX_WORKER_RESTART_LIMIT",
     "OUTBOX_WORKER_RESTART_WINDOW_MS",
-    "OUTBOX_HANDLER_CHECK_MS",
 ];
 
 /// The variables the framework reads, by their names after the prefix (`OUTBOX_*` as they are): those of the components
@@ -106,6 +111,7 @@ pub(crate) fn variables() -> Vec<&'static str> {
         PROJECTION_REBUILD_KEYS,
         PROJECTION_WAKE_DELAY_MS,
         PROJECTION_LAG_CAP,
+        FAILED_TASK_WINDOW_MS,
         NODE_NAME,
     ];
     names.extend(StoreSettings::variables());
@@ -186,6 +192,7 @@ pub struct Settings {
     processor: ProcessorConfig,
     node_name: Option<String>,
     lag_cap: NonZeroU64,
+    failed_task_window: Duration,
     task_runtime: TaskRuntimeConfig,
     stores: StoreSettings,
     http_addr: SocketAddr,
@@ -202,6 +209,7 @@ impl Default for Settings {
             processor: ProcessorConfig::default(),
             node_name: None,
             lag_cap: DEFAULT_PROJECTION_LAG_CAP,
+            failed_task_window: DEFAULT_FAILED_TASK_WINDOW,
             task_runtime: TaskRuntimeConfig::default(),
             stores: StoreSettings::default(),
             http_addr: DEFAULT_HTTP_ADDR,
@@ -253,6 +261,7 @@ impl Settings {
         let lock_limits = command_lock_limits(&read, task_runtime.worker_pool().handler_timeout())?;
         let processor = projection_config(&read)?;
         let lag_cap = lag_cap(&read)?;
+        let failed_task_window = failed_task_window(&read)?;
         let stores = StoreSettings::read(&read)?;
         Ok(Self {
             prefix: prefix.to_owned(),
@@ -263,6 +272,7 @@ impl Settings {
             processor,
             node_name: read.text(NODE_NAME),
             lag_cap,
+            failed_task_window,
             task_runtime,
             stores,
             http_addr: read.value(HTTP_ADDR, DEFAULT_HTTP_ADDR)?,
@@ -325,6 +335,12 @@ impl Settings {
     /// Every executor: a snapshot of an aggregate every this many events.
     pub fn snapshot_every(&self) -> NonZeroUsize {
         self.snapshot_every
+    }
+
+    /// The build asks the queue for the formats of the tasks that may still run: the pending ones, those in work and the
+    /// failed ones that failed within this long.
+    pub fn failed_task_window(&self) -> Duration {
+        self.failed_task_window
     }
 
     pub fn conflict_retry(&self) -> AggregateConflictRetryPolicy {
@@ -431,6 +447,7 @@ impl Settings {
                 projection.pages_in_flight().to_string(),
             ),
             (name(PROJECTION_LAG_CAP), self.lag_cap.to_string()),
+            (name(FAILED_TASK_WINDOW_MS), duration_text(self.failed_task_window)),
             (name(NODE_NAME), self.node_name.clone().unwrap_or_else(|| "none".to_owned())),
             ("OUTBOX_WORKER_CONCURRENCY".to_owned(), worker.concurrency().to_string()),
             ("OUTBOX_BUFFER_CAPACITY".to_owned(), worker.buffer_capacity().to_string()),
@@ -455,10 +472,6 @@ impl Settings {
             (
                 "OUTBOX_WORKER_RESTART_WINDOW_MS".to_owned(),
                 duration_text(worker.worker_restart_window()),
-            ),
-            (
-                "OUTBOX_HANDLER_CHECK_MS".to_owned(),
-                duration_text(worker.handler_check_interval()),
             ),
             ("outbox.lease_budget".to_owned(), lease_budget),
         ];
@@ -591,6 +604,43 @@ mod tests {
         assert_eq!(value("OUTBOX_LEASE_MS"), Some("45 s"));
         assert_eq!(value("OUTBOX_BUFFER_REFILL_PERCENT"), Some("25 %"));
         assert_eq!(value("projection.pages_in_flight"), Some("63"));
+    }
+
+    /// The window of the failed tasks: three days by default, a variable of the prefix, or the application's value where
+    /// the variable is absent; the description names it.
+    #[test]
+    fn the_window_of_the_failed_tasks_is_three_days_unless_a_variable_or_the_application_sets_it() {
+        const APPLICATION: ApplicationDefaults = ApplicationDefaults::new("shop", &[("FAILED_TASK_WINDOW_MS", "1000")]);
+        let settings = |defaults: &ApplicationDefaults, pairs: &[(&str, &str)]| {
+            let pairs: std::collections::HashMap<String, String> =
+                pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            Settings::from_lookup("SHOP", |name| pairs.get(name).cloned(), defaults).unwrap()
+        };
+        assert_eq!(Settings::default().failed_task_window(), DEFAULT_FAILED_TASK_WINDOW);
+        assert_eq!(DEFAULT_FAILED_TASK_WINDOW, Duration::from_secs(3 * 86_400));
+        assert_eq!(MAX_FAILED_TASK_WINDOW, Duration::from_secs(3650 * 86_400));
+        assert_eq!(
+            settings(&ApplicationDefaults::LIBRARY, &[]).failed_task_window(),
+            DEFAULT_FAILED_TASK_WINDOW
+        );
+        assert_eq!(
+            settings(&APPLICATION, &[]).failed_task_window(),
+            Duration::from_secs(1),
+            "the application's value"
+        );
+        let own = settings(&APPLICATION, &[("SHOP_FAILED_TASK_WINDOW_MS", "60000")]);
+        assert_eq!(own.failed_task_window(), Duration::from_secs(60), "the variable wins");
+        let described = own.description();
+        assert_eq!(
+            described.get("SHOP_FAILED_TASK_WINDOW_MS").map(String::as_str),
+            Some(duration_text(Duration::from_secs(60)).as_str())
+        );
+        let off = settings(&APPLICATION, &[("SHOP_FAILED_TASK_WINDOW_MS", "0")]);
+        assert_eq!(
+            off.failed_task_window(),
+            Duration::ZERO,
+            "no window: the failed tasks are not looked at"
+        );
     }
 
     /// A key described twice would fail every build: the framework's settings describe each key once.

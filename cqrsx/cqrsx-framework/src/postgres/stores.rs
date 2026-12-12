@@ -17,7 +17,7 @@ use crate::stores::ProjectionStoreKind;
 use crate::{
     build::{
         BuildError,
-        formats::{FormatSource, JournalChecker, check_stored_formats},
+        formats::{FormatSource, JournalChecker, TaskFormatSource, check_stored_formats, check_stored_task_formats},
         install::{ExecutorParts, ViewParts},
     },
     settings::Settings,
@@ -28,6 +28,7 @@ use cqrsx_core::{
     domain::{aggregate::Aggregate, command::Command, rejection::Rejection},
     journal::store::EventSourcedStore,
     reactions::Reactions,
+    task::format::TaskFormat,
     view::View,
 };
 #[cfg(feature = "operation-utils")]
@@ -63,14 +64,17 @@ impl PostgresStores {
     /// the plan (main, projection, history). What the framework opens it asks at once for what it will use: the tables of
     /// the journal, the unique index of its commands and the index of its formats, of the checkpoints and of each view of
     /// `views`, the database of MongoDB, and the stored formats of the journals of `journals`, the aggregate types the
-    /// modules name: a format the events of a type do not list refuses the build. The formats are read over the
-    /// connection that asked for the schema, with the statement timeout of the main pool, so the start opens one
-    /// connection of a pool and no more. What the application hands over is its own and is not asked.
+    /// modules name: a format the events of a type do not list refuses the build. The formats of the tasks that may still
+    /// run are then read, and compared with `handled`, the formats of the build's task handlers: a version of a task type
+    /// the build handles that it has no handler for refuses the build. Both are read over the connection that asked for
+    /// the schema, with the statement timeout of the main pool, so the start opens one connection of a pool and no more.
+    /// What the application hands over is its own and is not asked.
     pub(crate) async fn open(
         choice: StoreChoice,
         settings: &Settings,
         views: &[&'static str],
         journals: &[JournalChecker],
+        handled: &[TaskFormat],
     ) -> Result<Self, BuildError> {
         let pools = match choice.pools {
             Some(pools) => pools,
@@ -83,6 +87,8 @@ impl PostgresStores {
                     connection: &mut connection,
                 };
                 check_stored_formats(&mut source, journals).await?;
+                let mut queue = TaskFormatSource::Postgres(&mut connection);
+                check_stored_task_formats(&mut queue, handled, settings.failed_task_window()).await?;
                 pools
             }
         };

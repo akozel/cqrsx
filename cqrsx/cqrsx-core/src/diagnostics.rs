@@ -299,19 +299,6 @@ pub(crate) fn log_task_failure(task: &crate::worker::queue::settlement::TaskFail
     );
 }
 
-/// Pending tasks of a format the process has no handler for. Expected while two releases run, hence `warn`; the line
-/// names the format and counts, no task id and no payload.
-pub(crate) fn log_tasks_without_handler(tasks: &crate::worker::queue::TasksWithoutHandler) {
-    tracing::warn!(
-        component = "task",
-        task_type = %safe_type(tasks.format.task_type()),
-        task_version = tasks.format.task_version(),
-        tasks = tasks.tasks,
-        waiting_seconds = tasks.waiting.as_secs(),
-        "tasks wait for a handler this process does not have"
-    );
-}
-
 /// A task's handler panicked; the attempt is settled as a retry. Neither the panic's message nor the payload nor the
 /// lease token reach the log: the message may hold the payload, the token fences the lease.
 pub(crate) fn log_task_handler_panic(attempt: &crate::task::attempt::TaskAttempt) {
@@ -379,11 +366,6 @@ pub(crate) mod test_support {
         let decode = DecodeError::unknown(unread);
         log_command_failure("prime", "unexpected", &decode);
         log_projection_batch_failure("prime", "prime", "prime", 1, &decode);
-        log_tasks_without_handler(&crate::worker::queue::TasksWithoutHandler {
-            format: crate::task::format::TaskFormat::try_new("prime", 1).unwrap(),
-            tasks: 1,
-            waiting: std::time::Duration::ZERO,
-        });
     }
 }
 

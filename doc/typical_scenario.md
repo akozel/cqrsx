@@ -127,11 +127,11 @@ The release:
 4. After the first event of a new version or of a new type the release cannot be rolled back for the aggregates
    that hold one: the old build does not read it. A node of the old build that is started after that event does not
    start and names the format ([G-46](guarantees.md)); a node that is running answers as step 3 says.
-   Before that, a rollback is safe for the journal: the old build does not use a snapshot it cannot trust. Before
-   a rollback also look at the outbox
-   ([tasks by format](../cqrsx/cqrsx-framework/README.md#tasks-by-format)): a task of a format the old build has no
-   handler for stays pending under it, and the old build only warns about it in its log. A view the new build fed must
-   be rebuilt; a view the new build gave a new name left the old view as it was.
+   Before that, a rollback is safe for the journal: the old build does not use a snapshot it cannot trust. The
+   outbox closes a rollback too ([tasks by format](../cqrsx/cqrsx-framework/README.md#tasks-by-format)): the old
+   build does not start over a queue that holds a task of a version it has no handler for
+   ([G-44](guarantees.md)). A view the new build fed must be rebuilt; a view the new build gave a new name left
+   the old view as it was.
 
 After the release:
 

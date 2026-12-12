@@ -245,11 +245,64 @@ async fn probe_format_index(connection: &mut PgConnection) -> Result<(), Postgre
     )))
 }
 
+/// The columns and the condition of the index `transactional_outbox` must hold for its failed tasks, in the order of the
+/// index, for the text of the refusal.
+const FAILED_INDEX: &str = "(task_type, task_version, finished_at DESC) where status = 'failed'";
+
+/// Whether `transactional_outbox` has a valid B-tree index over exactly the columns `task_type`, `task_version` and
+/// `finished_at` in that order, the first two ascending and the last descending, for the rows whose status is `failed`
+/// and no others, without an expression or an included column; found by its columns and its condition and not by its
+/// name. Each column of the index has the collation of its column of the table, as for the index of the formats: the
+/// statement of the stored task formats walks the index by the order of the table's columns. The condition is compared
+/// as the database prints it, without parentheses and blanks.
+const FAILED_INDEX_QUERY: &str = "SELECT EXISTS (
+  SELECT 1
+    FROM pg_index AS i
+    JOIN pg_class AS c ON c.oid = i.indexrelid
+    JOIN pg_am AS m ON m.oid = c.relam
+    WHERE i.indrelid = 'transactional_outbox'::regclass
+      AND m.amname = 'btree'
+      AND i.indisvalid
+      AND i.indexprs IS NULL
+      AND i.indnatts = 3 AND i.indnkeyatts = 3
+      AND regexp_replace(pg_get_expr(i.indpred, i.indrelid), '[()[:space:]]', '', 'g') = 'status=''failed''::text'
+      AND (SELECT array_agg(a.attname::text ORDER BY k.place)
+             FROM unnest(i.indkey::int2[], i.indcollation::oid[]) WITH ORDINALITY AS k(attnum, sorted_by, place)
+             JOIN pg_attribute AS a
+               ON a.attrelid = i.indrelid AND a.attnum = k.attnum AND a.attcollation = k.sorted_by)
+          = ARRAY['task_type', 'task_version', 'finished_at']::text[]
+      AND i.indoption = '0 0 3'::int2vector
+      AND NOT EXISTS (SELECT 1
+                        FROM unnest(i.indcollation::oid[]) AS used(id)
+                        JOIN pg_collation AS l ON l.oid = used.id
+                        WHERE NOT l.collisdeterministic)
+)";
+
+/// Asks for the index of the failed tasks on `transactional_outbox`, which the statement of the stored task formats
+/// jumps along.
+async fn probe_failed_index(connection: &mut PgConnection) -> Result<(), PostgresOpenError> {
+    let schema = |source| PostgresOpenError::Schema {
+        table: "transactional_outbox",
+        source,
+    };
+    let found: bool = sqlx::query_scalar(FAILED_INDEX_QUERY)
+        .fetch_one(connection)
+        .await
+        .map_err(schema)?;
+    if found {
+        return Ok(());
+    }
+    Err(schema(sqlx::Error::Configuration(
+        format!("no index on {FAILED_INDEX}").into(),
+    )))
+}
+
 /// Asks the database at start for every table of `tables` with its columns, reading no row: a schema not applied, a
 /// table of a view not created or a column missing fails the build ([`PostgresOpenError::Schema`]) instead of every command,
 /// task and processor after the start. Of `events` it asks also for the unique index over a command of an aggregate and for
-/// the index of the stored formats. It returns the connection it asked over: the caller asks the journal for its stored
-/// formats over the same one.
+/// the index of the stored formats, of `transactional_outbox` for the index of the failed tasks. It returns the
+/// connection it asked over: the caller asks the journal for its stored formats, and then the queue for the formats of
+/// its tasks, over the same one.
 pub(super) async fn probe(
     pool: &PgPool,
     tables: &[(&'static str, &'static str)],
@@ -265,9 +318,13 @@ pub(super) async fn probe(
             .execute(&mut *connection)
             .await
             .map_err(|source| PostgresOpenError::Schema { table, source })?;
-        if table == "events" {
-            probe_command_key(&mut connection).await?;
-            probe_format_index(&mut connection).await?;
+        match table {
+            "events" => {
+                probe_command_key(&mut connection).await?;
+                probe_format_index(&mut connection).await?;
+            }
+            "transactional_outbox" => probe_failed_index(&mut connection).await?,
+            _ => {}
         }
     }
     Ok(connection)
@@ -349,6 +406,47 @@ mod tests {
             failed
                 .to_string()
                 .starts_with("the stored formats of the journal of `show` could not be read: "),
+            "{failed}"
+        );
+        drop(connection);
+        database.close().await;
+    }
+
+    /// G-44: a queue that stops answering after the probe of the schema fails the build as a failure of the moment. The
+    /// connection the probe returned is ended by the server before the formats of the tasks are read over it.
+    #[tokio::test]
+    async fn a_queue_that_stops_answering_after_the_probe_is_a_failure_of_the_moment() {
+        use crate::{
+            build::{
+                BuildError,
+                formats::{TaskFormatSource, check_stored_task_formats},
+            },
+            process::FailureCause,
+        };
+        use cqrsx_core::task::format::TaskFormat;
+        let database = journal_database().await;
+        let mut connection = probe(&database.pool, &JOURNAL_TABLES).await.unwrap();
+        let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(backend)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert!(ended);
+        let handled = [TaskFormat::try_new("record_ticket", 1).unwrap()];
+        let mut source = TaskFormatSource::Postgres(&mut connection);
+        let failed = check_stored_task_formats(&mut source, &handled, std::time::Duration::from_secs(60))
+            .await
+            .unwrap_err();
+        assert!(matches!(&failed, BuildError::StoredTaskFormats { .. }), "{failed:?}");
+        assert_eq!(failed.cause(), FailureCause::Runtime);
+        assert!(
+            failed
+                .to_string()
+                .starts_with("the formats of the tasks in the queue could not be read: "),
             "{failed}"
         );
         drop(connection);
@@ -744,6 +842,166 @@ mod tests {
         .await
         .unwrap();
         format_index(pool).await.unwrap_err();
+        database.close().await;
+    }
+
+    /// The check of the index of the failed tasks, over a connection of `pool`.
+    async fn failed_index(pool: &PgPool) -> Result<(), PostgresOpenError> {
+        let mut connection = pool.acquire().await.unwrap();
+        probe_failed_index(&mut connection).await
+    }
+
+    /// The canonical schema creates the index of the failed tasks over its three columns, the last descending, for the
+    /// failed rows alone, and the probe finds it; the probe of the journal asks for it.
+    #[tokio::test]
+    async fn the_canonical_schema_has_the_index_of_the_failed_tasks_and_the_probe_finds_it() {
+        let database = journal_database().await;
+        let (definition, predicate, options): (String, String, String) = sqlx::query_as(
+            "SELECT x.indexdef, pg_get_expr(i.indpred, i.indrelid), i.indoption::text
+               FROM pg_indexes x
+               JOIN pg_index i ON i.indexrelid = x.indexname::regclass
+               WHERE x.indexname = 'transactional_outbox_failed_idx'",
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap();
+        assert!(
+            definition.contains("USING btree (task_type, task_version, finished_at DESC)"),
+            "{definition}"
+        );
+        assert_eq!(
+            predicate, "(status = 'failed'::text)",
+            "the text the probe compares, parentheses and blanks apart"
+        );
+        assert_eq!(
+            options, "0 0 3",
+            "the last column descends, nulls first as the database sorts a descending column"
+        );
+        failed_index(&database.pool).await.unwrap();
+        probe(&database.pool, &JOURNAL_TABLES).await.unwrap();
+        database.close().await;
+    }
+
+    /// A journal without the index of the failed tasks is refused by the probe of its tables, as the configuration, with
+    /// the columns and the condition in the text.
+    #[tokio::test]
+    async fn the_probe_of_the_journal_fails_without_the_index_of_the_failed_tasks() {
+        use crate::process::FailureCause;
+        let database = journal_database().await;
+        sqlx::raw_sql("DROP INDEX transactional_outbox_failed_idx")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let missing = probe(&database.pool, &JOURNAL_TABLES).await.unwrap_err();
+        assert!(
+            matches!(
+                missing,
+                PostgresOpenError::Schema {
+                    table: "transactional_outbox",
+                    source: sqlx::Error::Configuration(_)
+                }
+            ),
+            "{missing:?}"
+        );
+        assert!(
+            missing
+                .to_string()
+                .ends_with("no index on (task_type, task_version, finished_at DESC) where status = 'failed'"),
+            "{missing}"
+        );
+        assert_eq!(missing.cause(), FailureCause::Configuration);
+        database.close().await;
+    }
+
+    /// The index of the failed tasks is found by its columns, their order and direction and its condition: any name; nothing
+    /// that only looks like it is accepted: other columns, another order, the last column ascending or with nulls last,
+    /// fewer or more columns, an included column, an expression, no condition or another one, a collation other than the
+    /// column's, an index that is not valid.
+    #[tokio::test]
+    async fn the_index_of_the_failed_tasks_is_found_by_its_columns_and_condition_and_nothing_else_stands_in_for_it() {
+        use crate::process::FailureCause;
+        let database = journal_database().await;
+        let pool = &database.pool;
+        sqlx::raw_sql("DROP INDEX transactional_outbox_failed_idx")
+            .execute(pool)
+            .await
+            .unwrap();
+        let cases = [
+            ("(task_type, task_version, finished_at DESC) WHERE status = 'failed'", true),
+            ("(task_type, task_version, created_at DESC) WHERE status = 'failed'", false),
+            ("(task_version, task_type, finished_at DESC) WHERE status = 'failed'", false),
+            ("(task_type, task_version, finished_at) WHERE status = 'failed'", false),
+            (
+                "(task_type, task_version, finished_at DESC NULLS LAST) WHERE status = 'failed'",
+                false,
+            ),
+            ("(task_type, task_version) WHERE status = 'failed'", false),
+            (
+                "(task_type, task_version, finished_at DESC, id) WHERE status = 'failed'",
+                false,
+            ),
+            (
+                "(task_type, task_version, finished_at DESC) INCLUDE (id) WHERE status = 'failed'",
+                false,
+            ),
+            (
+                "(task_type, task_version, (attempts + 0) DESC) WHERE status = 'failed'",
+                false,
+            ),
+            ("(task_type, task_version, finished_at DESC)", false),
+            ("(task_type, task_version, finished_at DESC) WHERE status = 'pending'", false),
+            (
+                "(task_type, task_version, finished_at DESC) WHERE status = 'failed' AND attempts > 0",
+                false,
+            ),
+            (
+                "(task_type COLLATE \"C\", task_version, finished_at DESC) WHERE status = 'failed'",
+                false,
+            ),
+        ];
+        for (definition, found) in cases {
+            sqlx::raw_sql(&format!("CREATE INDEX v ON transactional_outbox {definition}"))
+                .execute(pool)
+                .await
+                .unwrap();
+            let result = failed_index(pool).await;
+            if found {
+                result.unwrap_or_else(|error| panic!("{definition}: {error}"));
+            } else {
+                let error = result.expect_err(definition);
+                assert!(
+                    matches!(
+                        error,
+                        PostgresOpenError::Schema {
+                            table: "transactional_outbox",
+                            ..
+                        }
+                    ),
+                    "{definition}: {error:?}"
+                );
+                assert!(
+                    error
+                        .to_string()
+                        .ends_with("no index on (task_type, task_version, finished_at DESC) where status = 'failed'"),
+                    "{definition}: {error}"
+                );
+                assert_eq!(error.cause(), FailureCause::Configuration, "{definition}");
+            }
+            sqlx::raw_sql("DROP INDEX v").execute(pool).await.unwrap();
+        }
+        // The right definition, but an index the database does not use (a failed build leaves one so).
+        sqlx::raw_sql(
+            "CREATE INDEX v ON transactional_outbox (task_type, task_version, finished_at DESC) WHERE status = 'failed'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        failed_index(pool).await.unwrap();
+        sqlx::raw_sql("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'v'::regclass")
+            .execute(pool)
+            .await
+            .unwrap();
+        failed_index(pool).await.unwrap_err();
         database.close().await;
     }
 

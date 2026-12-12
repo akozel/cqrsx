@@ -33,3 +33,7 @@ CREATE INDEX IF NOT EXISTS transactional_outbox_ready_idx
 CREATE INDEX IF NOT EXISTS transactional_outbox_expired_idx
     ON transactional_outbox (lease_until, id)
     WHERE status = 'processing';
+
+CREATE INDEX IF NOT EXISTS transactional_outbox_failed_idx
+    ON transactional_outbox (task_type, task_version, finished_at DESC)
+    WHERE status = 'failed';

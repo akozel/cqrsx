@@ -16,7 +16,7 @@ pub(crate) mod test_support {
     use std::process::Command;
 
     /// The variables of the core's configurations: a child process starts without them.
-    const VARIABLES: [&str; 10] = [
+    const VARIABLES: [&str; 9] = [
         "OUTBOX_STORAGE_TIMEOUT_MS",
         "OUTBOX_WORKER_CONCURRENCY",
         "OUTBOX_BUFFER_CAPACITY",
@@ -26,7 +26,6 @@ pub(crate) mod test_support {
         "OUTBOX_LEASE_MS",
         "OUTBOX_WORKER_RESTART_LIMIT",
         "OUTBOX_WORKER_RESTART_WINDOW_MS",
-        "OUTBOX_HANDLER_CHECK_MS",
     ];
 
     pub(crate) fn scenario() -> Option<String> {

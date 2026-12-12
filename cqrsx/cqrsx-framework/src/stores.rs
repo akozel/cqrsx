@@ -5,7 +5,7 @@
 //! The choice is a record of the builder ([`StoreChoice`], with the kinds [`EventStoreKind`] and
 //! [`ProjectionStoreKind`]) until the stores are opened ([`StoreChoice::open`]), and [`OpenedStores`] after.
 #[cfg(feature = "test-utils")]
-use crate::build::formats::{FormatSource, check_stored_formats};
+use crate::build::formats::{FormatSource, TaskFormatSource, check_stored_formats, check_stored_task_formats};
 #[cfg(feature = "test-utils")]
 use crate::memory::{MemoryProjectionStore, MemoryStores};
 #[cfg(feature = "projections-mongodb")]
@@ -39,7 +39,7 @@ use cqrsx_core::{
     task::format::TaskFormat,
     view::View,
     worker::queue::{
-        TaskProcessingError, TaskQueue, TasksWithoutHandler,
+        StoredTaskFormat, TaskProcessingError, TaskQueue,
         lease::LeasedTask,
         settlement::{LeaseRecoveryReport, SettlementRequest, SettlementResult},
     },
@@ -177,8 +177,10 @@ impl StoreChoice {
     /// that a schema not applied or a journal without its indexes fails here; stores the application hands over are its
     /// own and are not asked. The journal is asked also for the stored formats of `journals`, the aggregate types the
     /// modules name: a format the events of a type do not list refuses the build
-    /// ([`check_stored_formats`](crate::build::formats::check_stored_formats)); the journal in memory is new and holds
-    /// none.
+    /// ([`check_stored_formats`](crate::build::formats::check_stored_formats)); the queue is asked once for the formats of
+    /// the tasks that may still run, which must have a handler among `handled` for every version of a task type that has
+    /// one ([`check_stored_task_formats`](crate::build::formats::check_stored_task_formats)). The journal and the queue in
+    /// memory are new and hold none.
     #[cfg_attr(
         not(feature = "event-store-postgres"),
         expect(unused_variables, reason = "nothing to open or to ask in memory")
@@ -189,6 +191,7 @@ impl StoreChoice {
         settings: &Settings,
         views: &[&'static str],
         journals: &[JournalChecker],
+        handled: &[TaskFormat],
     ) -> Result<OpenedStores, BuildError> {
         match event_store {
             #[cfg(feature = "test-utils")]
@@ -196,11 +199,13 @@ impl StoreChoice {
                 let projections = matches!(self.projections, Some(ProjectionStoreKind::Memory)).then(MemoryProjectionStore::new);
                 let stores = MemoryStores::new(projections);
                 check_stored_formats(&mut FormatSource::Memory(&stores.journal), journals).await?;
+                let window = settings.failed_task_window();
+                check_stored_task_formats(&mut TaskFormatSource::Memory(&stores.task_queue), handled, window).await?;
                 Ok(OpenedStores::Memory(stores))
             }
             #[cfg(feature = "event-store-postgres")]
             EventStoreKind::Postgres => Ok(OpenedStores::Postgres(
-                PostgresStores::open(self, settings, views, journals).await?,
+                PostgresStores::open(self, settings, views, journals, handled).await?,
             )),
         }
     }
@@ -371,16 +376,12 @@ impl TaskQueue for JournalTaskQueue {
         }
     }
 
-    async fn without_handler(
-        &self,
-        handled: &[TaskFormat],
-        waiting: Duration,
-    ) -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> {
+    async fn stored_formats(&self, failed_within: Duration) -> Result<Vec<StoredTaskFormat>, TaskProcessingError> {
         match self {
             #[cfg(feature = "test-utils")]
-            Self::Memory(queue) => queue.without_handler(handled, waiting).await,
+            Self::Memory(queue) => queue.stored_formats(failed_within).await,
             #[cfg(feature = "event-store-postgres")]
-            Self::Postgres(queue) => queue.without_handler(handled, waiting).await,
+            Self::Postgres(queue) => queue.stored_formats(failed_within).await,
         }
     }
 }

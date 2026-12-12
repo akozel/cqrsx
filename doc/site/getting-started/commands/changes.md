@@ -104,8 +104,8 @@ another JSON.
 ```
 
 The handler of version 1 leaves the code when the queue holds no task of version 1
-([Two releases at once](/under-the-hood/event-versions/two-releases)). A task whose handler left too early is not
-lost: the task waits in the queue, and the log warns that tasks wait for a handler the process does not have.
+([Two releases at once](/under-the-hood/event-versions/two-releases)). A build without the handler of a version
+the queue still holds does not start: it names the task and its version, and the task waits in the queue.
 
 ## The same command, again
 

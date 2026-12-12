@@ -1,5 +1,8 @@
 //! The framework's own log lines, fixed in their fields so that no id, payload or error text reaches them.
-use cqrsx_core::{diagnostics::safe_type, journal::check::FormatCheck};
+use crate::build::task_formats_text;
+use cqrsx_core::{
+    diagnostics::safe_type, journal::check::FormatCheck, task::format::TaskFormat, worker::queue::check::TaskFormatCheck,
+};
 
 /// A command for an aggregate type the framework does not know: a wiring fault, logged without the id.
 pub(crate) fn log_unregistered_aggregate(aggregate_type: &str) {
@@ -29,6 +32,29 @@ pub(crate) fn log_stored_formats(check: &FormatCheck) {
             aggregate_type = safe_type(check.aggregate_type),
             stored_formats = check.stored.len(),
             "the events of the aggregate type list no formats: the stored formats of its journal are not checked"
+        );
+    }
+}
+
+/// The formats of the tasks that may still run, compared with the handlers of the build: one `info` line with the number
+/// of formats (a format in two states is one), and a `warn` line with the formats of the task types the build has no
+/// handler for at all, which another process runs. The names from the queue reach the line through `safe_type`.
+pub(crate) fn log_stored_task_formats(check: &TaskFormatCheck) {
+    // The answer of the queue is in the order of the formats, so the states of one format are neighbours.
+    let mut formats: Vec<&TaskFormat> = check.stored.iter().map(|stored| &stored.format).collect();
+    formats.dedup();
+    tracing::info!(
+        component = "framework",
+        operation = "check_task_formats",
+        stored_formats = formats.len(),
+        "the build has a handler for every stored version of its task types"
+    );
+    if !check.other_types.is_empty() {
+        tracing::warn!(
+            component = "framework",
+            operation = "check_task_formats",
+            formats = task_formats_text(&check.other_types),
+            "the queue holds tasks of types this build has no handler for"
         );
     }
 }

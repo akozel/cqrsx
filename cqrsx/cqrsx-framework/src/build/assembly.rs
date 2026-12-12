@@ -9,8 +9,13 @@ use crate::{
 use cqrsx_core::{
     command::observer::AnyCommandObserver,
     projection::runtime::ProjectionRuntime,
-    task::policy::Policies,
-    worker::{adapter::boxed::BoxedTaskAdapter, context::Executors, dependencies::Dependencies, dispatcher::TaskDispatcher},
+    task::{format::TaskFormat, policy::Policies},
+    worker::{
+        adapter::{TaskAdapter, boxed::BoxedTaskAdapter},
+        context::Executors,
+        dependencies::Dependencies,
+        dispatcher::TaskDispatcher,
+    },
 };
 use std::{
     any::Any,
@@ -53,9 +58,10 @@ impl Assembly {
         let choice = std::mem::take(&mut self.store_choice);
         let names: Vec<&'static str> = views.iter().map(|entry| entry.name).collect();
         let checkers = named_journals(&aggregates, &views);
-        // The stores are opened and asked at once: a journal the build does not read refuses the build before anything
-        // is installed over it.
-        let stores = choice.open(event_store, &self.settings, &names, &checkers).await?;
+        let handled: Vec<TaskFormat> = adapters.iter().flat_map(|adapter| adapter.formats()).collect();
+        // The stores are opened and asked at once: a journal the build does not read, or a queue that holds tasks of a
+        // version of its own task types without a handler, refuses the build before anything is installed over them.
+        let stores = choice.open(event_store, &self.settings, &names, &checkers, &handled).await?;
         let mut cqrsx = self.over(stores);
         for entry in aggregates {
             (entry.install)(&mut cqrsx)?;

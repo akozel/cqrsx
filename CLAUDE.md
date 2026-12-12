@@ -30,8 +30,9 @@ workspace of its own). The paths of the library below are relative to `cqrsx/`.
 - `cqrsx-core/src/mutex.rs` — `lock`, `get_mut`: the one public helper that takes a `std::sync::Mutex` (rule 10).
 - `cqrsx-framework/src` — the framework, a crate of its own on top of `cqrsx-core`: `lib.rs` (`Cqrsx`),
   `build.rs` with `build/{assembly,formats,install}.rs` (`Builder` and its refusals; the `Assembly` of the modules and the framework
-  made of it over the stores; the check of the stored formats of the journals the modules name, made as the stores are
-  opened; the components installed over them), `stores.rs` (the store switch: the choice of the
+  made of it over the stores; the check of the stored formats of the journals the modules name and of the formats of
+  the tasks in the queue, made as the stores are opened; the components installed over them), `stores.rs` (the store
+  switch: the choice of the
   stores, `StoreChoice`, and the opened stores, `OpenedStores`, one line per store for the executor, the task queue and
   the installation of a view), `settings.rs` with
   `settings/{variables,read}.rs` (the settings; the reading of their variables; the bounds of the values read),

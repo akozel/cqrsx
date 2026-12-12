@@ -1,14 +1,14 @@
 //! PostgreSQL task ownership. Claim, settlement and recovery are one autocommitted statement each,
-//! bounded by the pool's statement timeout, and keep token/expiry fencing. The count of the tasks without a handler is
-//! one more statement, which only reads.
+//! bounded by the pool's statement timeout, and keep token/expiry fencing. The read of the formats of the tasks that may
+//! still run is one more statement, which only reads.
 mod claim;
 mod recovery;
 mod settlement;
-mod without_handler;
+pub(crate) mod stored_formats;
 
 use cqrsx_core::task::format::TaskFormat;
 use cqrsx_core::worker::queue::{
-    QueueRequestError, TaskProcessingError, TaskQueue, TasksWithoutHandler,
+    QueueRequestError, StoredTaskFormat, TaskProcessingError, TaskQueue,
     lease::LeasedTask,
     settlement::{LeaseRecoveryReport, SettlementRequest, SettlementResult},
 };
@@ -57,12 +57,8 @@ impl TaskQueue for PostgresTaskQueue {
     async fn recover_expired(&self, limit: usize) -> Result<LeaseRecoveryReport, TaskProcessingError> {
         recovery::recover_expired(self, limit).await
     }
-    async fn without_handler(
-        &self,
-        handled: &[TaskFormat],
-        waiting: Duration,
-    ) -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> {
-        without_handler::without_handler(self, handled, waiting).await
+    async fn stored_formats(&self, failed_within: Duration) -> Result<Vec<StoredTaskFormat>, TaskProcessingError> {
+        stored_formats::stored_formats(self, failed_within).await
     }
 }
 
@@ -117,16 +113,13 @@ mod config_tests {
             );
             assert_eq!(queue.recover_expired(1).await.unwrap_err(), TaskProcessingError::Unavailable);
             assert_eq!(
-                queue
-                    .without_handler(std::slice::from_ref(task.attempt().format()), Duration::from_secs(60))
-                    .await
-                    .unwrap_err(),
+                queue.stored_formats(Duration::from_secs(60)).await.unwrap_err(),
                 TaskProcessingError::Unavailable
             );
         })
         .await;
         assert_eq!(log.matches("storage operation failed").count(), 4);
-        for operation in ["claim", "settle", "recover_expired", "without_handler"] {
+        for operation in ["claim", "settle", "recover_expired", "stored_formats"] {
             assert!(log.contains(operation));
         }
         assert!(log.contains("pool_closed"));

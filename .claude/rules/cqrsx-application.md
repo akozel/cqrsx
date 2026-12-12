@@ -101,10 +101,13 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     where a document has it and the old one elsewhere, until a rebuild moves the rest and a later release removes
     the old field.
 25. A task that carries a value of a changed event gets a new version, and the handler of the old version stays
-    registered while the outbox holds a task of that version that may still run (pending, in work, or failed and
-    to be requeued): a task of a format without a handler stays pending, and nothing runs it. The task runtime
-    only warns about it in the log (`tasks wait for a handler this process does not have`). The sample of the
-    version stays as long as its handler does (rule 22).
+    registered while the outbox holds a task of that version that may still run (pending, in work, or failed
+    within `FAILED_TASK_WINDOW_MS`): a build does not start over a queue that holds such a task of a version it has
+    no handler for (G-44). So a handler is removed in a release after the one that stopped planning its version,
+    once the queue holds no task of it; and a release that has planned a task of a new version cannot be rolled
+    back while the queue holds one: the previous build does not start. A task of a type the build has no handler
+    for at all belongs to another process: the build starts and warns in the log. The sample of the version stays
+    as long as its handler does (rule 22).
 
 ## Presentation
 

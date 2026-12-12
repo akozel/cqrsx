@@ -50,7 +50,7 @@ requeued.
   - An aggregate that both releases serve replays its whole history at every switch between them, because each
     release takes the other's snapshot as foreign.
   - An old node that stops does not come back: a build does not start over a journal that holds a format it does
-    not read.
+    not read, nor over a queue that holds a task of a version it has no handler for.
 - **The order of a release**: stop the nodes of the old build, then start the new one. A rolling restart, blue/green
   and a canary all run both releases at once, so they leave the window open.
 - **The pause grows from node to node.** A node that gives up a view waits before it claims the view again. The pause

@@ -1,4 +1,5 @@
 //! Durable ownership transitions, lease fencing, settlement and recovery.
+pub mod check;
 pub mod lease;
 pub mod settlement;
 pub mod storage_config;
@@ -8,7 +9,7 @@ use crate::worker::queue::{
     lease::LeasedTask,
     settlement::{LeaseRecoveryReport, SettlementRequest, SettlementResult},
 };
-use std::{future::Future, time::Duration};
+use std::{fmt, future::Future, time::Duration};
 use thiserror::Error;
 /// Adapters atomically claim ready work, increment attempts and issue fresh tokens.
 /// Anchor local lease time before requesting ownership. Fence settlement by token
@@ -20,7 +21,7 @@ use thiserror::Error;
 /// an await is rejected at this port:
 /// ```compile_fail
 /// use cqrsx_core::task::format::TaskFormat;
-/// use cqrsx_core::worker::queue::{TaskQueue, TaskProcessingError, TasksWithoutHandler, lease::LeasedTask, settlement::{SettlementRequest, SettlementResult, LeaseRecoveryReport}};
+/// use cqrsx_core::worker::queue::{TaskQueue, TaskProcessingError, StoredTaskFormat, lease::LeasedTask, settlement::{SettlementRequest, SettlementResult, LeaseRecoveryReport}};
 /// use std::time::Duration;
 /// struct Queue;
 /// impl TaskQueue for Queue {
@@ -35,8 +36,8 @@ use thiserror::Error;
 ///         -> Result<SettlementResult, TaskProcessingError> { unimplemented!() }
 ///     async fn recover_expired(&self, _: usize)
 ///         -> Result<LeaseRecoveryReport, TaskProcessingError> { unimplemented!() }
-///     async fn without_handler(&self, _: &[TaskFormat], _: Duration)
-///         -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> { unimplemented!() }
+///     async fn stored_formats(&self, _: Duration)
+///         -> Result<Vec<StoredTaskFormat>, TaskProcessingError> { unimplemented!() }
 /// }
 /// ```
 pub trait TaskQueue: Send + Sync {
@@ -65,26 +66,41 @@ pub trait TaskQueue: Send + Sync {
     /// last attempt ([`LeaseExpired`](crate::worker::queue::settlement::TaskFailureCause::LeaseExpired)); the report
     /// counts both, after commit.
     fn recover_expired(&self, limit: usize) -> impl Future<Output = Result<LeaseRecoveryReport, TaskProcessingError>> + Send;
-    /// The pending tasks no handler of the caller takes, counted by format: those of a format other than `handled`
-    /// whose time came at least `waiting` ago. A task planned for later, a task in work and a failed one are not
-    /// counted. The pause keeps out a task that another process, with the handler of its format, is about to claim.
-    /// Reads only: nothing is claimed or changed. The formats come in the order of their type and version.
-    fn without_handler(
+    /// The formats of the tasks that may still run, each with the state its tasks are in, once per format and state:
+    /// every pending task whatever its time, every task in work whatever its lease, and the tasks that failed within
+    /// `failed_within` of now (the bound included). A completed task and a task that failed earlier are not named.
+    /// Reads only: nothing is claimed or changed, and no locked row is waited for. The answer is in the order of the
+    /// type by bytes, then the version, then the state (pending, in work, failed), alike in every queue.
+    fn stored_formats(
         &self,
-        handled: &[TaskFormat],
-        waiting: Duration,
-    ) -> impl Future<Output = Result<Vec<TasksWithoutHandler>, TaskProcessingError>> + Send;
+        failed_within: Duration,
+    ) -> impl Future<Output = Result<Vec<StoredTaskFormat>, TaskProcessingError>> + Send;
 }
 
-/// The pending tasks of one format that wait for a handler the process does not have: what
-/// [`TaskQueue::without_handler`] counts and the task runtime warns about.
+/// The state of a task that may still run, as the `status` of its outbox row names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum StoredTaskStatus {
+    Pending,
+    Processing,
+    Failed,
+}
+
+impl fmt::Display for StoredTaskStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Pending => "pending",
+            Self::Processing => "processing",
+            Self::Failed => "failed",
+        })
+    }
+}
+
+/// A format the queue holds tasks of that may still run, with the state those tasks are in. A format with tasks in
+/// two states is two values.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TasksWithoutHandler {
+pub struct StoredTaskFormat {
     pub format: TaskFormat,
-    /// How many tasks of the format wait.
-    pub tasks: u64,
-    /// How long the first of them has waited since its time came.
-    pub waiting: Duration,
+    pub status: StoredTaskStatus,
 }
 
 /// A request the queue cannot express in its storage: a limit or a duration out of range.
@@ -96,8 +112,8 @@ pub enum QueueRequestError {
     InvalidLeaseDuration,
     #[error("retry delay is not representable")]
     InvalidRetryDelay,
-    #[error("waiting time is not representable")]
-    InvalidWaitingTime,
+    #[error("failed window is not representable")]
+    InvalidFailedWindow,
 }
 /// Why claiming, running or settling a task failed. A queue returns `InvalidRequest`, `InvalidDelivery` (data read
 /// back from storage that is not a valid task, a settlement or a failure) and `Unavailable`; the runtime adds `TimedOut` (a storage call longer than the storage timeout) and the executor

@@ -26,7 +26,7 @@ column is what notices when the application forgets it or gets it wrong.
 | The state's type or `apply` | a raised `STATE_VERSION` | the sample of the state |
 | A value type parses more strictly | not allowed: a value type may accept more values, never fewer | a sample that holds such a value; else the first read of an old row: it fails (`payload`) |
 | A view's shape or `apply` | a new name; a field next to the old one, then a rebuild; or a rebuild and `verify` | the view's failure, for a shape; nothing, for a meaning |
-| A task's payload | a new task version, with the old handler kept | the log, after a minute: a node warns about the tasks that wait for a handler it does not have |
+| A task's payload | a new task version, with the old handler kept | the start of the build: it refuses a queue that holds a task of a version it has no handler for |
 
 A new field with a default is safe only when code that ignores the field still decides right. For example, a
 `discount` that changes what a seat costs is not such a field.

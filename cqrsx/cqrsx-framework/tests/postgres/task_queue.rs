@@ -14,10 +14,10 @@ mod failures;
 mod recovery;
 #[path = "task_queue/settlement.rs"]
 mod settlement;
+#[path = "task_queue/stored_formats.rs"]
+mod stored_formats;
 #[path = "task_queue/timeouts.rs"]
 mod timeouts;
-#[path = "task_queue/without_handler.rs"]
-mod without_handler;
 
 #[cfg(target_pointer_width = "64")]
 #[tokio::test]

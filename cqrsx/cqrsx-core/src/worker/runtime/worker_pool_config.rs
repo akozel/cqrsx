@@ -16,13 +16,9 @@ const DEFAULT_BUFFER_REFILL_PERCENT: u64 = 25;
 // worker that dies at once, or every worker of a broken pool, reaches the limit within milliseconds.
 const DEFAULT_WORKER_RESTART_LIMIT: u64 = 20;
 const DEFAULT_WORKER_RESTART_WINDOW: Duration = Duration::from_secs(10);
-// Long enough that a process which does have the handler claims the task first, short enough that a task left
-// without a handler by a release is seen within the release.
-const DEFAULT_HANDLER_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Independent process-wide execution and waiting limits, with validated local values.
-/// Defaults: C=128, Q=128, poll=1s, handler=15s, lease=60s, refill=25%, 20 worker restarts within 10s, a check of the
-/// tasks without a handler every 60s.
+/// Defaults: C=128, Q=128, poll=1s, handler=15s, lease=60s, refill=25%, 20 worker restarts within 10s.
 /// Validate the combined queued-wave lease against the actual executor.
 #[derive(Clone, Debug)]
 pub struct TaskWorkerPoolConfig {
@@ -34,7 +30,6 @@ pub struct TaskWorkerPoolConfig {
     buffer_refill_percent: u8,
     worker_restart_limit: u32,
     worker_restart_window: Duration,
-    handler_check_interval: Duration,
 }
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
 pub enum TaskWorkerPoolConfigError {
@@ -72,10 +67,6 @@ pub enum TaskWorkerPoolConfigError {
     ZeroWorkerRestartLimit,
     #[error("worker restart window must be positive")]
     ZeroWorkerRestartWindow,
-    #[error("handler check interval must be positive")]
-    ZeroHandlerCheckInterval,
-    #[error("handler check interval is too long to represent")]
-    HandlerCheckIntervalTooLong,
 }
 impl Default for TaskWorkerPoolConfig {
     /// The defaults above, valid as [`build`](TaskWorkerPoolConfigBuilder::build) checks them (a test does).
@@ -89,7 +80,6 @@ impl Default for TaskWorkerPoolConfig {
             buffer_refill_percent: DEFAULT_BUFFER_REFILL_PERCENT as u8,
             worker_restart_limit: DEFAULT_WORKER_RESTART_LIMIT as u32,
             worker_restart_window: DEFAULT_WORKER_RESTART_WINDOW,
-            handler_check_interval: DEFAULT_HANDLER_CHECK_INTERVAL,
         }
     }
 }
@@ -161,14 +151,6 @@ impl TaskWorkerPoolConfigBuilder {
         self
     }
 
-    /// How often the task runtime looks for pending tasks of a format it has no handler for, and how long such a task
-    /// must have waited to be reported; positive and representable in milliseconds.
-    #[must_use]
-    pub fn handler_check_interval(mut self, interval: Duration) -> Self {
-        self.config.handler_check_interval = interval;
-        self
-    }
-
     /// The limits, or the first one that is refused.
     pub fn build(self) -> Result<TaskWorkerPoolConfig, TaskWorkerPoolConfigError> {
         let config = self.config;
@@ -213,12 +195,6 @@ impl TaskWorkerPoolConfigBuilder {
         if config.worker_restart_window.is_zero() {
             return Err(TaskWorkerPoolConfigError::ZeroWorkerRestartWindow);
         }
-        if config.handler_check_interval.is_zero() {
-            return Err(TaskWorkerPoolConfigError::ZeroHandlerCheckInterval);
-        }
-        if config.handler_check_interval.as_millis() > i64::MAX as u128 {
-            return Err(TaskWorkerPoolConfigError::HandlerCheckIntervalTooLong);
-        }
         Ok(config)
     }
 }
@@ -255,11 +231,6 @@ impl TaskWorkerPoolConfig {
     pub fn worker_restart_window(&self) -> Duration {
         self.worker_restart_window
     }
-    /// How often the task runtime looks for pending tasks of a format it has no handler for; such a task is reported
-    /// once it has waited that long.
-    pub fn handler_check_interval(&self) -> Duration {
-        self.handler_check_interval
-    }
     /// Waiting deliveries below which the producer claims: ceil(Q * percent / 100), from 1 to Q.
     pub(super) fn buffer_refill_level(&self) -> usize {
         let level = (self.buffer_capacity as u128 * u128::from(self.buffer_refill_percent)).div_ceil(100);
@@ -273,7 +244,7 @@ impl TaskWorkerPoolConfig {
     /// The limits from the variables, each an unsigned integer with its default: `OUTBOX_WORKER_CONCURRENCY` (128),
     /// `OUTBOX_BUFFER_CAPACITY` (128), `OUTBOX_POLL_MS` (1 000), `OUTBOX_HANDLER_TIMEOUT_MS` (15 000),
     /// `OUTBOX_LEASE_MS` (60 000), `OUTBOX_BUFFER_REFILL_PERCENT` (25), `OUTBOX_WORKER_RESTART_LIMIT` (20),
-    /// `OUTBOX_WORKER_RESTART_WINDOW_MS` (10 000), `OUTBOX_HANDLER_CHECK_MS` (60 000). A missing variable takes its default, one that is
+    /// `OUTBOX_WORKER_RESTART_WINDOW_MS` (10 000). A missing variable takes its default, one that is
     /// not an unsigned integer is `NotAnInteger` with its name; the values are then checked as
     /// [`build`](TaskWorkerPoolConfigBuilder::build) checks them.
     /// The lease against the storage timeout is checked by [`TaskRuntimeConfig`](super::config::TaskRuntimeConfig).
@@ -302,10 +273,6 @@ impl TaskWorkerPoolConfig {
             "OUTBOX_WORKER_RESTART_WINDOW_MS",
             DEFAULT_WORKER_RESTART_WINDOW.as_millis() as u64,
         )?);
-        let handler_check = Duration::from_millis(read_u64(
-            "OUTBOX_HANDLER_CHECK_MS",
-            DEFAULT_HANDLER_CHECK_INTERVAL.as_millis() as u64,
-        )?);
         Self::builder()
             .concurrency(concurrency)
             .buffer_capacity(buffer_capacity)
@@ -315,7 +282,6 @@ impl TaskWorkerPoolConfig {
             .buffer_refill_percent(refill)
             .worker_restart_limit(restart_limit)
             .worker_restart_window(restart_window)
-            .handler_check_interval(handler_check)
             .build()
     }
     /// What the lease must exceed, a conservative healthy-pool budget: 2·S + H + margin + ⌈Q/C⌉·(H + S) for the storage
@@ -441,7 +407,6 @@ mod tests {
             (default.worker_restart_limit(), default.worker_restart_window()),
             (20, Duration::from_secs(10))
         );
-        assert_eq!(default.handler_check_interval(), Duration::from_secs(60));
         default.validate_for_storage_timeout(Duration::from_secs(6)).unwrap();
         let custom = TaskWorkerPoolConfig::from_lookup(|name| {
             Some(
@@ -454,7 +419,6 @@ mod tests {
                     "OUTBOX_BUFFER_REFILL_PERCENT" => "100",
                     "OUTBOX_WORKER_RESTART_LIMIT" => "5",
                     "OUTBOX_WORKER_RESTART_WINDOW_MS" => "2500",
-                    "OUTBOX_HANDLER_CHECK_MS" => "5000",
                     _ => panic!("unexpected variable {name}"),
                 }
                 .into(),
@@ -470,7 +434,6 @@ mod tests {
             (custom.worker_restart_limit(), custom.worker_restart_window()),
             (5, Duration::from_millis(2500))
         );
-        assert_eq!(custom.handler_check_interval(), Duration::from_secs(5));
         let only_c =
             TaskWorkerPoolConfig::from_lookup(|name| (name == "OUTBOX_WORKER_CONCURRENCY").then(|| "1000".into())).unwrap();
         assert_eq!(only_c.buffer_capacity(), 128);
@@ -531,18 +494,6 @@ mod tests {
         assert_eq!(
             one("OUTBOX_WORKER_RESTART_WINDOW_MS", "0"),
             TaskWorkerPoolConfigError::ZeroWorkerRestartWindow
-        );
-        assert_eq!(
-            one("OUTBOX_HANDLER_CHECK_MS", "soon"),
-            TaskWorkerPoolConfigError::NotAnInteger("OUTBOX_HANDLER_CHECK_MS")
-        );
-        assert_eq!(
-            one("OUTBOX_HANDLER_CHECK_MS", "0"),
-            TaskWorkerPoolConfigError::ZeroHandlerCheckInterval
-        );
-        assert_eq!(
-            one("OUTBOX_HANDLER_CHECK_MS", "18446744073709551615"),
-            TaskWorkerPoolConfigError::HandlerCheckIntervalTooLong
         );
         for value in ["101", "256"] {
             assert_eq!(

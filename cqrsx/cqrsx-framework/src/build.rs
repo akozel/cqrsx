@@ -22,8 +22,15 @@ use crate::{
 use cqrsx_core::{
     diagnostics::safe_type,
     journal::{PersistenceError, repository::StoredFormat},
-    task::policy::{Policies, PolicyError},
-    worker::{dependencies::Dependencies, dispatcher::TaskDispatcherError},
+    task::{
+        format::TaskFormat,
+        policy::{Policies, PolicyError},
+    },
+    worker::{
+        dependencies::Dependencies,
+        dispatcher::TaskDispatcherError,
+        queue::{StoredTaskFormat, TaskProcessingError},
+    },
 };
 use std::{
     collections::{BTreeMap, HashSet, btree_map::Entry},
@@ -77,6 +84,22 @@ pub enum BuildError {
         /// In the order of the event type by bytes and then the version.
         formats: Vec<StoredFormat>,
     },
+    /// The queue holds tasks that may still run of a version this build has no handler for, of a task type it handles
+    /// (a handler removed while its tasks wait, a rollback to a build without the version).
+    #[error(
+        "the queue holds tasks of formats this build has no handler for: {}",
+        task_formats_text(formats)
+    )]
+    TasksWithoutHandler {
+        /// In the order of the task type by bytes, the version and the state.
+        formats: Vec<StoredTaskFormat>,
+    },
+    /// The formats of the tasks in the queue could not be read.
+    #[error("the formats of the tasks in the queue could not be read: {source}")]
+    StoredTaskFormats {
+        #[source]
+        source: TaskProcessingError,
+    },
     /// The stored formats of the journal of an aggregate type could not be read.
     #[error("the stored formats of the journal of `{aggregate_type}` could not be read: {source}")]
     StoredFormats {
@@ -99,8 +122,10 @@ impl BuildError {
     /// the store choice, a database that refuses the credentials or does not exist, a table missing, lacking a column or
     /// not granted. A defect: a type, a view, an observer or a task type registered twice, one key described with two
     /// values (the code reads one key in two ways, which no value of a variable mends for good), a journal that holds a
-    /// format the code does not read (a new start of the same build does not mend it). The rest is a failure of the
-    /// moment: a database not reachable, a module's resource it could not make, the stored formats that could not be read.
+    /// format the code does not read, a queue that holds a task of a version of its own task types the code has no
+    /// handler for (a new start of the same build does not mend them). The rest is a failure of the moment: a database
+    /// not reachable, a module's resource it could not make, the stored formats of the journal or the formats of the
+    /// tasks that could not be read.
     pub fn cause(&self) -> FailureCause {
         match self {
             Self::Settings(_)
@@ -115,14 +140,41 @@ impl BuildError {
             | Self::DescribedTwice { .. }
             | Self::Policy(_)
             | Self::Tasks(_)
-            | Self::UnreadableFormats { .. } => FailureCause::Defect,
-            Self::Setup(SetupError::Failed(_)) | Self::StoredFormats { .. } => FailureCause::Runtime,
+            | Self::UnreadableFormats { .. }
+            | Self::TasksWithoutHandler { .. } => FailureCause::Defect,
+            Self::Setup(SetupError::Failed(_)) | Self::StoredFormats { .. } | Self::StoredTaskFormats { .. } => {
+                FailureCause::Runtime
+            }
             #[cfg(feature = "event-store-postgres")]
             Self::Postgres(error) => error.cause(),
             #[cfg(feature = "projections-mongodb")]
             Self::MongoDb(error) => error.cause(),
         }
     }
+}
+
+/// The formats of the tasks of an error, each once with the states of its tasks: `record_ticket v2 (pending, failed),
+/// record_ticket v3 (processing)`; a name from the queue is untrusted text, printed through `safe_type`.
+pub(crate) fn task_formats_text(formats: &[StoredTaskFormat]) -> String {
+    let mut groups: Vec<(&TaskFormat, Vec<String>)> = Vec::new();
+    for stored in formats {
+        match groups.last_mut() {
+            Some((format, states)) if **format == stored.format => states.push(stored.status.to_string()),
+            _ => groups.push((&stored.format, vec![stored.status.to_string()])),
+        }
+    }
+    let texts: Vec<String> = groups
+        .iter()
+        .map(|(format, states)| {
+            format!(
+                "{} v{} ({})",
+                safe_type(format.task_type()),
+                format.task_version(),
+                states.join(", ")
+            )
+        })
+        .collect();
+    texts.join(", ")
 }
 
 /// The formats of an error as `seat_booked v3, seat_moved v1`; a name from the journal is untrusted text, printed through

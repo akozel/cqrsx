@@ -410,7 +410,7 @@ The table lists every variable with the library's default, as `Settings::descrip
 | `OUTBOX_STORAGE_TIMEOUT_MS` | `6 s` | the budget of one call to the task queue's storage: a claim, a settlement, a recovery |
 | `OUTBOX_WORKER_RESTART_LIMIT` | `20` | task workers that die this many times within the window stop the task runtime and the process (code 75) instead of restarting in a loop |
 | `OUTBOX_WORKER_RESTART_WINDOW_MS` | `10 s` | the window of `OUTBOX_WORKER_RESTART_LIMIT` |
-| `OUTBOX_HANDLER_CHECK_MS` | `60 s` | how often the task runtime looks for pending tasks of a format the process has no handler for; such a task is reported once it has waited that long (see [Tasks by format](#tasks-by-format)) |
+| `FAILED_TASK_WINDOW_MS` | `259200 s` | three days: how long after its failure a task still counts at the start; a failed task older than this is not looked at (0: no failed task is) (see [Tasks by format](#tasks-by-format)) |
 | `DATABASE_URL` | `postgresql://cqrsx:***@localhost:5433/cqrsx` | the PostgreSQL database (feature `event-store-postgres`) |
 | `DATABASE_MAIN_POOL_SIZE` | `10` | connections for the commands, the task queue, the checkpoints and the views in PostgreSQL |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `4 s` | the statement timeout of the main and the projection pools; 0: no cap |
@@ -484,6 +484,13 @@ configuration, with the text `no index on (aggregate_type, event_type, event_ver
 than its column does not count: PostgreSQL would not walk it for the formats and would sort the events of the type
 instead.
 
+The index `transactional_outbox_failed_idx` over `(task_type, task_version, finished_at DESC)` where `status = 'failed'`
+gives the formats of the failed tasks (`TaskQueue::stored_formats`), the index `transactional_outbox_ready_idx` those of
+the pending ones. At start the framework looks for a valid B-tree index over exactly those columns, with `finished_at`
+descending, partial on `status = 'failed'`, each column in the collation of its own, by its columns and not by its name;
+without it the build fails as the configuration, with the text
+`no index on (task_type, task_version, finished_at DESC) where status = 'failed'`.
+
 #### Stored formats at start
 
 When the build has opened the stores itself, it asks the journal, over the connection that asked for the schema (one
@@ -528,29 +535,39 @@ The script takes the task's id as its one parameter: from Rust
 
 ### Tasks by format
 
-A task has a format, its `task_type` and `task_version`, and a build runs only the formats it has a handler for: a task of
-another format stays `pending` under it. The task runtime reports such tasks: when it starts and then every
-`OUTBOX_HANDLER_CHECK_MS` it counts the pending tasks of the formats the process has no handler for whose time came at
-least that long ago, and logs one `warn` line per format:
+A task has a format, its `task_type` and `task_version`, and a build runs only the formats it has a handler for. When a
+build opens the stores itself and has task handlers, it asks the queue once, over the connection that probed the schema,
+for the formats of the tasks that may still run: pending whatever their time, in work, and failed within
+`FAILED_TASK_WINDOW_MS`. A stored version of a task type the build handles that it has no handler for refuses the build,
+as a defect (exit code 70), and names every such format with the states of its tasks:
 
 ```text
-WARN tasks wait for a handler this process does not have component="task" task_type=record_ticket task_version=1 tasks=3 waiting_seconds=90
+the queue holds tasks of formats this build has no handler for: record_ticket v2 (pending, failed)
 ```
 
-`tasks` is how many wait, `waiting_seconds` how long the first of them has waited. The line is a warning, not a failure:
-while two releases run, each of them sees the tasks only the other one handles, and a process that registers a part of
-the modules sees the tasks of the others when their queue is behind. A line that keeps coming back after a release names
-a handler the release removed too early, or one that was never registered. The pause keeps out a task another process
-is about to claim; a task planned for later, a task in work and a failed one are not counted.
+A format of a task type the build has no handler for at all belongs to another process: the build starts and logs one
+`warn` line (`the queue holds tasks of types this build has no handler for`, with `formats`). A build without task
+handlers does not ask. A queue that does not answer fails the build as a failure of the moment (code 75). The check runs
+at the start and nowhere else, and the refused tasks are as they were.
 
-Before a release that removes the handler of an older version, and before a rollback, the outbox says which formats are
-still in the queue and in which status:
+When a start is refused, give the build the handler of the version again. A failed task of a version taken out of the
+code leaves the check when the window ends; or correct its row, or start with `FAILED_TASK_WINDOW_MS=0`. The check does
+not see a task planned after the start (the next start does), a completed task, the payload of a task, or a queue the
+build did not open (pools handed over). The guarantee is
+[G-44](https://github.com/akozel/cqrsx/blob/main/doc/guarantees.md).
+
+The outbox says which formats are in the queue and in which status, one state at a time, each along its own index:
 
 ```sql
-SELECT task_type, task_version, status, count(*)
-FROM transactional_outbox
-GROUP BY task_type, task_version, status
-ORDER BY task_type, task_version, status;
+SELECT task_type, task_version, 'pending' AS status, count(*)
+FROM transactional_outbox WHERE status = 'pending' GROUP BY task_type, task_version
+UNION ALL
+SELECT task_type, task_version, 'processing', count(*)
+FROM transactional_outbox WHERE status = 'processing' GROUP BY task_type, task_version
+UNION ALL
+SELECT task_type, task_version, 'failed', count(*)
+FROM transactional_outbox WHERE status = 'failed' GROUP BY task_type, task_version
+ORDER BY 1, 2, 3;
 ```
 
 ### Rebuilding and verifying views

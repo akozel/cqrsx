@@ -35,8 +35,7 @@ number of its stored formats. `Aggregate::TYPE` is the name the journal keeps ev
 build finds an empty journal, every aggregate looks new, and nothing fails. Rebuild and verify the views whose
 meaning changed. Keep the handlers of old task versions.
 
-A rollback: start the old build. It does not start over a journal that holds a format it does not read. Look at
-the queue of tasks too. A task of a version the old build
-has no handler for stays pending: the old build warns about it in its log, and nothing runs it.
+A rollback: start the old build. It does not start over a journal that holds a format it does not read, nor over a
+queue that holds a task of a version it has no handler for.
 
 Guarantees G-43, G-44 and G-46 of `doc/guarantees.md`.

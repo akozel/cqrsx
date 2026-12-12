@@ -92,11 +92,10 @@ impl TaskQueue for BorrowedQueue<'_> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(LeaseRecoveryReport::new(7, vec![]))
     }
-    async fn without_handler(
+    async fn stored_formats(
         &self,
-        _: &[cqrsx_core::task::format::TaskFormat],
         _: std::time::Duration,
-    ) -> Result<Vec<cqrsx_core::worker::queue::TasksWithoutHandler>, TaskProcessingError> {
+    ) -> Result<Vec<cqrsx_core::worker::queue::StoredTaskFormat>, TaskProcessingError> {
         unreachable!()
     }
 }
@@ -225,11 +224,10 @@ impl TaskQueue for SettlementQueue<'_> {
     async fn recover_expired(&self, _: usize) -> Result<LeaseRecoveryReport, TaskProcessingError> {
         unreachable!()
     }
-    async fn without_handler(
+    async fn stored_formats(
         &self,
-        _: &[cqrsx_core::task::format::TaskFormat],
         _: std::time::Duration,
-    ) -> Result<Vec<cqrsx_core::worker::queue::TasksWithoutHandler>, TaskProcessingError> {
+    ) -> Result<Vec<cqrsx_core::worker::queue::StoredTaskFormat>, TaskProcessingError> {
         unreachable!()
     }
     async fn settle(&self, task: &LeasedTask, request: SettlementRequest) -> Result<SettlementResult, TaskProcessingError> {
