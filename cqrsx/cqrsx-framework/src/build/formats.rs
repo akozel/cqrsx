@@ -1,13 +1,9 @@
 //! The check of the stored formats when a framework is built: the journal of every aggregate type the modules name is
 //! asked which formats it holds, and a format the events of the type do not list refuses the build.
 use super::BuildError;
-#[cfg(feature = "operation-utils")]
-use crate::Cqrsx;
 #[cfg(feature = "event-store-postgres")]
 use crate::postgres::event_repository::PostgresEventRepository;
 use crate::{diagnostics::log_stored_formats, views::PersistenceFuture};
-#[cfg(feature = "operation-utils")]
-use cqrsx_core::journal::check::JournalCheck;
 use cqrsx_core::{
     domain::aggregate::Aggregate,
     journal::{PersistenceError, check::FormatCheck},
@@ -42,14 +38,11 @@ impl FormatSource<'_> {
 }
 
 /// The journal of one aggregate type, its type erased: what an aggregate or a view of a module gives the framework so
-/// that the build checks the stored formats of every type once (and, with `operation-utils`, `Cqrsx::check_journals`
-/// reads every type once).
+/// that the build checks the stored formats of every type once.
 #[derive(Clone, Copy)]
 pub(crate) struct JournalChecker {
     pub(crate) aggregate_type: &'static str,
     formats: for<'a, 's> fn(&'a mut FormatSource<'s>) -> PersistenceFuture<'a, FormatCheck>,
-    #[cfg(feature = "operation-utils")]
-    pub(crate) check: for<'a> fn(&'a Cqrsx) -> PersistenceFuture<'a, JournalCheck>,
 }
 
 impl JournalChecker {
@@ -58,8 +51,6 @@ impl JournalChecker {
         Self {
             aggregate_type: A::TYPE,
             formats: |source| Box::pin(source.check_formats::<A>()),
-            #[cfg(feature = "operation-utils")]
-            check: |cqrsx| Box::pin(cqrsx.check_journal::<A>()),
         }
     }
 }

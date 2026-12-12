@@ -444,40 +444,35 @@ export const VERSION_SCENES = {
     ],
   },
 
-  // The check of a journal before a deploy, and before a rollback.
+  // The stored formats of the journal at the start of a build: a deploy, and a rollback.
   'journal-check': {
     lanes: [{ name: 'Release 1 build' }, { name: 'Database', part: 'store' }, { name: 'Release 2 build' }],
     cases: [
       {
-        name: 'BEFORE THE RELEASE',
+        name: 'DEPLOY',
         outcome:
-          '<strong>The report says whether the build reads the journal</strong>, which formats it holds and the longest history a first load will replay.',
+          '<strong>The new build starts</strong> when its code lists every format the journal holds.',
         steps: [
-          act(
-            2,
-            'read',
-            'check_journals()',
-            '<strong>The new build asks before it serves</strong>: every aggregate type its modules name, each once. Nothing is written.',
-          ),
+          act(2, 'read', 'starts', '<strong>The new build is started.</strong> Before it serves, its start compares the formats the journal holds with the formats its code lists.'),
           say(
             2,
             1,
             'read',
-            'head, then pages',
-            '<strong>Up to the end of the journal as it stood when the check began</strong>, page by page, over the connections kept for reads of whole histories, which have no time limit on a statement.',
+            'stored formats',
+            '<strong>One question per aggregate type</strong> the modules of the build name, each once, answered from an index: no event is read.',
           ),
-          say(1, 2, 'read', '11 events', '<strong>Every row of the type</strong>, in the order of the journal.'),
+          say(
+            1,
+            2,
+            'read',
+            'version 1 only',
+            '<strong>Every format is one release 2 lists</strong>: <code>BookingCancelled v1</code>, <code>ConcertAnnounced v1</code> and <code>SeatBooked v1</code> of <code>Concert</code>. Release 2 lists version 1 of each, next to its own version 2 of the two that changed.',
+          ),
           act(
             2,
             'decide',
-            'decode each',
-            '<strong>By the call every reader uses</strong>: the check and a load cannot disagree. An event that fails is counted, and the check goes on.',
-          ),
-          act(
-            2,
-            'answer',
-            'unreadable: 0',
-            '<strong>The report</strong>, as the example prints it: <code>Concert: 11 events</code>, <code>BookingCancelled v1: 4</code>, <code>ConcertAnnounced v1: 1</code>, <code>SeatBooked v1: 6</code>, <code>longest history: metallica (11 events)</code>, <code>unreadable: 0</code>, then the same for <code>Fan: 9 events</code>. Release 1 announced the concert <code>metallica</code>, sold seats in it and cancelled four of them.',
+            'serves, in cents',
+            '<strong>The start logs every aggregate type</strong> with the number of its stored formats, and the build serves.',
           ),
         ],
       },

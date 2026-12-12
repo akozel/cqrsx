@@ -42,8 +42,8 @@ the error names the step to write.
 ```
 
 - **One place decodes.** These readers all turn a row into an event by one function, so they cannot disagree: the
-  load of an aggregate, the live feed and the rebuild of a view, the history of an aggregate, the verification of a
-  view and the check of a journal.
+  load of an aggregate, the live feed and the rebuild of a view, the history of an aggregate and the verification
+  of a view.
 - **The compiler checks the shape of the chain**: the first version is 1, each `previous` is exactly one less, every
   pair has its step, and no two events of an enum share a format.
 - **Steps add up.** A third version would read a row of version 1 through two steps, 1 → 2 → 3. Each step is

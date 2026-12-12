@@ -55,6 +55,6 @@ cancellation of release 2.
   show such a change. The sample of the state folds a literal history and compares the result with a literal JSON;
   it fails on such a change and asks for the version to be raised.
 - **The cost is one replay per aggregate**: the whole history at its first command that commits, about 0.4 µs an
-  event. The check of the journal names the longest history beforehand.
+  event.
 
 Guarantees G-07 and G-41 of `doc/guarantees.md`.

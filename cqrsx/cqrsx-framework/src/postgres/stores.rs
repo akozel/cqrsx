@@ -33,10 +33,7 @@ use cqrsx_core::{
 #[cfg(feature = "operation-utils")]
 use cqrsx_core::{
     domain::event::EventEnvelope,
-    journal::{
-        AggregateStore, PersistenceError,
-        check::{JournalCheck, check_journal},
-    },
+    journal::{AggregateStore, PersistenceError},
 };
 use std::num::NonZeroUsize;
 #[cfg(feature = "projections-postgres")]
@@ -185,13 +182,6 @@ impl PostgresStores {
             .await
     }
 
-    /// The check of the whole journal of the aggregate type `A`, through the pool of whole-history reads, without a
-    /// statement timeout.
-    #[cfg(feature = "operation-utils")]
-    pub(crate) async fn check_journal<A: Aggregate>(&self) -> Result<JournalCheck, PersistenceError> {
-        check_journal::<A>(&PostgresEventRepository::new(self.pools.history.clone())).await
-    }
-
     /// The views in memory; `None` when the framework keeps its views in PostgreSQL or MongoDB, or has none.
     #[cfg(feature = "test-utils")]
     pub(crate) fn memory_projections(&self) -> Option<&MemoryProjectionStore> {
@@ -306,39 +296,6 @@ mod tests {
             cqrsx.install_view::<Hall, Show>(),
             Err(BuildError::ViewsWithoutStore)
         ));
-    }
-
-    #[cfg(feature = "operation-utils")]
-    #[tokio::test]
-    async fn a_failed_read_of_one_journal_fails_the_check_of_all() {
-        use crate::{Cqrsx, memory::InMemory, test_support::*};
-        let lazy = || {
-            PgPoolOptions::new()
-                .acquire_timeout(Duration::from_millis(200))
-                .connect_lazy_with("postgresql://shop@127.0.0.1:1/shop".parse().unwrap())
-        };
-        let pools = PostgresPools {
-            main: lazy(),
-            projection: lazy(),
-            history: lazy(),
-        };
-        let cqrsx = Cqrsx::with_settings(Settings::default())
-            .event_store(Postgres)
-            .projections(InMemory)
-            .postgres_pools(pools)
-            .module(shows)
-            .module(wallets)
-            .build()
-            .await
-            .unwrap();
-        assert!(
-            cqrsx.check_journal::<Show>().await.is_err(),
-            "nobody listens on the history pool"
-        );
-        assert!(
-            cqrsx.check_journals().await.is_err(),
-            "the journal of a type that cannot be read is the error of the check of all"
-        );
     }
 
     #[tokio::test]

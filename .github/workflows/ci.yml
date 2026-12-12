@@ -282,7 +282,7 @@ jobs:
       - name: Run the tests
         run: cargo test --locked --workspace
 
-      # The path of a reader: the databases with the history of release 1, the check of the journal, the back-end, the views.
+      # The path of a reader: the databases with the history of release 1, the back-end, the views.
       - name: Run the smoke check
         if: matrix.project == 'ticketing-example'
         working-directory: demo/${{ matrix.project }}

@@ -39,7 +39,7 @@ cqrsx-fixtures -> cqrsx-core [dev]
 cqrsx-fixtures -> cqrsx-framework [dev]
 cqrsx-framework -> cqrsx-framework [dev; no-default; feature test-utils]
 cqrsx-framework -> ticketing-example [dev; feature test-utils]
-cqrsx-framework -> ticketing-example [feature projections-mongodb, axum, operation-utils]
+cqrsx-framework -> ticketing-example [feature projections-mongodb, axum]
 cqrsx-macros -> cqrsx-core
 ```
 

@@ -106,29 +106,27 @@ A release that changes what the journal holds is one of two: a new version of an
 the journal gets the current version ([G-40](guarantees.md)); a build that does not know a stored format does not
 read it. The rules named below are those of the application rules. Before the release:
 
-1. samples of every stored format of an event and of a task, and the sample of every state, pass (rule 22);
-2. the new build reads the journal of production. A build does not start over a journal that holds a format it does
-   not list ([G-46](guarantees.md)): a version or an event type it lacks stops it before it serves. Its log names
-   every aggregate type with the number of its stored formats, and no type that has long been written shows
-   `stored_formats=0` (a renamed `Aggregate::TYPE` reads an empty journal). `check_journals` reads every event
-   ([G-42](guarantees.md)): it reports a payload that no longer decodes and a step that fails, which the formats do
-   not show;
-3. the longest history, which the report of `check_journals` names, is replayed in acceptable time: after a release with a new
-   version of an event (or a raised `STATE_VERSION`) every aggregate of that type reads its whole history once, at
-   its first command that commits, because its snapshot is of another format. A command that commits nothing reads
-   it again ([G-41](guarantees.md)).
+1. samples of every stored format of an event and of a task, and the sample of every state, pass (rule 22): they
+   show that every stored format still decodes and every step of a chain runs, which no start checks;
+2. the longest history is replayed in acceptable time: after a release with a new version of an event (or a raised
+   `STATE_VERSION`) every aggregate of that type reads its whole history once, at its first command that commits,
+   because its snapshot is of another format. A command that commits nothing reads it again ([G-41](guarantees.md)).
 
 The release:
 
-4. stop the nodes of the old build, then start the new one. A node of the old build cannot read an event of a new
-   version or of a new type: its commands of an aggregate that holds one answer `Unavailable`, its task handlers
-   spend their attempts on it and the tasks end as failed, a view it holds stops on the event and gives its row back
-   to a node that reads it ([G-23](guarantees.md), [G-24](guarantees.md)), and the snapshots of the new build that
-   fold such an event are not used by it ([G-41](guarantees.md)). A rolling restart, blue/green and a canary all
-   leave such a window; blue/green does not close it for an aggregate that task handlers write.
-5. After the first event of a new version or of a new type the release cannot be rolled back for the aggregates
+3. stop the nodes of the old build, then start the new one. A build does not start over a journal that holds a
+   format it does not list ([G-46](guarantees.md)): a version or an event type the new build lacks stops it before
+   it serves. Its log names every aggregate type with the number of its stored formats, and no type that has long
+   been written shows `stored_formats=0` (a renamed `Aggregate::TYPE` reads an empty journal). A node of the old
+   build cannot read an event of a new version or of a new type: its commands of an aggregate that holds one
+   answer `Unavailable`, its task handlers spend their attempts on it and the tasks end as failed, a view it holds
+   stops on the event and gives its row back to a node that reads it ([G-23](guarantees.md),
+   [G-24](guarantees.md)), and the snapshots of the new build that fold such an event are not used by it
+   ([G-41](guarantees.md)). A rolling restart, blue/green and a canary all leave such a window; blue/green does
+   not close it for an aggregate that task handlers write.
+4. After the first event of a new version or of a new type the release cannot be rolled back for the aggregates
    that hold one: the old build does not read it. A node of the old build that is started after that event does not
-   start and names the format ([G-46](guarantees.md)); a node that is running answers as step 4 says.
+   start and names the format ([G-46](guarantees.md)); a node that is running answers as step 3 says.
    Before that, a rollback is safe for the journal: the old build does not use a snapshot it cannot trust. Before
    a rollback also look at the outbox
    ([tasks by format](../cqrsx/cqrsx-framework/README.md#tasks-by-format)): a task of a format the old build has no
@@ -137,8 +135,8 @@ The release:
 
 After the release:
 
-6. rebuild every view whose meaning changed and verify it (rule 24; [G-25](guarantees.md), [G-26](guarantees.md));
-7. keep the handlers of old task versions while the outbox holds a task of them that may still run (rule 25).
+5. rebuild every view whose meaning changed and verify it (rule 24; [G-25](guarantees.md), [G-26](guarantees.md));
+6. keep the handlers of old task versions while the outbox holds a task of them that may still run (rule 25).
 
 A new version turns one stored event into one current event, from that event and its envelope alone. A change that
 needs more is made by new events, never by a version:
@@ -149,7 +147,7 @@ needs more is made by new events, never by a version:
   step does not;
 - an event that belongs to another aggregate, another id or another `Aggregate::TYPE`: the journal is not
   rewritten. A renamed `Aggregate::TYPE` reads an empty journal, and nothing fails: the line of the build's log shows
-  it as `stored_formats=0`, and the report of `check_journals` as a type with zero events;
+  it as `stored_formats=0`;
 - an event type that is no longer written keeps its variant and its `apply`: the history still holds it.
 
 ## Testing and rules

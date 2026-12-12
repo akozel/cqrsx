@@ -15,7 +15,7 @@ column is what notices when the application forgets it or gets it wrong.
 
 | The change | What the application writes | What notices a mistake |
 |---|---|---|
-| A field is renamed, retyped or made required | a new version and its step | a sample and the check, if the version is forgotten: old rows no longer parse (`payload`); the compiler, if the step is |
+| A field is renamed, retyped or made required | a new version and its step | a sample, if the version is forgotten: old rows no longer parse (`payload`); the compiler, if the step is |
 | **A field changes meaning, same shape**: units, sign, time zone | a new version and its step | **nothing**: the old events parse, the samples pass |
 | A new field with a default | no version and `#[serde(default)]`, only if old nodes may ignore the field | nothing: an old node drops the field and decides without it |
 | A field is removed | no version | an old node, at the first new event: the field it requires is missing (`payload`) |
@@ -24,7 +24,7 @@ column is what notices when the application forgets it or gets it wrong.
 | An event is no longer written | its variant and its `apply` stay for good | the start of the build, if the variant is removed: it refuses the stored format |
 | A step was wrong and is corrected | the fix, a raised `STATE_VERSION`, a rebuild of the views | the sample of the state |
 | The state's type or `apply` | a raised `STATE_VERSION` | the sample of the state |
-| A value type parses more strictly | not allowed: a value type may accept more values, never fewer | the check: old rows fail (`payload`) |
+| A value type parses more strictly | not allowed: a value type may accept more values, never fewer | a sample that holds such a value; else the first read of an old row: it fails (`payload`) |
 | A view's shape or `apply` | a new name; a field next to the old one, then a rebuild; or a rebuild and `verify` | the view's failure, for a shape; nothing, for a meaning |
 | A task's payload | a new task version, with the old handler kept | the log, after a minute: a node warns about the tasks that wait for a handler it does not have |
 
@@ -47,7 +47,7 @@ Some changes are made with new events, never with a version:
 - **No step that refuses.** A step cannot reject a stored value.
 - **No quarantine** of a row that no build reads.
 - **No read of the events at start-up.** A build that starts compares formats only. A payload that no longer
-  parses is found by the check of the journal, which the release runs itself.
+  parses is found by a sample before the release, or by the first read of its event after it.
 - **No format on a view.** A document does not say which code wrote it, so a changed view is noticed only when it
   fails to decode.
 - **A whole history in memory.** A replay after a release holds all the events of one aggregate at once.

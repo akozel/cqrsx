@@ -2,9 +2,9 @@
 
 **What.** On PostgreSQL the framework opens three pools: main, projection and history
 ([`cqrsx-framework/src/postgres.rs`](../../cqrsx/cqrsx-framework/src/postgres.rs)). Only the operations of the feature
-`operation-utils` read the history pool: `Cqrsx::history`, `Cqrsx::check_journal` (and `check_journals`), `Views::verify` and `Views::totals`. A framework built without
-the feature still opens it, and the variable `DATABASE_HISTORY_POOL_SIZE` is read and described although it changes
-nothing. The field `RegisteredView.history_journal` of [`cqrsx-framework/src/views.rs`](../../cqrsx/cqrsx-framework/src/views.rs) carries
+`operation-utils` read the history pool: `Cqrsx::history`, `Views::verify` and `Views::totals`. A framework built
+without the feature still opens it, and the variable `DATABASE_HISTORY_POOL_SIZE` is read and described although it
+changes nothing. The field `RegisteredView.history_journal` of [`cqrsx-framework/src/views.rs`](../../cqrsx/cqrsx-framework/src/views.rs) carries
 `expect(dead_code)` in that build.
 
 **Cost.** One connection while the framework is built, so that an unreachable database fails at once; the pool keeps no
@@ -31,5 +31,3 @@ and this issue go with them.
   with a view, on each call: the denominator of a rebuild's progress. The most expensive form for a progress figure.
 - **`Views::verify`**: every document of a view against the fold of the part of its history it applied (D-20). It
   checks the read side as a whole, the only reader of the three that is not one application's display.
-
-`Cqrsx::check_journal` and `check_journals` read the same pool and have a user: the demo's `check-journal` mode.

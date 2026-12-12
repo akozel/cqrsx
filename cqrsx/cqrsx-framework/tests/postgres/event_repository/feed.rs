@@ -1,10 +1,7 @@
 //! The journal of one aggregate type read in commit order: pages below the snapshot horizon, the
 //! head and the aggregate ids page by page.
 use super::*;
-use cqrsx_core::journal::{
-    check::{LongestHistory, check_journal},
-    feed::{FeedEntry, Position},
-};
+use cqrsx_core::journal::feed::{FeedEntry, Position};
 use std::collections::BTreeSet;
 
 /// Writes one `Ledger` event inside `tx` without committing: the transaction keeps its id and holds
@@ -219,10 +216,10 @@ async fn forty_parallel_commands_over_five_aggregates_feed_in_sequence_order() {
     db.close().await;
 }
 
-/// A journal of three commits of 700 events each, longer than a page of the check (1000 events), is read in two pages whose
-/// first one runs on to the end of its second commit: every event is counted once.
+/// A journal of three commits of 700 events each, read in pages of 1000: the first page runs on to the end of its second
+/// commit, and the pages together hold every event once, up to the head.
 #[tokio::test]
-async fn the_check_of_a_journal_reads_it_by_the_pages_of_the_feed() {
+async fn a_page_of_the_feed_runs_on_to_the_end_of_its_commit() {
     let db = Database::new().await;
     let repo = PostgresEventRepository::new(db.pool.clone());
     for commit in 0..3 {
@@ -238,26 +235,21 @@ async fn the_check_of_a_journal_reads_it_by_the_pages_of_the_feed() {
         .await
         .unwrap();
     }
-    let check = check_journal::<Ledger>(&repo).await.unwrap();
-    assert_eq!(
-        (check.aggregate_type, check.events, check.unreadable),
-        (Ledger::TYPE, 2100, 0)
-    );
-    assert_eq!(
-        check
-            .formats
-            .iter()
-            .map(|format| (format.event_type.as_str(), format.event_version, format.events))
-            .collect::<Vec<_>>(),
-        [("delta", 1, 2100)]
-    );
-    assert_eq!(
-        check.longest,
-        Some(LongestHistory {
-            aggregate_id: "a0".into(),
-            events: 700
-        })
-    );
+    let head = repo.head::<Ledger>().await.unwrap();
+    let mut after = Position::START;
+    let mut sizes = Vec::new();
+    let mut positions = Vec::new();
+    while after < head {
+        let page = repo.feed_after::<Ledger>(after, 1000).await.unwrap();
+        let Some(last) = page.last() else { break };
+        after = last.position;
+        sizes.push(page.len());
+        positions.extend(page.iter().map(|entry| entry.position));
+    }
+    assert_eq!(sizes, [1400, 700]);
+    assert_eq!(after, head);
+    assert!(positions.windows(2).all(|pair| pair[0] <= pair[1]), "in commit order");
+    assert_eq!(positions.iter().collect::<BTreeSet<_>>().len(), 3, "one commit, one position");
     db.close().await;
 }
 

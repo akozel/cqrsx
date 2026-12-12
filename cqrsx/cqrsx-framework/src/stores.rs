@@ -45,10 +45,7 @@ use cqrsx_core::{
     },
 };
 #[cfg(feature = "operation-utils")]
-use cqrsx_core::{
-    domain::event::EventEnvelope,
-    journal::{PersistenceError, check::JournalCheck},
-};
+use cqrsx_core::{domain::event::EventEnvelope, journal::PersistenceError};
 use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
 /// The settings of the stores the framework opens: each with the feature of its store.
@@ -276,17 +273,6 @@ impl OpenedStores {
             Self::Memory(stores) => stores.history(id).await,
             #[cfg(feature = "event-store-postgres")]
             Self::Postgres(stores) => stores.history(id).await,
-        }
-    }
-
-    /// The check of the whole journal of the aggregate type `A`.
-    #[cfg(feature = "operation-utils")]
-    pub(crate) async fn check_journal<A: Aggregate>(&self) -> Result<JournalCheck, PersistenceError> {
-        match self {
-            #[cfg(feature = "test-utils")]
-            Self::Memory(stores) => stores.check_journal::<A>().await,
-            #[cfg(feature = "event-store-postgres")]
-            Self::Postgres(stores) => stores.check_journal::<A>().await,
         }
     }
 

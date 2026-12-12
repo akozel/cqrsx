@@ -57,10 +57,6 @@ impl Assembly {
         // is installed over it.
         let stores = choice.open(event_store, &self.settings, &names, &checkers).await?;
         let mut cqrsx = self.over(stores);
-        #[cfg(feature = "operation-utils")]
-        {
-            cqrsx.journal_checkers = checkers;
-        }
         for entry in aggregates {
             (entry.install)(&mut cqrsx)?;
         }
@@ -86,8 +82,6 @@ impl Assembly {
             command_observer: self.command_observer,
             projection_observer: self.projection_observer,
             journal_executors: Default::default(),
-            #[cfg(feature = "operation-utils")]
-            journal_checkers: Vec::new(),
             executors: Executors::default(),
             wakeups: Default::default(),
             dispatcher: None,

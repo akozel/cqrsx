@@ -6,7 +6,7 @@ use crate::{
 };
 use cqrsx_core::{
     domain::{aggregate::Aggregate, event::EventEnvelope},
-    journal::{PersistenceError, check::JournalCheck, repository::EventRepository},
+    journal::{PersistenceError, repository::EventRepository},
     projection::checkpoint::{CheckpointKey, CheckpointStore, RebuildReply},
     view::{
         View,
@@ -72,25 +72,6 @@ impl Cqrsx {
     /// PostgreSQL through the pool of whole-history reads, without a statement timeout).
     pub async fn history<A: Aggregate>(&self, id: &A::Id) -> Result<Vec<EventEnvelope<A>>, PersistenceError> {
         self.stores.history::<A>(&id.to_string()).await
-    }
-
-    /// Whether this build reads the journal of `A`, by the full read: every event of the type decoded once (its payload,
-    /// the steps of its chain), the longest history named, on PostgreSQL through the pool of whole-history reads,
-    /// without a statement timeout. The stored formats alone the build compares itself when it is built
-    /// ([`Builder::build`](crate::build::Builder::build)); the full read finds what the formats do not show, a payload
-    /// that does not decode or a step that fails. For a release pipeline.
-    pub async fn check_journal<A: Aggregate>(&self) -> Result<JournalCheck, PersistenceError> {
-        self.stores.check_journal::<A>().await
-    }
-
-    /// The full read ([`check_journal`](Self::check_journal)) of the journal of every aggregate type the build names,
-    /// each once, in the order of their registration: the aggregates of the modules and the aggregates of their views.
-    pub async fn check_journals(&self) -> Result<Vec<JournalCheck>, PersistenceError> {
-        let mut checks = Vec::with_capacity(self.journal_checkers.len());
-        for checker in &self.journal_checkers {
-            checks.push((checker.check)(self).await?);
-        }
-        Ok(checks)
     }
 }
 

@@ -326,7 +326,7 @@ async fn serve() -> ExitCode {
 | `projections-postgres` | the views and the checkpoints of their processors in PostgreSQL: the marker `Postgres` of `Builder::projections`; includes `event-store-postgres` | no |
 | `projections-mongodb` | the views and the checkpoints of their processors in MongoDB: the marker `MongoDb` of `Builder::projections`, and the module `mongodb`; includes `event-store-postgres` | no |
 | `axum` | the HTTP API over axum 0.8: `Module::routes`, `Cqrsx::router` (with `TraceLayer`) and the server `axum::server`; the process (logger, shutdown signals, the coordinated stop of the server, the task runtime and the processors) is the crate's own, whatever the feature. `Cqrsx::run` takes any server (or `Cqrsx::no_server()` for a process without one), and `Module::endpoints` holds a module's endpoints in the type of a server the application brings (gRPC, MQTT); the routes of the modules are merged when the framework is assembled, so two modules routing one path fail `build` with axum's panic before any store is opened | no |
-| `operation-utils` | the operations that read without a bound or change the read side: `Cqrsx::{history, check_journal, check_journals}` (the full read of a journal: whether this build decodes every event of an aggregate type, or of every type the modules name, its payload and the steps of its chain, and the longest history; for a release pipeline; the check of the stored formats alone is made by the build itself, [Stored formats at start](#stored-formats-at-start)); `Views::{totals, verify, request_rebuild, request_rebuild_key}`; `ViewQuery::rebuild`. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
+| `operation-utils` | the operations that read without a bound or change the read side: `Cqrsx::history`; `Views::{totals, verify, request_rebuild, request_rebuild_key}`; `ViewQuery::rebuild`. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
 | `test-utils` | the framework in memory: the marker `memory::InMemory` for `Builder::event_store` and `Builder::projections`, and the helpers of a test that drives it: `Cqrsx::{run_tasks, catch_up}`, `Cqrsx::dispatcher` (the task handlers, for an attempt a test makes by hand), `Builder::{postgres_pools, mongodb_client}` (stores a test opened itself, outside the plan of the settings) and the raw stores, `journal`, `outbox`, `checkpoints`, `documents::<V, A>` (the stores themselves come with the core's feature `test-utils`, which this one enables). An application enables it in `[dev-dependencies]`; the crate's own tests have it. The criterion is the API rule in [components](https://github.com/akozel/cqrsx/blob/main/doc/components.md#naming-and-integration-rules) | no |
 
 The framework needs a store feature, `event-store-postgres` (the default) or `test-utils`: without both it does not compile
@@ -495,8 +495,8 @@ format; the cause is a defect, exit code 70. A journal that does not answer fail
 per type (`component="framework"`, `operation="check_formats"`, `aggregate_type`, `stored_formats`): a type with
 `stored_formats=0` has no event under its `Aggregate::TYPE`, which is what a renamed type reads. Pools handed over by a
 test (`Builder::postgres_pools`) are not asked, and the stores in memory start empty. The check sees a version or an event
-type the code does not list; the payloads and the steps of the chain are read by `Cqrsx::check_journals` (feature
-`operation-utils`). The guarantee is [G-46](https://github.com/akozel/cqrsx/blob/main/doc/guarantees.md).
+type the code does not list. It reads no event: a payload that does not decode or a step that fails is met when the
+event is read. The guarantee is [G-46](https://github.com/akozel/cqrsx/blob/main/doc/guarantees.md).
 
 ### Compressing large snapshots
 

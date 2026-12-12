@@ -31,8 +31,7 @@ The back-end, from `back-end/`:
 | `src/concert.rs`, `src/concert/` | the box office: the `Concert` aggregate (`AnnounceConcert`, `BookSeat`, `CancelBooking` and their rules), what follows each of its facts, the concert halls, its HTTP routes |
 | `src/fan.rs`, `src/fan/` | a fan's ticket ledger: the `Fan` aggregate, the four tasks it runs (two steps between the aggregates, two e-mails) with their policies, the fan wallets, the route of a wallet |
 | `src/shared/` | the ids and the venue, the mail service and its stand-in that logs, the HTTP error shape |
-| `src/main.rs` | the process: the modules over PostgreSQL and MongoDB, served over HTTP, or the check of the journal (`check-journal`) |
-| `src/journal_report.rs` | the report `check-journal` prints |
+| `src/main.rs` | the process: the modules over PostgreSQL and MongoDB, served over HTTP |
 | `tests/` | the application in memory, one file per step of the documentation, and its HTTP API; `tests/release.rs` continues the history of release 1 in release 2 in memory, `tests/samples.rs` holds a sample of every stored format of an event, a task and a snapshot |
 
 A module is a directory with its layers (`domain`, `application`, `presentation`) and a root file next to it, which
@@ -77,8 +76,8 @@ release 1 left, and whatever a session did is gone. The state is the concert `me
 euros, cancelled it and took `A1` and `A2` at 120; the task that records the ticket of `A2` was still in the queue when
 release 1 was stopped.
 
-`./run.sh smoke` walks the path below on clean databases (the check of the journal, the back-end, the requests) and
-stops everything at the end; CI runs it. It refuses while a `start` is running.
+`./run.sh smoke` walks the path below on clean databases (the back-end, the requests) and stops everything at the
+end; CI runs it. It refuses while a `start` is running.
 
 The tests need no database, from `back-end/`:
 
@@ -102,34 +101,11 @@ the field in cents where a document has it, the field in euros, times 100, other
 The dev server of the UI proxies `/api` to the back-end, `http://127.0.0.1:8081`, so the box office needs no CORS;
 `BOX_OFFICE_URL` names another address.
 
-### Check the journal
+### The start over the journal of release 1
 
-Before the new build serves, it reads the whole journal and says whether it understands every stored event. With the
-databases running, from `back-end/`:
-
-```bash
-cargo run -- check-journal
-```
-
-```
-Concert: 11 events
-  BookingCancelled v1: 4
-  ConcertAnnounced v1: 1
-  SeatBooked v1: 6
-  longest history: metallica (11 events)
-  unreadable: 0
-
-Fan: 9 events
-  TicketCancelled v1: 4
-  TicketRecorded v1: 5
-  longest history: dino (9 events)
-  unreadable: 0
-```
-
-Exit code `0` means the build reads every event, `70` that some events it does not read are stored, `78` or `75` that
-the check could not run, `2` that the arguments are wrong. The check reads every event, which takes time that follows the
-journal; a plain start does not: it asks the journal only for the stored formats and refuses to start, with exit code `70`
-and the aggregate type and the formats named, over a version or an event type its code does not list.
+The back-end is release 2. It starts over the journal release 1 left because its code lists every stored format the
+journal holds. Over a journal with a format its code does not list it does not start: it exits with code `70` and
+names the aggregate type and the formats ([G-46](../../doc/guarantees.md)).
 
 ### Ask the API
 

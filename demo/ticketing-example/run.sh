@@ -5,8 +5,8 @@
 #                    stopped first
 #   ./run.sh reset   the databases again as `start` made them, and the back-end restarted on them; the UI goes on
 #   ./run.sh stop    the UI and the back-end stopped, the containers removed
-#   ./run.sh smoke   the path of a reader, checked (CI runs it): the databases, `check-journal`, the back-end, the
-#                    requests of the README; then everything is stopped
+#   ./run.sh smoke   the path of a reader, checked (CI runs it): the databases, the back-end, the requests of the
+#                    README; then everything is stopped
 #
 # Needs Docker or Podman (`CONTAINER_ENGINE` names one, by default `docker` when it is installed), cargo, Node 22.12 or
 # later for the UI, curl, and jq for `smoke`. The logs and the process ids are in `.run/`. Run from anywhere.
@@ -173,7 +173,7 @@ reset() {
   fi
 }
 
-# The path of a reader: the history of release 1, the check of the journal, the views of release 1 that the back-end
+# The path of a reader: the history of release 1, the views of release 1 that the back-end
 # reads, the first events of release 2 that move them to cents.
 smoke() {
   if process_running back-end || process_running front-end; then
@@ -182,14 +182,6 @@ smoke() {
   trap smoke_cleanup EXIT
   backend_build
   databases_create
-
-  local report
-  report="$("$ROOT/back-end/target/debug/ticketing-example" check-journal)"
-  echo "$report"
-  for line in "Concert: 11 events" "Fan: 9 events"; do
-    grep -qxF "$line" <<<"$report" || fail "smoke: the report lacks \"$line\""
-  done
-  [ "$(grep -cxF '  unreadable: 0' <<<"$report")" -eq 2 ] || fail "smoke: an aggregate type has unreadable events"
 
   backend_start
   # The hall is the document of release 1: no event has touched it, the takings are still in whole euros.
