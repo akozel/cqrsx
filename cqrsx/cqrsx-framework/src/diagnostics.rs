@@ -1,5 +1,5 @@
 //! The framework's own log lines, fixed in their fields so that no id, payload or error text reaches them.
-use cqrsx_core::diagnostics::safe_type;
+use cqrsx_core::{diagnostics::safe_type, journal::check::FormatCheck};
 
 /// A command for an aggregate type the framework does not know: a wiring fault, logged without the id.
 pub(crate) fn log_unregistered_aggregate(aggregate_type: &str) {
@@ -9,6 +9,28 @@ pub(crate) fn log_unregistered_aggregate(aggregate_type: &str) {
         aggregate_type = safe_type(aggregate_type),
         "no module registers the aggregate type of the command"
     );
+}
+
+/// An aggregate type whose stored formats the build compared, or not (its events list none). The names of the event
+/// types in the journal stay out of the line: only their number.
+pub(crate) fn log_stored_formats(check: &FormatCheck) {
+    if check.listed {
+        tracing::info!(
+            component = "framework",
+            operation = "check_formats",
+            aggregate_type = safe_type(check.aggregate_type),
+            stored_formats = check.stored.len(),
+            "the build reads every stored format of the journal"
+        );
+    } else {
+        tracing::info!(
+            component = "framework",
+            operation = "check_formats",
+            aggregate_type = safe_type(check.aggregate_type),
+            stored_formats = check.stored.len(),
+            "the events of the aggregate type list no formats: the stored formats of its journal are not checked"
+        );
+    }
 }
 
 /// The longest `last_error` a checkpoint or a settled task keeps, in characters.

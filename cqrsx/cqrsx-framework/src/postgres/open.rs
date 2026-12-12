@@ -3,7 +3,7 @@
 
 use super::{HISTORY_POOL, MAIN_POOL, PROJECTION_POOL, PostgresPools, settings::DATABASE_URL};
 use crate::{process::FailureCause, settings::Settings, stores::ProjectionStoreKind};
-use sqlx::{PgConnection, PgPool, postgres::PgConnectOptions};
+use sqlx::{PgConnection, PgPool, Postgres, pool::PoolConnection, postgres::PgConnectOptions};
 use thiserror::Error;
 
 /// The tables a framework over PostgreSQL asks for at start, with their columns: those of the journal and the outbox,
@@ -248,10 +248,14 @@ async fn probe_format_index(connection: &mut PgConnection) -> Result<(), Postgre
 /// Asks the database at start for every table of `tables` with its columns, reading no row: a schema not applied, a
 /// table of a view not created or a column missing fails the build ([`PostgresOpenError::Schema`]) instead of every command,
 /// task and processor after the start. Of `events` it asks also for the unique index over a command of an aggregate and for
-/// the index of the stored formats.
-pub(super) async fn probe(pool: &PgPool, tables: &[(&'static str, &'static str)]) -> Result<(), PostgresOpenError> {
-    // One connection for every table: a pool gives a connection back in the background, so a query per acquire could
-    // open more connections than the plan's one.
+/// the index of the stored formats. It returns the connection it asked over: the caller asks the journal for its stored
+/// formats over the same one.
+pub(super) async fn probe(
+    pool: &PgPool,
+    tables: &[(&'static str, &'static str)],
+) -> Result<PoolConnection<Postgres>, PostgresOpenError> {
+    // One connection for every question of the start: a pool gives a connection back in the background, so a query per
+    // acquire could open more connections than the plan's one.
     let mut connection = pool
         .acquire()
         .await
@@ -266,7 +270,7 @@ pub(super) async fn probe(pool: &PgPool, tables: &[(&'static str, &'static str)]
             probe_format_index(&mut connection).await?;
         }
     }
-    Ok(())
+    Ok(connection)
 }
 
 #[cfg(test)]
@@ -295,6 +299,60 @@ mod tests {
             &schemas,
         )
         .await
+    }
+
+    /// G-46: a journal that stops answering after the probe of the schema fails the build as a failure of the moment.
+    /// The connection the probe returned is ended by the server before the stored formats are read over it.
+    #[tokio::test]
+    async fn a_journal_that_stops_answering_after_the_probe_is_a_failure_of_the_moment() {
+        use crate::{
+            build::{
+                BuildError,
+                formats::{FormatSource, JournalChecker, check_stored_formats},
+            },
+            postgres::event_repository::PostgresEventRepository,
+            process::FailureCause,
+            test_support::Show,
+        };
+        let database = journal_database().await;
+        let mut connection = probe(&database.pool, &JOURNAL_TABLES).await.unwrap();
+        let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+        let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1)")
+            .bind(backend)
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert!(ended);
+        let journal = PostgresEventRepository::new(database.pool.clone());
+        let mut source = FormatSource::Postgres {
+            journal: &journal,
+            connection: &mut connection,
+        };
+        let failed = check_stored_formats(&mut source, &[JournalChecker::of::<Show>()])
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &failed,
+                BuildError::StoredFormats {
+                    aggregate_type: "show",
+                    ..
+                }
+            ),
+            "{failed:?}"
+        );
+        assert_eq!(failed.cause(), FailureCause::Runtime);
+        assert!(
+            failed
+                .to_string()
+                .starts_with("the stored formats of the journal of `show` could not be read: "),
+            "{failed}"
+        );
+        drop(connection);
+        database.close().await;
     }
 
     /// The probe asks for the columns of the canonical schemas, no more and no fewer; a table missing or lacking a

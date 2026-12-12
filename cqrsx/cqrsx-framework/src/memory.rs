@@ -52,8 +52,8 @@ pub(crate) struct MemoryStores {
 }
 
 impl MemoryStores {
-    /// An empty journal with `projections`, the views' store the builder chose, if any. Nothing to open or to ask in
-    /// memory.
+    /// An empty journal with `projections`, the views' store the builder chose, if any. Nothing to open in memory, and
+    /// a journal that holds no event has no stored format the build could not read.
     pub(crate) fn new(projections: Option<MemoryProjectionStore>) -> Self {
         let journal = MemoryEventRepository::default();
         Self {

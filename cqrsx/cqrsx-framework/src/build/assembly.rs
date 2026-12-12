@@ -1,5 +1,5 @@
 //! What the settings and the modules of a framework gave it, merged and checked, and the framework made of it over its stores.
-use super::BuildError;
+use super::{BuildError, formats::JournalChecker};
 use crate::{
     Cqrsx,
     module::{AggregateEntry, ProjectionObserverFactory, ViewEntry},
@@ -52,22 +52,14 @@ impl Assembly {
         let adapters = std::mem::take(&mut self.adapters);
         let choice = std::mem::take(&mut self.store_choice);
         let names: Vec<&'static str> = views.iter().map(|entry| entry.name).collect();
-        let stores = choice.open(event_store, &self.settings, &names).await?;
+        let checkers = named_journals(&aggregates, &views);
+        // The stores are opened and asked at once: a journal the build does not read refuses the build before anything
+        // is installed over it.
+        let stores = choice.open(event_store, &self.settings, &names, &checkers).await?;
         let mut cqrsx = self.over(stores);
-        // Every aggregate type the modules name once: the aggregates first, then the types only a view names.
         #[cfg(feature = "operation-utils")]
-        for checker in aggregates
-            .iter()
-            .map(|entry| entry.checker)
-            .chain(views.iter().map(|entry| entry.checker))
         {
-            if cqrsx
-                .journal_checkers
-                .iter()
-                .all(|named| named.aggregate_type != checker.aggregate_type)
-            {
-                cqrsx.journal_checkers.push(checker);
-            }
+            cqrsx.journal_checkers = checkers;
         }
         for entry in aggregates {
             (entry.install)(&mut cqrsx)?;
@@ -110,6 +102,22 @@ impl Assembly {
             shutdown,
         }
     }
+}
+
+/// The journal of every aggregate type the modules name, each once: the aggregates in the order of their registration,
+/// then the types only a view names.
+pub(super) fn named_journals(aggregates: &[AggregateEntry], views: &[ViewEntry]) -> Vec<JournalChecker> {
+    let mut checkers: Vec<JournalChecker> = Vec::new();
+    let named = aggregates
+        .iter()
+        .map(|entry| entry.checker)
+        .chain(views.iter().map(|entry| entry.checker));
+    for checker in named {
+        if checkers.iter().all(|known| known.aggregate_type != checker.aggregate_type) {
+            checkers.push(checker);
+        }
+    }
+    checkers
 }
 
 #[cfg(test)]

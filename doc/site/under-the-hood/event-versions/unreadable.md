@@ -9,10 +9,10 @@ pageClass: wide
 A draft of the chapter on event versions: how the engine behaves when an event changes, and why.
 :::
 
-What if a row has a format this build does not read? This happens in three cases:
+What if a row has a format this build does not read? A build that starts over a journal with a format outside its
+list [does not start](/under-the-hood/event-versions/journal-check). A build that runs meets such a row in two cases:
 
-- after a rollback, the journal holds a version that a newer release wrote, such as `SeatBooked` v3;
-- a type of event was removed from the code;
+- a node of a newer release writes a version this build does not list, such as `SeatBooked` v3;
 - a payload no longer parses as its struct.
 
 The build refuses that event and names it. It never guesses and never skips.
@@ -53,4 +53,4 @@ this format.
 - **No quarantine.** No setting skips a row. A row that no build reads keeps its aggregate closed and the views of
   its type stopped. This lasts until the row is repaired by hand in the database or a build learns to read it.
 
-Guarantees G-24, G-31 and G-40 of `doc/guarantees.md`.
+Guarantees G-24, G-31, G-40 and G-46 of `doc/guarantees.md`.

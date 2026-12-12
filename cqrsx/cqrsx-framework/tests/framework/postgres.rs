@@ -1,5 +1,6 @@
 //! The modules of `modules.rs` on the framework over PostgreSQL 18.6, with their views in MongoDB 8.2 or in PostgreSQL:
 //! a command, the task its reaction published, the command of the task's chain, the view; the pools the framework opens.
+
 use crate::{
     database::Database,
     modules::*,
@@ -302,7 +303,7 @@ async fn a_view_of_another_shape_fails_until_its_rebuild(cqrsx: &Cqrsx, corrupt:
     );
 }
 
-fn framework(url: String, read_db: String, outbox: &Arc<Outbox>) -> cqrsx_framework::build::Builder {
+pub(crate) fn framework(url: String, read_db: String, outbox: &Arc<Outbox>) -> cqrsx_framework::build::Builder {
     let mail: Arc<Mailer> = outbox.clone();
     Cqrsx::from_lookup("SHOP", move |name| match name {
         "SHOP_NODE_NAME" => Some("node-a".to_owned()),
@@ -419,7 +420,7 @@ async fn store_an_older_booking(database: &Database, show: &str) {
 }
 
 /// Writes `event` as a row of the journal, as it is.
-async fn store_an_event(database: &Database, event: &SerializedEvent) {
+pub(crate) async fn store_an_event(database: &Database, event: &SerializedEvent) {
     sqlx::query(
         "INSERT INTO events (aggregate_type, aggregate_id, sequence, event_type, event_version, command_id, correlation_id, \
          recorded_at, payload, metadata) VALUES ($1, $2, $3, $4, $5, $6, $7, now(), $8::json, $9::json)",
@@ -517,6 +518,20 @@ async fn the_build_checks_its_journals_on_postgres(database: &Database) {
         show.first_unreadable,
         [unreadable(2, 3, "unknown_format"), unreadable(3, 2, "payload")]
     );
+    // The journal holds formats this build does not read; a build over pools handed over does not ask the database.
+    let again = Cqrsx::from_lookup("SHOP", |_| None)
+        .event_store(Postgres)
+        .postgres_pools(PostgresPools {
+            main: pool(1),
+            projection: pool(1),
+            history: pool(1),
+        })
+        .module(box_office_without_halls)
+        .module(wallets)
+        .build()
+        .await
+        .unwrap();
+    drop(again);
     drop(held);
     drop(cqrsx);
 }

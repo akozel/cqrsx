@@ -1,6 +1,7 @@
 //! How a framework is built: its settings are read, its modules set up, their registrations merged and checked into an
 //! `Assembly`, its stores opened, and the components installed from the assembly over the stores.
 mod assembly;
+pub(crate) mod formats;
 pub(crate) mod install;
 
 use self::assembly::Assembly;
@@ -19,6 +20,8 @@ use crate::{
     stores::{EventStoreKind, ProjectionStoreKind, StoreChoice},
 };
 use cqrsx_core::{
+    diagnostics::safe_type,
+    journal::{PersistenceError, repository::StoredFormat},
     task::policy::{Policies, PolicyError},
     worker::{dependencies::Dependencies, dispatcher::TaskDispatcherError},
 };
@@ -63,6 +66,24 @@ pub enum BuildError {
     /// Modules registered views and there is no `Builder::projections(..)`: a framework has no default store for them.
     #[error("the views have no store: give the builder `projections(..)`")]
     ViewsWithoutStore,
+    /// The journal of an aggregate type the modules name holds formats the events of the type do not list: this build
+    /// does not read them (a rollback to a build without a version or an event type, a removed or renamed event type).
+    #[error(
+        "the journal of `{aggregate_type}` holds formats this build does not read: {}",
+        formats_text(formats)
+    )]
+    UnreadableFormats {
+        aggregate_type: &'static str,
+        /// In the order of the event type by bytes and then the version.
+        formats: Vec<StoredFormat>,
+    },
+    /// The stored formats of the journal of an aggregate type could not be read.
+    #[error("the stored formats of the journal of `{aggregate_type}` could not be read: {source}")]
+    StoredFormats {
+        aggregate_type: &'static str,
+        #[source]
+        source: PersistenceError,
+    },
     /// PostgreSQL did not open: its URL, a pool, the schema.
     #[cfg(feature = "event-store-postgres")]
     #[error(transparent)]
@@ -77,8 +98,9 @@ impl BuildError {
     /// What kind of failure it is. The configuration: a setting, a module's variable, a URL or URI that does not parse,
     /// the store choice, a database that refuses the credentials or does not exist, a table missing, lacking a column or
     /// not granted. A defect: a type, a view, an observer or a task type registered twice, one key described with two
-    /// values (the code reads one key in two ways, which no value of a variable mends for good). The rest is a failure
-    /// of the moment: a database not reachable, a module's resource it could not make.
+    /// values (the code reads one key in two ways, which no value of a variable mends for good), a journal that holds a
+    /// format the code does not read (a new start of the same build does not mend it). The rest is a failure of the
+    /// moment: a database not reachable, a module's resource it could not make, the stored formats that could not be read.
     pub fn cause(&self) -> FailureCause {
         match self {
             Self::Settings(_)
@@ -92,14 +114,25 @@ impl BuildError {
             | Self::ObserverTwice(_)
             | Self::DescribedTwice { .. }
             | Self::Policy(_)
-            | Self::Tasks(_) => FailureCause::Defect,
-            Self::Setup(SetupError::Failed(_)) => FailureCause::Runtime,
+            | Self::Tasks(_)
+            | Self::UnreadableFormats { .. } => FailureCause::Defect,
+            Self::Setup(SetupError::Failed(_)) | Self::StoredFormats { .. } => FailureCause::Runtime,
             #[cfg(feature = "event-store-postgres")]
             Self::Postgres(error) => error.cause(),
             #[cfg(feature = "projections-mongodb")]
             Self::MongoDb(error) => error.cause(),
         }
     }
+}
+
+/// The formats of an error as `seat_booked v3, seat_moved v1`; a name from the journal is untrusted text, printed through
+/// `safe_type`.
+fn formats_text(formats: &[StoredFormat]) -> String {
+    let formats: Vec<String> = formats
+        .iter()
+        .map(|format| format!("{} v{}", safe_type(&format.event_type), format.event_version))
+        .collect();
+    formats.join(", ")
 }
 
 type ModuleRoot = Box<dyn FnOnce(&Setup) -> Result<Module, SetupError>>;
@@ -214,7 +247,8 @@ impl Builder {
 
     /// The journal, the snapshots, the outbox and the task queue. With `Postgres` they are in PostgreSQL: three
     /// pools as the settings plan them, opened when the framework is built (one connection each: an unreachable database
-    /// fails the build). With `InMemory` (a test) they are in memory. A framework has no
+    /// fails the build), and the stored formats of the journal asked for (a format the modules' events do not list fails
+    /// the build, [`BuildError::UnreadableFormats`]). With `InMemory` (a test) they are in memory, and empty. A framework has no
     /// default: without this call the build is refused ([`BuildError::NoJournal`]).
     pub fn event_store<S: EventStore>(mut self, _: S) -> Self {
         self.store_choice.event_store = Some(S::KIND);
@@ -231,7 +265,8 @@ impl Builder {
 
     /// The pools of the framework over PostgreSQL as a test opened them (e.g. pools that connect lazily, over a database
     /// nobody listens on): the framework opens none, and the plan of the settings (sizes, the statement timeout, the
-    /// ping) does not apply to them. Feature `test-utils`.
+    /// ping) does not apply to them. It asks them for nothing: neither the schema nor the stored formats of the journal.
+    /// Feature `test-utils`.
     #[cfg(all(feature = "event-store-postgres", feature = "test-utils"))]
     pub fn postgres_pools(mut self, pools: PostgresPools) -> Self {
         self.store_choice.pools = Some(pools);
@@ -258,8 +293,9 @@ impl Builder {
         self
     }
 
-    /// The framework: its settings, its modules set up and checked, its stores opened (or taken from the application),
-    /// its components assembled over them; or the first refusal.
+    /// The framework: its settings, its modules set up and checked, its stores opened (or taken from the application) and,
+    /// for the stores it opened, asked for the stored formats of the journal of every aggregate type the modules name
+    /// ([`BuildError::UnreadableFormats`]), its components assembled over them; or the first refusal.
     pub async fn build(self) -> Result<Cqrsx, BuildError> {
         self.assemble()?.open().await
     }

@@ -126,8 +126,10 @@ Fan: 9 events
   unreadable: 0
 ```
 
-Exit code `0` means the build reads every event, `70` that some events it does not read are stored, `2` that the
-arguments are wrong.
+Exit code `0` means the build reads every event, `70` that some events it does not read are stored, `78` or `75` that
+the check could not run, `2` that the arguments are wrong. The check reads every event, which takes time that follows the
+journal; a plain start does not: it asks the journal only for the stored formats and refuses to start, with exit code `70`
+and the aggregate type and the formats named, over a version or an event type its code does not list.
 
 ### Ask the API
 

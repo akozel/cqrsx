@@ -6,10 +6,10 @@
 //! a signal. The exit code tells the supervisor whether a new start can help: 0 after the signal,
 //! 78 for the configuration, 70 for a defect, 75 for a failure of the moment.
 //!
-//! With `check-journal` it reads the whole journal of every aggregate type of this build, writes
-//! nothing to the journal and prints what it found (`journal_report`). The exit code: 0 when the
-//! build reads every event, 70 when it does not, 78 or 75 when the check could not run; 2 for any
-//! other arguments.
+//! With `check-journal` it reads the whole journal of every aggregate type of this build, event by event
+//! (a start only compares the stored formats and refuses a journal that holds one it does not list), writes
+//! nothing to the journal and prints what it found (`journal_report`). The exit code: 0 when the build reads
+//! every event, 70 when it does not, 78 or 75 when the check could not run; 2 for any other arguments.
 use cqrsx_core::journal::check::JournalCheck;
 use cqrsx_framework::{Cqrsx, mongodb::MongoDb, postgres::Postgres, process::FailureCause};
 use std::process::ExitCode;

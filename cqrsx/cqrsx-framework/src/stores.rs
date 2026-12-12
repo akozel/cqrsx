@@ -5,6 +5,8 @@
 //! The choice is a record of the builder ([`StoreChoice`], with the kinds [`EventStoreKind`] and
 //! [`ProjectionStoreKind`]) until the stores are opened ([`StoreChoice::open`]), and [`OpenedStores`] after.
 #[cfg(feature = "test-utils")]
+use crate::build::formats::{FormatSource, check_stored_formats};
+#[cfg(feature = "test-utils")]
 use crate::memory::{MemoryProjectionStore, MemoryStores};
 #[cfg(feature = "projections-mongodb")]
 use crate::mongodb::MongoDbSettings;
@@ -16,6 +18,7 @@ use crate::postgres::{
 use crate::{
     build::{
         BuildError,
+        formats::JournalChecker,
         install::{ExecutorParts, ViewParts},
     },
     settings::{Settings, SettingsError, variables::VariableReader},
@@ -175,7 +178,10 @@ impl StoreChoice {
     /// in memory ([`PostgresStores::open`]). The views' store, and with it the checkpoints, exists only when the builder
     /// chose one: a framework without views has none. What the framework opens it asks at once for what it will use, so
     /// that a schema not applied or a journal without its indexes fails here; stores the application hands over are its
-    /// own and are not asked.
+    /// own and are not asked. The journal is asked also for the stored formats of `journals`, the aggregate types the
+    /// modules name: a format the events of a type do not list refuses the build
+    /// ([`check_stored_formats`](crate::build::formats::check_stored_formats)); the journal in memory is new and holds
+    /// none.
     #[cfg_attr(
         not(feature = "event-store-postgres"),
         expect(unused_variables, reason = "nothing to open or to ask in memory")
@@ -185,15 +191,20 @@ impl StoreChoice {
         event_store: EventStoreKind,
         settings: &Settings,
         views: &[&'static str],
+        journals: &[JournalChecker],
     ) -> Result<OpenedStores, BuildError> {
         match event_store {
             #[cfg(feature = "test-utils")]
             EventStoreKind::Memory => {
                 let projections = matches!(self.projections, Some(ProjectionStoreKind::Memory)).then(MemoryProjectionStore::new);
-                Ok(OpenedStores::Memory(MemoryStores::new(projections)))
+                let stores = MemoryStores::new(projections);
+                check_stored_formats(&mut FormatSource::Memory(&stores.journal), journals).await?;
+                Ok(OpenedStores::Memory(stores))
             }
             #[cfg(feature = "event-store-postgres")]
-            EventStoreKind::Postgres => Ok(OpenedStores::Postgres(PostgresStores::open(self, settings, views).await?)),
+            EventStoreKind::Postgres => Ok(OpenedStores::Postgres(
+                PostgresStores::open(self, settings, views, journals).await?,
+            )),
         }
     }
 }

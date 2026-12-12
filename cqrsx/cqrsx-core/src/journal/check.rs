@@ -1,12 +1,21 @@
-//! The check of a journal: whether this build reads every event the journal of an aggregate type holds.
+//! The check of a journal: whether this build reads the journal of an aggregate type. Two questions, two costs.
 //!
-//! The journal is read from its start to its head, page by page of the feed, and every event is decoded by the same
-//! call as the events the readers of the journal take. Nothing is written. An event that does not decode is counted
-//! and the check goes on; a failed read of the journal is the error of the check.
+//! [`check_formats`] compares the stored formats of the journal with the formats the events of the type list
+//! (`Events::FORMATS`): one read of the stored formats, no event is read, whatever the size of the journal.
+//!
+//! [`check_journal`] is the deep question, answered by reading every event: the journal is read from its start to its
+//! head, page by page of the feed, and every event is decoded by the same call as the events the readers of the
+//! journal take. An event that does not decode is counted and the check goes on.
+//!
+//! Neither writes anything; a failed read of the journal is the error of the check.
 use crate::{
     diagnostics,
-    domain::aggregate::Aggregate,
-    journal::{PersistenceError, feed::Position, repository::EventRepository},
+    domain::{aggregate::Aggregate, event::Events},
+    journal::{
+        PersistenceError,
+        feed::Position,
+        repository::{EventRepository, StoredFormat},
+    },
 };
 use std::collections::BTreeMap;
 
@@ -15,6 +24,56 @@ pub const UNREADABLE_SHOWN: usize = 20;
 
 /// The events of a page of the feed.
 const PAGE: usize = 1000;
+
+/// What a build reads of the stored formats of the journal of one aggregate type, by the formats alone: no event is read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormatCheck {
+    pub aggregate_type: &'static str,
+    /// Whether the events of the type list their formats (`Events::FORMATS` is not empty). The formats of a type that
+    /// lists none are not compared: what a `decode` written by hand reads, only a read of the events tells.
+    pub listed: bool,
+    /// The stored formats of the type, in the order of the event type by bytes and then the version.
+    pub stored: Vec<StoredFormat>,
+    /// The stored formats the build does not read: those outside `Events::FORMATS`, in the same order.
+    pub unreadable: Vec<StoredFormat>,
+}
+
+impl FormatCheck {
+    /// The formats `stored` in the journal of `A`, compared with `A::Event::FORMATS`: for a caller that has read them
+    /// itself; [`check_formats`] reads them from a journal.
+    pub fn of<A: Aggregate>(stored: Vec<StoredFormat>) -> Self {
+        let read = <A::Event as Events>::FORMATS;
+        let listed = !read.is_empty();
+        let unreadable = if listed {
+            stored
+                .iter()
+                .filter(|format| !read.contains(&format.format()))
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            aggregate_type: A::TYPE,
+            listed,
+            stored,
+            unreadable,
+        }
+    }
+
+    /// Whether the build reads every stored format it compared.
+    pub fn is_readable(&self) -> bool {
+        self.unreadable.is_empty()
+    }
+}
+
+/// Whether this build reads the stored formats of the journal of `A`: each is compared with `A::Event::FORMATS`. One
+/// read of the stored formats, no event is read, so the cost follows the number of formats and not of events. It sees
+/// a version or an event type the code does not list; it does not see a payload that does not decode, a step that
+/// fails or the longest history: [`check_journal`] reads those.
+pub async fn check_formats<A: Aggregate>(journal: &impl EventRepository) -> Result<FormatCheck, PersistenceError> {
+    journal.stored_formats::<A>().await.map(FormatCheck::of::<A>)
+}
 
 /// What a build finds when it reads the whole journal of one aggregate type.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,7 +225,8 @@ mod tests {
         memory::event_repository::MemoryEventRepository,
     };
     use chrono::Utc;
-    use std::sync::Mutex;
+    use proptest::prelude::*;
+    use std::{collections::BTreeSet, sync::Mutex};
 
     #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
     #[event(name = "seat_booked", version = 1)]
@@ -441,13 +501,14 @@ mod tests {
         assert_eq!(check_journal::<Meter>(&journal).await.unwrap().events, 1);
     }
 
-    /// A journal in memory that fails the read of its head or of a page of its feed, or commits an event just before
+    /// A journal in memory that fails the read of its head, of a page of its feed or of its stored formats, or commits an event just before
     /// the first page is read.
     #[derive(Default)]
     struct Hooked {
         inner: MemoryEventRepository,
         fail_head: bool,
         fail_feed: bool,
+        fail_formats: bool,
         before_feed: Mutex<Option<SerializedEvent>>,
     }
     impl EventRepository for Hooked {
@@ -490,6 +551,9 @@ mod tests {
             panic!("the check of a journal lists no aggregates")
         }
         async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+            if self.fail_formats {
+                return Err(PersistenceError::Connection("the formats cannot be read".into()));
+            }
             self.inner.stored_formats::<A>().await
         }
     }
@@ -587,5 +651,301 @@ mod tests {
             check.longest.map(|longest| (longest.aggregate_id, longest.events)),
             Some(("hamlet".into(), 1))
         );
+    }
+
+    /// The events of an aggregate type without variants: they list no format and decode nothing.
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Events)]
+    enum Never {}
+    #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+    struct Void;
+    impl Aggregate for Void {
+        const TYPE: &'static str = "void";
+        type Id = String;
+        type Command = ();
+        type Event = Never;
+        type Rejection = NeverRejected;
+        type Rules = ();
+        fn apply(&mut self, event: Never) {
+            match event {}
+        }
+    }
+    impl Decide<Void> for () {
+        fn decide(self, _: &Void, _: &()) -> Result<Never, NeverRejected> {
+            Err(NeverRejected)
+        }
+    }
+
+    /// An `Events` written by hand that lists no format: it reads whatever its `decode` accepts.
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Loose {
+        n: u8,
+    }
+    impl Events for Loose {
+        fn event_type(&self) -> &'static str {
+            "loose"
+        }
+        fn event_version(&self) -> i32 {
+            1
+        }
+    }
+    #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+    struct Free;
+    impl Aggregate for Free {
+        const TYPE: &'static str = "free";
+        type Id = String;
+        type Command = ();
+        type Event = Loose;
+        type Rejection = NeverRejected;
+        type Rules = ();
+        fn apply(&mut self, _: Loose) {}
+    }
+    impl Decide<Free> for () {
+        fn decide(self, _: &Free, _: &()) -> Result<Loose, NeverRejected> {
+            Ok(Loose { n: 0 })
+        }
+    }
+
+    /// An `Events` written by hand that lists `x` v1 and v3 and has no v2.
+    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Gappy {
+        n: u8,
+    }
+    impl Events for Gappy {
+        const FORMATS: &'static [EventFormat<'static>] = &[
+            EventFormat {
+                event_type: "x",
+                event_version: 1,
+            },
+            EventFormat {
+                event_type: "x",
+                event_version: 3,
+            },
+        ];
+        fn event_type(&self) -> &'static str {
+            "x"
+        }
+        fn event_version(&self) -> i32 {
+            3
+        }
+    }
+    #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+    struct Gap;
+    impl Aggregate for Gap {
+        const TYPE: &'static str = "gap";
+        type Id = String;
+        type Command = ();
+        type Event = Gappy;
+        type Rejection = NeverRejected;
+        type Rules = ();
+        fn apply(&mut self, _: Gappy) {}
+    }
+    impl Decide<Gap> for () {
+        fn decide(self, _: &Gap, _: &()) -> Result<Gappy, NeverRejected> {
+            Ok(Gappy { n: 0 })
+        }
+    }
+
+    fn stored(event_type: &str, event_version: i32) -> StoredFormat {
+        StoredFormat {
+            event_type: event_type.into(),
+            event_version,
+        }
+    }
+
+    #[tokio::test]
+    async fn every_stored_format_the_events_list_is_readable() {
+        let journal = MemoryEventRepository::default();
+        let empty = check_formats::<Show>(&journal).await.unwrap();
+        assert_eq!(
+            empty,
+            FormatCheck {
+                aggregate_type: "show",
+                listed: true,
+                stored: Vec::new(),
+                unreadable: Vec::new()
+            }
+        );
+        assert!(empty.is_readable());
+        // Part of the list is stored: the formats the journal lacks (`show_opened`, `seat_booked` v2) change nothing.
+        commit::<Show>(&journal, &[booked_v1("hamlet", 1), booked_v1("lear", 1)]).await;
+        commit::<Show>(&journal, &[booked_v1("hamlet", 2)]).await;
+        let check = check_formats::<Show>(&journal).await.unwrap();
+        assert_eq!(check.aggregate_type, "show");
+        assert!(check.listed && check.is_readable());
+        assert_eq!(check.stored, vec![stored("seat_booked", 1)]);
+        assert!(check.unreadable.is_empty());
+        commit::<Show>(&journal, &[booked_v2("lear", 2), opened("othello", 1)]).await;
+        let check = check_formats::<Show>(&journal).await.unwrap();
+        assert_eq!(
+            check.stored,
+            vec![stored("seat_booked", 1), stored("seat_booked", 2), stored("show_opened", 1)]
+        );
+        assert!(check.is_readable());
+        // The events of another aggregate type are not this type's formats.
+        commit::<Meter>(&journal, &[row("meter", "main", 1, "read", 9, "{}")]).await;
+        assert_eq!(check_formats::<Show>(&journal).await.unwrap().stored.len(), 3);
+        assert_eq!(
+            check_formats::<Meter>(&journal).await.unwrap().stored,
+            vec![stored("read", 9)]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_version_above_the_code_and_an_unknown_type_are_named_in_the_order_of_type_and_version() {
+        let journal = MemoryEventRepository::default();
+        commit::<Show>(&journal, &[booked_v1("hamlet", 1), opened("hamlet", 2)]).await;
+        commit::<Show>(
+            &journal,
+            &[
+                show_row("hamlet", 3, "show_opened", 2, "{}"),
+                show_row("hamlet", 4, "seat_booked", 4, "{}"),
+                show_row("hamlet", 5, "seat_booked", 3, "{}"),
+                show_row("hamlet", 6, "ghost", 1, "{}"),
+            ],
+        )
+        .await;
+        let check = check_formats::<Show>(&journal).await.unwrap();
+        assert!(!check.is_readable());
+        assert_eq!(
+            check.unreadable,
+            vec![
+                stored("ghost", 1),
+                stored("seat_booked", 3),
+                stored("seat_booked", 4),
+                stored("show_opened", 2)
+            ]
+        );
+        assert_eq!(check.stored.len(), 6, "the readable formats stay in `stored`");
+        assert!(!check.unreadable.contains(&stored("seat_booked", 1)));
+        // One unreadable format alone, a version below the list.
+        let journal = MemoryEventRepository::default();
+        commit::<Show>(&journal, &[show_row("hamlet", 1, "seat_booked", 0, "{}")]).await;
+        assert_eq!(
+            check_formats::<Show>(&journal).await.unwrap().unreadable,
+            vec![stored("seat_booked", 0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn events_that_list_no_formats_are_not_compared() {
+        // An `Events` written by hand without `FORMATS` and a derived enum without variants: both list nothing.
+        assert!(Loose::FORMATS.is_empty() && Never::FORMATS.is_empty());
+        let journal = MemoryEventRepository::default();
+        commit::<Free>(
+            &journal,
+            &[
+                row("free", "a", 1, "anything", 1, r#"{"n":1}"#),
+                row("free", "a", 2, "other", 7, "{}"),
+            ],
+        )
+        .await;
+        commit::<Void>(
+            &journal,
+            &[
+                row("void", "a", 1, "anything", 1, "{}"),
+                row("void", "a", 2, "other", 7, "{}"),
+            ],
+        )
+        .await;
+        for check in [
+            check_formats::<Free>(&journal).await.unwrap(),
+            check_formats::<Void>(&journal).await.unwrap(),
+        ] {
+            assert!(!check.listed);
+            assert!(check.is_readable());
+            assert_eq!(check.stored, vec![stored("anything", 1), stored("other", 7)]);
+        }
+        // The known edge of the check: for a derived enum without variants the full read names every event.
+        let full = check_journal::<Void>(&journal).await.unwrap();
+        assert_eq!(full.unreadable, 2);
+        assert!(full.first_unreadable.iter().all(|event| event.kind == "unknown_format"));
+    }
+
+    /// The derive refuses a chain with a gap (the previous version of an event is exactly one less), so only an
+    /// `Events` written by hand can list `x` v1 and v3 without v2.
+    #[tokio::test]
+    async fn a_list_written_by_hand_without_a_lower_version_names_it() {
+        let journal = MemoryEventRepository::default();
+        let write = |sequence, version| row("gap", "g", sequence, "x", version, r#"{"n":1}"#);
+        commit::<Gap>(&journal, &[write(1, 1), write(2, 2), write(3, 3)]).await;
+        let check = check_formats::<Gap>(&journal).await.unwrap();
+        assert!(check.listed);
+        assert_eq!(check.unreadable, vec![stored("x", 2)]);
+        assert_eq!(check.stored, vec![stored("x", 1), stored("x", 2), stored("x", 3)]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_the_stored_formats_is_the_error_of_the_check() {
+        let journal = Hooked {
+            fail_formats: true,
+            ..Hooked::default()
+        };
+        let error = check_formats::<Show>(&journal).await.unwrap_err();
+        assert!(matches!(error, PersistenceError::Connection(_)));
+        assert_eq!(error.to_string(), "the formats cannot be read");
+    }
+
+    #[test]
+    fn a_stored_format_is_the_format_of_the_code() {
+        assert_eq!(
+            stored("seat_booked", 2).format(),
+            EventFormat {
+                event_type: "seat_booked",
+                event_version: 2
+            }
+        );
+    }
+
+    /// Every format a case of the proof below may store: the list of `Show`, versions above it, an event type the code
+    /// does not know. The payload is the one a listed format decodes.
+    const UNIVERSE: &[(&str, i32, &str)] = &[
+        ("seat_booked", 1, r#"{"seat":"A1"}"#),
+        ("seat_booked", 2, r#"{"seat":"A1","row":3}"#),
+        ("show_opened", 1, r#"{"title":"Hamlet"}"#),
+        ("seat_booked", 3, "{}"),
+        ("seat_booked", 4, "{}"),
+        ("show_opened", 2, "{}"),
+        ("ghost", 1, "{}"),
+        ("ghost", 2, "{}"),
+        ("phantom", 1, "{}"),
+        ("phantom", 2, "{}"),
+    ];
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// The formats the check by formats names are exactly the formats the full read cannot decode, and the full
+        /// read finds nothing else wrong in a journal whose listed formats carry good payloads.
+        #[test]
+        fn the_format_check_names_exactly_what_the_full_read_does_not_read(
+            picked in proptest::collection::btree_set(0..UNIVERSE.len(), 0..=UNIVERSE.len())
+        ) {
+            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            let (by_formats, by_events) = runtime.block_on(async {
+                let journal = MemoryEventRepository::default();
+                for (n, index) in picked.iter().enumerate() {
+                    let (event_type, event_version, payload) = UNIVERSE[*index];
+                    commit::<Show>(&journal, &[show_row(&format!("s-{n}"), 1, event_type, event_version, payload)]).await;
+                }
+                (
+                    check_formats::<Show>(&journal).await.unwrap(),
+                    check_journal::<Show>(&journal).await.unwrap(),
+                )
+            });
+            let named: BTreeSet<(String, i32)> = by_formats
+                .unreadable
+                .iter()
+                .map(|format| (format.event_type.clone(), format.event_version))
+                .collect();
+            let unread: BTreeSet<(String, i32)> = by_events
+                .first_unreadable
+                .iter()
+                .inspect(|event| assert!(["unknown_format", "unlisted_format"].contains(&event.kind), "{event:?}"))
+                .map(|event| (event.event_type.clone(), event.event_version))
+                .collect();
+            prop_assert_eq!(&named, &unread);
+            prop_assert_eq!(by_events.unreadable, by_formats.unreadable.len() as u64);
+            prop_assert_eq!(by_formats.stored.len(), picked.len());
+        }
     }
 }

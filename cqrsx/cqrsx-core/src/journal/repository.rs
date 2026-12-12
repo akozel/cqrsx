@@ -1,5 +1,5 @@
 use crate::{
-    domain::{aggregate::Aggregate, command::CommandId},
+    domain::{aggregate::Aggregate, command::CommandId, event::EventFormat},
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
@@ -16,6 +16,16 @@ use std::future::Future;
 pub struct StoredFormat {
     pub event_type: String,
     pub event_version: i32,
+}
+
+impl StoredFormat {
+    /// The format as the code names one: what `Events::FORMATS` lists.
+    pub fn format(&self) -> EventFormat<'_> {
+        EventFormat {
+            event_type: &self.event_type,
+            event_version: self.event_version,
+        }
+    }
 }
 
 /// The persistence behind an `EventSourcedStore`: the events and snapshots of every aggregate,

@@ -88,7 +88,7 @@ export const VERSION_SCENES = {
             0,
             'read',
             'row: SeatBooked · 3',
-            '<strong>A row written by a newer release</strong>, whose code this build does not have: after a rollback, or by a node of that release that runs at the same time.',
+            '<strong>A row written by a newer release</strong>, whose code this build does not have: a node of that release runs at the same time.',
           ),
           act(
             0,
@@ -493,9 +493,9 @@ export const VERSION_SCENES = {
             'ConcertAnnounced · 1',
             '<strong>Release 2 only announced a new concert.</strong> <code>ConcertAnnounced</code> did not change, so its version 1 is one release 1 reads. Release 2 also left a snapshot of its own format: <code>v2;…|ConcertAnnounced.1</code>.',
           ),
-          act(0, 'read', 'check_journals()', '<strong>The old build checks the journal</strong> before it is started again.'),
-          say(0, 1, 'read', 'head, then pages', '<strong>The whole journal of the type.</strong>'),
-          say(1, 0, 'read', 'unreadable: 0', '<strong>Every row is of a format release 1 reads.</strong>'),
+          act(0, 'read', 'starts', '<strong>The old build is started again.</strong> Its start compares the formats the journal holds with the formats its code lists.'),
+          say(0, 1, 'read', 'stored formats', '<strong>One question per aggregate type</strong>, answered from an index: no event is read.'),
+          say(1, 0, 'read', 'version 1 only', '<strong>Every format is one release 1 lists.</strong>'),
           act(
             0,
             'rejected',
@@ -508,19 +508,18 @@ export const VERSION_SCENES = {
       {
         name: 'ROLLBACK, CLOSED',
         outcome:
-          '<strong>The rollback is closed for the aggregates that hold a new event</strong>: the check of the old build names each of them.',
+          '<strong>The rollback is closed</strong>: the old build does not start over a journal that holds a format it does not read.',
         steps: [
           say(2, 1, 'event', 'BookingCancelled · 2', '<strong>Release 2 cancelled the booking of A1 in the concert metallica</strong>: event #12 of metallica is <code>BookingCancelled</code> of version 2.'),
-          act(0, 'read', 'check_journals()', '<strong>The old build checks the journal.</strong>'),
-          say(0, 1, 'read', 'head, then pages', '<strong>The whole journal of the type.</strong>'),
-          say(1, 0, 'read', 'unreadable: 1', '<strong>One row release 1 cannot read.</strong>'),
+          act(0, 'read', 'starts', '<strong>The old build is started again.</strong>'),
+          say(0, 1, 'read', 'stored formats', '<strong>One question per aggregate type.</strong>'),
+          say(1, 0, 'read', 'BookingCancelled · 2', '<strong>A format release 1 does not list.</strong>'),
           act(
             0,
             'rejected',
-            'metallica #12 · v2',
-            '<strong>The report names it</strong>: <code>metallica #12 BookingCancelled v2: unknown_format</code>. All are counted, the first 20 shown.',
+            'does not start',
+            '<strong>The build names the format</strong>: <code>the journal of `Concert` holds formats this build does not read: BookingCancelled v2</code>. The process ends with the code 70: a new start will not help.',
           ),
-          act(0, 'rejected', 'metallica: Unavailable', '<strong>Started anyway</strong>, release 1 answers <code>Unavailable</code> to every command of concert metallica.'),
         ],
       },
     ],

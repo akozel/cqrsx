@@ -67,24 +67,6 @@ where
     }
 }
 
-/// The check of the journal of one aggregate type, its type erased: what an aggregate or a view of a module gives the
-/// framework so that [`Cqrsx::check_journals`] names every type once.
-#[derive(Clone, Copy)]
-pub(crate) struct JournalChecker {
-    pub(crate) aggregate_type: &'static str,
-    check: for<'a> fn(&'a Cqrsx) -> PersistenceFuture<'a, JournalCheck>,
-}
-
-impl JournalChecker {
-    /// The check of the journal of `A`.
-    pub(crate) fn of<A: Aggregate + 'static>() -> Self {
-        Self {
-            aggregate_type: A::TYPE,
-            check: |cqrsx| Box::pin(cqrsx.check_journal::<A>()),
-        }
-    }
-}
-
 impl Cqrsx {
     /// The committed events of the aggregate `id` of type `A`, from its journal alone, without a snapshot (on
     /// PostgreSQL through the pool of whole-history reads, without a statement timeout).
@@ -92,15 +74,17 @@ impl Cqrsx {
         self.stores.history::<A>(&id.to_string()).await
     }
 
-    /// Whether this build reads the journal of `A`: every event of the type decoded once, on PostgreSQL through the
-    /// pool of whole-history reads, without a statement timeout. For a release pipeline: before a deploy by the new
-    /// build, before a rollback by the old one.
+    /// Whether this build reads the journal of `A`, by the full read: every event of the type decoded once (its payload,
+    /// the steps of its chain), the longest history named, on PostgreSQL through the pool of whole-history reads,
+    /// without a statement timeout. The stored formats alone the build compares itself when it is built
+    /// ([`Builder::build`](crate::build::Builder::build)); the full read finds what the formats do not show, a payload
+    /// that does not decode or a step that fails. For a release pipeline.
     pub async fn check_journal<A: Aggregate>(&self) -> Result<JournalCheck, PersistenceError> {
         self.stores.check_journal::<A>().await
     }
 
-    /// The check of the journal of every aggregate type the build names, each once, in the order of
-    /// their registration: the aggregates of the modules and the aggregates of their views.
+    /// The full read ([`check_journal`](Self::check_journal)) of the journal of every aggregate type the build names,
+    /// each once, in the order of their registration: the aggregates of the modules and the aggregates of their views.
     pub async fn check_journals(&self) -> Result<Vec<JournalCheck>, PersistenceError> {
         let mut checks = Vec::with_capacity(self.journal_checkers.len());
         for checker in &self.journal_checkers {

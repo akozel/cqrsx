@@ -49,10 +49,12 @@ requeued.
   - Task handlers on the old node send commands to those aggregates, spend their attempts and end failed.
   - An aggregate that both releases serve replays its whole history at every switch between them, because each
     release takes the other's snapshot as foreign.
+  - An old node that stops does not come back: a build does not start over a journal that holds a format it does
+    not read.
 - **The order of a release**: stop the nodes of the old build, then start the new one. A rolling restart, blue/green
   and a canary all run both releases at once, so they leave the window open.
 - **The pause grows from node to node.** A node that gives up a view waits before it claims the view again. The pause
   doubles with every failure, from 0.5 s up to 10 s. The count of failures is kept in the row of the view's
   checkpoint, so two old nodes that pass the view between them do not start again from 0.5 s.
 
-Guarantees G-23, G-24, G-43 and G-44 of `doc/guarantees.md`.
+Guarantees G-23, G-24, G-43, G-44 and G-46 of `doc/guarantees.md`.

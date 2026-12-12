@@ -54,7 +54,9 @@ pub(crate) mod derived;
 /// assert_eq!((cancelled.event_type(), cancelled.event_version()), ("BookingCancelled", 2));
 /// ```
 pub trait Events: Serialize + DeserializeOwned + Clone + PartialEq + fmt::Debug + Sync + Send {
-    /// Every stored format the type reads; empty for a type that does not list them.
+    /// Every stored format the type reads; empty for a type that does not list them. The build compares the stored
+    /// formats of a journal with this list; an empty list is not compared (see
+    /// [`check_formats`](crate::journal::check::check_formats)).
     const FORMATS: &'static [EventFormat<'static>] = &[];
     /// The stored name of this event's kind: the same `&'static str` for every event of the kind, so decoding checks
     /// a stored event against it without allocating.

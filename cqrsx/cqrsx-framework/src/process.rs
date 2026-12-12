@@ -281,6 +281,17 @@ mod tests {
             ServeError::Build(BuildError::ViewTypeTwice("Hall")),
             ServeError::Build(BuildError::NoJournal),
             ServeError::Build(BuildError::ViewsWithoutStore),
+            ServeError::Build(BuildError::UnreadableFormats {
+                aggregate_type: "show",
+                formats: vec![cqrsx_core::journal::repository::StoredFormat {
+                    event_type: "seat_booked".into(),
+                    event_version: 3,
+                }],
+            }),
+            ServeError::Build(BuildError::StoredFormats {
+                aggregate_type: "show",
+                source: cqrsx_core::journal::PersistenceError::Connection("the pool timed out".into()),
+            }),
             bind(io::ErrorKind::AddrInUse, "in use"),
             bind(io::ErrorKind::AddrNotAvailable, "not here"),
             bind(io::ErrorKind::PermissionDenied, "a privileged port"),
@@ -327,6 +338,14 @@ mod tests {
             (
                 "invalid configuration: the views have no store: give the builder `projections(..)`",
                 Configuration,
+            ),
+            (
+                "the journal of `show` holds formats this build does not read: seat_booked v3",
+                Defect,
+            ),
+            (
+                "the stored formats of the journal of `show` could not be read: the pool timed out",
+                Runtime,
             ),
             ("cannot bind 127.0.0.1:8080: in use", Runtime),
             ("cannot bind 127.0.0.1:8080: not here", Configuration),

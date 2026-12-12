@@ -14,7 +14,7 @@ use cqrsx_core::{
 };
 use futures::TryStreamExt;
 use sqlx::{
-    Postgres, Row,
+    Executor, PgConnection, Postgres, Row,
     postgres::{PgArguments, PgRow},
     query::Query,
 };
@@ -177,27 +177,48 @@ impl PostgresEventRepository {
     /// The stored formats of `A` by the index of the formats, one probe per format. The database returns them in the
     /// collation of its column; the port orders them by bytes, so they are sorted here.
     pub(super) async fn read_stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
-        let mut formats = self
-            .decode_rows(sqlx::query(&self.sql.stored_formats).bind(A::TYPE), decode_format_row)
-            .await?;
+        let query = sqlx::query(&self.sql.stored_formats).bind(A::TYPE);
+        let mut formats = decode_rows_over(&self.pool, query, decode_format_row).await?;
         formats.sort_unstable();
         Ok(formats)
     }
 
-    /// Runs `query` and decodes each row with `decode` as it arrives, in the order of the result: the rows are never
-    /// held all at once, and the first row that does not decode ends the read with its error.
+    /// The stored formats of `A`, as [`stored_formats`](cqrsx_core::journal::repository::EventRepository::stored_formats)
+    /// returns them, read over `connection` and not over the repository's pool: for a caller that holds a connection
+    /// and must open no other (the build, right after the probe of the schema).
+    pub(crate) async fn stored_formats_over<A: Aggregate>(
+        &self,
+        connection: &mut PgConnection,
+    ) -> Result<Vec<StoredFormat>, PersistenceError> {
+        let query = sqlx::query(&self.sql.stored_formats).bind(A::TYPE);
+        let mut formats = decode_rows_over(connection, query, decode_format_row).await?;
+        formats.sort_unstable();
+        Ok(formats)
+    }
+
+    /// Runs `query` over the repository's pool and decodes each row with `decode` ([`decode_rows_over`]).
     async fn decode_rows<T>(
         &self,
         query: Query<'_, Postgres, PgArguments>,
         decode: impl Fn(&PgRow) -> Result<T, PostgresRepositoryError>,
     ) -> Result<Vec<T>, PersistenceError> {
-        let mut rows = query.fetch(&self.pool);
-        let mut decoded = Vec::new();
-        while let Some(row) = rows.try_next().await.map_err(PostgresRepositoryError::from)? {
-            decoded.push(decode(&row)?);
-        }
-        Ok(decoded)
+        decode_rows_over(&self.pool, query, decode).await
     }
+}
+
+/// Runs `query` over `executor` and decodes each row with `decode` as it arrives, in the order of the result: the rows
+/// are never held all at once, and the first row that does not decode ends the read with its error.
+async fn decode_rows_over<'c, T>(
+    executor: impl Executor<'c, Database = Postgres>,
+    query: Query<'_, Postgres, PgArguments>,
+    decode: impl Fn(&PgRow) -> Result<T, PostgresRepositoryError>,
+) -> Result<Vec<T>, PersistenceError> {
+    let mut rows = query.fetch(executor);
+    let mut decoded = Vec::new();
+    while let Some(row) = rows.try_next().await.map_err(PostgresRepositoryError::from)? {
+        decoded.push(decode(&row)?);
+    }
+    Ok(decoded)
 }
 
 /// A journal page needs a positive limit that fits `bigint`, checked before any statement.

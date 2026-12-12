@@ -19,9 +19,9 @@ column is what notices when the application forgets it or gets it wrong.
 | **A field changes meaning, same shape**: units, sign, time zone | a new version and its step | **nothing**: the old events parse, the samples pass |
 | A new field with a default | no version and `#[serde(default)]`, only if old nodes may ignore the field | nothing: an old node drops the field and decides without it |
 | A field is removed | no version | an old node, at the first new event: the field it requires is missing (`payload`) |
-| An event type is renamed | a new version under the new name; the old version keeps the old name | the check: the rows of the old name are unread (`unknown_format`) |
+| An event type is renamed | a new version under the new name; the old version keeps the old name | the start of the build: it refuses the stored format of the old name |
 | A new event type | a variant of version 1 | the engine: old nodes refuse it wherever it lies |
-| An event is no longer written | its variant and its `apply` stay for good | the check, if the variant is removed (`unknown_format`) |
+| An event is no longer written | its variant and its `apply` stay for good | the start of the build, if the variant is removed: it refuses the stored format |
 | A step was wrong and is corrected | the fix, a raised `STATE_VERSION`, a rebuild of the views | the sample of the state |
 | The state's type or `apply` | a raised `STATE_VERSION` | the sample of the state |
 | A value type parses more strictly | not allowed: a value type may accept more values, never fewer | the check: old rows fail (`payload`) |
@@ -46,13 +46,14 @@ Some changes are made with new events, never with a version:
 - **No release without a stop** of the old nodes for such a change.
 - **No step that refuses.** A step cannot reject a stored value.
 - **No quarantine** of a row that no build reads.
-- **No check at start-up.** The release runs the check of the journal itself.
+- **No read of the events at start-up.** A build that starts compares formats only. A payload that no longer
+  parses is found by the check of the journal, which the release runs itself.
 - **No format on a view.** A document does not say which code wrote it, so a changed view is noticed only when it
   fails to decode.
 - **A whole history in memory.** A replay after a release holds all the events of one aggregate at once.
 - **Formats only with the engine's own parts.**
   - A custom `AggregateStore` writes no format on its snapshots unless it builds one itself.
   - An enum of events written by hand that lists no formats (`FORMATS`) has only the first half of a snapshot's
-    format checked.
+    format checked, and its stored formats are not compared at start-up.
 
-Rules 19–25 of `.claude/rules/cqrsx-application.md`; guarantees G-40 to G-44 of `doc/guarantees.md`.
+Rules 19–25 of `.claude/rules/cqrsx-application.md`; guarantees G-40 to G-44 and G-46 of `doc/guarantees.md`.

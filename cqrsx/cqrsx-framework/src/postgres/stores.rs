@@ -1,10 +1,9 @@
 //! The framework's stores over PostgreSQL: the pools, and where the views live. They open the stores and install the
 //! components over them for `crate::stores`.
 
-#[cfg(feature = "operation-utils")]
-use super::event_repository::PostgresEventRepository;
 use super::{
     PostgresPools,
+    event_repository::PostgresEventRepository,
     open::{open_pools, probe, tables_to_probe},
     outbox::PostgresEventRepositoryWithOutbox,
     task_queue::PostgresTaskQueue,
@@ -18,6 +17,7 @@ use crate::stores::ProjectionStoreKind;
 use crate::{
     build::{
         BuildError,
+        formats::{FormatSource, JournalChecker, check_stored_formats},
         install::{ExecutorParts, ViewParts},
     },
     settings::Settings,
@@ -65,13 +65,27 @@ impl PostgresStores {
     /// The stores `choice` names, over the pools and the client the application handed over or opened now, in the order of
     /// the plan (main, projection, history). What the framework opens it asks at once for what it will use: the tables of
     /// the journal, the unique index of its commands and the index of its formats, of the checkpoints and of each view of
-    /// `views`, the database of MongoDB; what the application hands over is its own and is not asked.
-    pub(crate) async fn open(choice: StoreChoice, settings: &Settings, views: &[&'static str]) -> Result<Self, BuildError> {
+    /// `views`, the database of MongoDB, and the stored formats of the journals of `journals`, the aggregate types the
+    /// modules name: a format the events of a type do not list refuses the build. The formats are read over the
+    /// connection that asked for the schema, with the statement timeout of the main pool, so the start opens one
+    /// connection of a pool and no more. What the application hands over is its own and is not asked.
+    pub(crate) async fn open(
+        choice: StoreChoice,
+        settings: &Settings,
+        views: &[&'static str],
+        journals: &[JournalChecker],
+    ) -> Result<Self, BuildError> {
         let pools = match choice.pools {
             Some(pools) => pools,
             None => {
                 let pools = open_pools(settings).await?;
-                probe(&pools.main, &tables_to_probe(choice.projections, views)).await?;
+                let mut connection = probe(&pools.main, &tables_to_probe(choice.projections, views)).await?;
+                let journal = PostgresEventRepository::new(pools.main.clone());
+                let mut source = FormatSource::Postgres {
+                    journal: &journal,
+                    connection: &mut connection,
+                };
+                check_stored_formats(&mut source, journals).await?;
                 pools
             }
         };
