@@ -6,24 +6,53 @@ use uuid::Uuid;
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettlementRequest {
     Completed,
-    Retry { delay: Duration, reason: String },
-    Failed { reason: String },
+    Retry {
+        delay: Duration,
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
+    /// The attempt did not read as a task of its handler: the task fails on this attempt, whatever its budget.
+    Unreadable {
+        reason: String,
+    },
 }
 
-/// Fixed safe diagnostics, never a handler's arbitrary error text.
+/// Why a task is in `failed`: fixed safe diagnostics, never a handler's arbitrary error text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskFailureCause {
+    /// The handler answered `Fail`.
     HandlerFailure,
+    /// The attempt did not read as a task of its handler: another format, or a payload its type does not decode.
+    UnreadableTask,
+    /// A retry, a timeout or a panic on the last attempt.
     AttemptLimitReached,
+    /// The lease expired on the last attempt.
     LeaseExpired,
 }
 impl TaskFailureCause {
+    /// Every cause, in the order of the declaration.
+    pub const ALL: [Self; 4] = [
+        Self::HandlerFailure,
+        Self::UnreadableTask,
+        Self::AttemptLimitReached,
+        Self::LeaseExpired,
+    ];
+
+    /// The cause as the queue stores it (`failure_cause`) and the log names it.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::HandlerFailure => "permanent failure",
-            Self::AttemptLimitReached => "retry limit reached",
-            Self::LeaseExpired => "worker lease expired",
+            Self::HandlerFailure => "handler_failure",
+            Self::UnreadableTask => "unreadable_task",
+            Self::AttemptLimitReached => "attempt_limit_reached",
+            Self::LeaseExpired => "lease_expired",
         }
+    }
+
+    /// The cause a stored word names; `None` for any other word.
+    pub fn from_stored(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|cause| cause.as_str() == word)
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,6 +114,28 @@ impl LeaseRecoveryReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn causes_are_four_distinct_words_that_read_back() {
+        let words: Vec<&str> = TaskFailureCause::ALL.iter().map(|cause| cause.as_str()).collect();
+        assert_eq!(
+            words,
+            ["handler_failure", "unreadable_task", "attempt_limit_reached", "lease_expired"]
+        );
+        for cause in TaskFailureCause::ALL {
+            assert_eq!(TaskFailureCause::from_stored(cause.as_str()), Some(cause));
+        }
+        for word in [
+            "permanent failure",
+            "",
+            "Handler_Failure",
+            "retry limit reached",
+            "worker lease expired",
+        ] {
+            assert_eq!(TaskFailureCause::from_stored(word), None, "{word:?}");
+        }
+    }
+
     #[test]
     fn confirmed_results_and_recovery_counts_are_unambiguous() {
         let failure = TaskFailure {

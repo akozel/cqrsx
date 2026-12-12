@@ -296,7 +296,10 @@ impl Stand {
 
     /// The runtime's delivery of `task`, the `number`-th attempt, answered by its handler.
     async fn deliver(&self, task: &NewTask, number: i32) -> TaskResult {
-        self.dispatcher.dispatch(Arc::new(claim(task, number)), Duration::ZERO).await
+        self.dispatcher
+            .dispatch(Arc::new(claim(task, number)), Duration::ZERO)
+            .await
+            .expect("the task reads as a task of its handler")
     }
 
     /// The events of `A` `id` in the journal, after the checks every scenario ends with: the numbers run 1..N without
@@ -382,7 +385,7 @@ async fn another_task_with_the_same_content_is_another_command_and_is_applied() 
     .unwrap();
     assert_eq!(
         stand.dispatcher.dispatch(Arc::new(twin.clone()), Duration::ZERO).await,
-        TaskResult::Done
+        Ok(TaskResult::Done)
     );
     let events = stand.events::<Wallet>("fox").await;
     assert_eq!(

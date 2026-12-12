@@ -1,7 +1,7 @@
 use crate::task::{attempt::TaskAttempt, format::TaskFormat};
 use crate::worker::{
     TaskResult,
-    adapter::TaskAdapter,
+    adapter::{TaskAdapter, UnreadableTask},
     context::{Executors, TaskCommand, TaskContext},
     dependencies::Dependencies,
 };
@@ -129,7 +129,7 @@ impl<A: TaskAdapter> TaskDispatcher<A> {
     /// Route an attempt by its complete format and invoke that adapter with the attempt's context (the pause its
     /// retry would get, `retry_pause`, and the dependencies) and with the command of the attempt ([`TaskCommand`]),
     /// created here once per attempt, over the executors.
-    pub async fn dispatch(&self, attempt: Arc<TaskAttempt>, retry_pause: Duration) -> TaskResult {
+    pub async fn dispatch(&self, attempt: Arc<TaskAttempt>, retry_pause: Duration) -> Result<TaskResult, UnreadableTask> {
         let command = TaskCommand::of(&attempt, self.executors.clone());
         let ctx = TaskContext::from_parts(attempt, retry_pause, self.dependencies.clone());
         match self
@@ -138,7 +138,7 @@ impl<A: TaskAdapter> TaskDispatcher<A> {
             .and_then(|&index| self.adapters.get(index))
         {
             Some(adapter) => adapter.invoke(&ctx, command).await,
-            None => TaskResult::fail("unsupported task format"),
+            None => Err(UnreadableTask::OtherFormat),
         }
     }
 }
@@ -149,7 +149,7 @@ mod tests {
     use crate::domain::command::CommandId;
     use crate::task::{attempt::TaskAttempt, format::TaskFormat};
     use crate::worker::{
-        adapter::TaskAdapter,
+        adapter::{TaskAdapter, UnreadableTask},
         dependencies::{DependencyId, MissingDependency},
         test_support::claimed,
     };
@@ -183,9 +183,9 @@ mod tests {
         fn formats(&self) -> Vec<TaskFormat> {
             self.formats.clone()
         }
-        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
             self.calls.lock().unwrap().push(ctx.attempt().format().task_type().into());
-            TaskResult::Done
+            Ok(TaskResult::Done)
         }
     }
     fn adapter(formats: Vec<TaskFormat>, calls: &Arc<Mutex<Vec<String>>>) -> RecordingAdapter {
@@ -215,12 +215,15 @@ mod tests {
                 1,
             )
             .unwrap();
-            assert_eq!(dispatcher.dispatch(Arc::new(input), Duration::ZERO).await, TaskResult::Done);
+            assert_eq!(
+                dispatcher.dispatch(Arc::new(input), Duration::ZERO).await,
+                Ok(TaskResult::Done)
+            );
         }
         assert_eq!(*calls.lock().unwrap(), vec!["second", "first"]);
         assert!(matches!(
             dispatcher.dispatch(Arc::new(base.attempt().clone()), Duration::ZERO).await,
-            TaskResult::Fail { .. }
+            Err(UnreadableTask::OtherFormat)
         ));
         assert!(matches!(
             TaskDispatcher::<RecordingAdapter>::try_new(vec![]),
@@ -270,7 +273,7 @@ mod tests {
                     Self::V2(adapter) => adapter.formats(),
                 }
             }
-            async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
+            async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> Result<TaskResult, UnreadableTask> {
                 match self {
                     Self::V1(adapter) => adapter.invoke(ctx, command).await,
                     Self::V2(adapter) => adapter.invoke(ctx, command).await,
@@ -296,7 +299,10 @@ mod tests {
                 1,
             )
             .unwrap();
-            assert_eq!(dispatcher.dispatch(Arc::new(task), Duration::ZERO).await, TaskResult::Done);
+            assert_eq!(
+                dispatcher.dispatch(Arc::new(task), Duration::ZERO).await,
+                Ok(TaskResult::Done)
+            );
         }
         assert_eq!(*calls.lock().unwrap(), vec![(2, "decoded".into()), (1, "decoded".into())]);
         assert!(matches!(TaskDispatcher::try_new(vec![
@@ -329,13 +335,13 @@ mod tests {
         fn dependencies(&self) -> Vec<DependencyId> {
             vec![DependencyId::of::<dyn Clock>()]
         }
-        async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> Result<TaskResult, UnreadableTask> {
             let clock = ctx.dependency::<dyn Clock>().ok().map(Clock::now);
             self.0
                 .lock()
                 .unwrap()
                 .push((ctx.retry_pause(), ctx.attempt().number(), clock, format!("{command:?}")));
-            TaskResult::retry("later")
+            Ok(TaskResult::retry("later"))
         }
     }
 
@@ -354,7 +360,7 @@ mod tests {
             dispatcher
                 .dispatch(Arc::new(task.attempt().clone()), Duration::from_secs(4))
                 .await,
-            TaskResult::retry("later")
+            Ok(TaskResult::retry("later"))
         );
         let command = format!(
             "TaskCommand {{ command_id: {:?}, metadata_keys: [], .. }}",

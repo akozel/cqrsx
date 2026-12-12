@@ -47,7 +47,11 @@ async fn generic_custom_executor_uses_actual_budget_and_stalled_invocation_drain
         fn formats(&self) -> Vec<TaskFormat> {
             vec![format()]
         }
-        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+        async fn invoke(
+            &self,
+            _: &TaskContext,
+            _: TaskCommand,
+        ) -> Result<TaskResult, cqrsx_core::worker::adapter::UnreadableTask> {
             panic!("budget validation precedes any delivery")
         }
     }

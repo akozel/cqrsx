@@ -14,18 +14,43 @@ fn named(task_type: &str, version: i32, status: StoredTaskStatus) -> StoredTaskF
 }
 
 /// `count` tasks of one format in the state `status`, written straight into the outbox: a settled task finished
-/// `finished_ago` seconds ago, a task in work holds a lease of a minute, a pending task is due now. The ids come back.
+/// `finished_ago` seconds ago, a task in work holds a lease of a minute, a pending task is due now. A failed task fails
+/// with a cause the start check counts (`unreadable_task`). The ids come back.
 async fn put(pool: &PgPool, task_type: &str, version: i32, status: &str, count: i64, finished_ago: i64) -> Vec<Uuid> {
+    put_failing(
+        pool,
+        task_type,
+        version,
+        status,
+        TaskFailureCause::UnreadableTask,
+        count,
+        finished_ago,
+    )
+    .await
+}
+
+/// As [`put`], a failed task failing with `cause`.
+async fn put_failing(
+    pool: &PgPool,
+    task_type: &str,
+    version: i32,
+    status: &str,
+    cause: TaskFailureCause,
+    count: i64,
+    finished_ago: i64,
+) -> Vec<Uuid> {
     sqlx::query_scalar(
         "INSERT INTO transactional_outbox (id, aggregate_type, aggregate_id, aggregate_sequence, task_type, task_version,
-                                            payload, status, finished_at, owner, lease_token, lease_until, attempts)
+                                            payload, status, finished_at, owner, lease_token, lease_until, attempts,
+                                            failure_cause)
          SELECT gen_random_uuid(), 'test', gen_random_uuid()::text, 1, $1, $2, '{}', $3::text,
                 CASE WHEN $3::text IN ('completed', 'failed')
                      THEN statement_timestamp() - $4::double precision * interval '1 second' END,
                 CASE WHEN $3::text = 'processing' THEN 'w' END,
                 CASE WHEN $3::text = 'processing' THEN gen_random_uuid() END,
                 CASE WHEN $3::text = 'processing' THEN statement_timestamp() + interval '1 minute' END,
-                CASE WHEN $3::text = 'pending' THEN 0 ELSE 1 END
+                CASE WHEN $3::text = 'pending' THEN 0 ELSE 1 END,
+                CASE WHEN $3::text = 'failed' THEN $6::text END
            FROM generate_series(1, $5::bigint)
          RETURNING id",
     )
@@ -34,6 +59,7 @@ async fn put(pool: &PgPool, task_type: &str, version: i32, status: &str, count: 
     .bind(status)
     .bind(finished_ago)
     .bind(count)
+    .bind(cause.as_str())
     .fetch_all(pool)
     .await
     .unwrap()
@@ -130,6 +156,32 @@ async fn a_failed_task_is_named_inside_the_window_and_not_outside_it_whatever_th
     assert!(
         queue.stored_formats(Duration::ZERO).await.unwrap().is_empty(),
         "with no window no failure counts: each is at least a moment old"
+    );
+    db.close().await;
+}
+
+/// G-44, G-47: a format whose only failures in the window are refusals of the handler is not named; a failure of any
+/// other cause names it, and so does one such failure among refusals.
+#[tokio::test]
+async fn a_format_failed_only_by_the_handler_is_not_named_and_one_failed_by_any_other_cause_is() {
+    use TaskFailureCause::{AttemptLimitReached, HandlerFailure, LeaseExpired, UnreadableTask};
+    let db = Database::new().await;
+    let queue = PostgresTaskQueue::new(db.pool.clone());
+    put_failing(&db.pool, "a_refused", 1, "failed", HandlerFailure, 4, 5).await;
+    put_failing(&db.pool, "b_unreadable", 1, "failed", UnreadableTask, 1, 5).await;
+    put_failing(&db.pool, "c_limit", 1, "failed", AttemptLimitReached, 1, 5).await;
+    put_failing(&db.pool, "d_expired", 1, "failed", LeaseExpired, 1, 5).await;
+    put_failing(&db.pool, "e_mixed", 1, "failed", HandlerFailure, 3, 5).await;
+    put_failing(&db.pool, "e_mixed", 1, "failed", LeaseExpired, 1, 50).await;
+    put_failing(&db.pool, "f_refused_fresh", 1, "failed", HandlerFailure, 2, 1).await;
+    assert_eq!(
+        stored(&queue).await,
+        [
+            named("b_unreadable", 1, Failed),
+            named("c_limit", 1, Failed),
+            named("d_expired", 1, Failed),
+            named("e_mixed", 1, Failed),
+        ]
     );
     db.close().await;
 }
@@ -286,15 +338,20 @@ async fn random_queue(pool: &PgPool, seed: u64) {
     for _ in 0..400 {
         let task_type = types[next(6) as usize];
         let version = next(4) as i32 + 1;
-        let (status, ago) = match next(6) {
+        let (status, ago) = match next(7) {
             0 => ("pending", 0),
             1 => ("processing", 0),
             2 => ("failed", 60),
             3 => ("failed", 10 * 86_400),
             4 => ("completed", 60),
-            _ => ("completed", 10 * 86_400),
+            5 => ("completed", 10 * 86_400),
+            _ => ("refused", 60),
         };
-        put(pool, task_type, version, status, 1, ago).await;
+        if status == "refused" {
+            put_failing(pool, task_type, version, "failed", TaskFailureCause::HandlerFailure, 1, ago).await;
+        } else {
+            put(pool, task_type, version, status, 1, ago).await;
+        }
     }
 }
 
@@ -307,7 +364,8 @@ async fn answer_equals_the_distinct_formats(pool: &PgPool) {
         let rows: Vec<(String, i32, String)> = sqlx::query_as(
             "SELECT DISTINCT task_type, task_version, status FROM transactional_outbox
               WHERE status IN ('pending', 'processing')
-                 OR (status = 'failed' AND finished_at >= statement_timestamp() - interval '1 day')",
+                 OR (status = 'failed' AND failure_cause <> 'handler_failure'
+                     AND finished_at >= statement_timestamp() - interval '1 day')",
         )
         .fetch_all(pool)
         .await
@@ -458,7 +516,7 @@ async fn the_read_names_the_formats_that_stay_while_workers_claim_settle_fail_an
                 // A failed task goes back to the queue, as an operator would return it.
                 sqlx::query(
                     "UPDATE transactional_outbox SET status = 'pending', attempts = 0, available_at = statement_timestamp(),
-                            finished_at = NULL, last_error = NULL
+                            finished_at = NULL, last_error = NULL, failure_cause = NULL
                       WHERE id = (SELECT id FROM transactional_outbox WHERE task_type = 'churn' AND status = 'failed' LIMIT 1)",
                 )
                 .execute(&pool)
@@ -596,9 +654,9 @@ async fn the_answer_is_right_over_thousands_of_dead_entries_nothing_has_vacuumed
               WHERE task_type LIKE 'dead_%' AND status = 'pending'",
             "UPDATE transactional_outbox
                 SET status = 'failed', owner = NULL, lease_token = NULL, lease_until = NULL,
-                    finished_at = statement_timestamp() - interval '10 days'
+                    finished_at = statement_timestamp() - interval '10 days', failure_cause = 'unreadable_task'
               WHERE task_type LIKE 'dead_%' AND status = 'processing'",
-            "UPDATE transactional_outbox SET status = 'completed', finished_at = statement_timestamp()
+            "UPDATE transactional_outbox SET status = 'completed', finished_at = statement_timestamp(), failure_cause = NULL
               WHERE task_type LIKE 'dead_%' AND status = 'failed'",
         ] {
             sqlx::query(moved).execute(&db.pool).await.unwrap();

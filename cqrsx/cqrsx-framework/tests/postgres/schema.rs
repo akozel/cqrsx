@@ -35,6 +35,12 @@ async fn schema_rejects_inconsistent_direct_writes_and_accepts_valid_lifecycle_s
         json!({"status": "processing", "attempts": 1, "owner": "owner", "lease_token": token, "lease_until": deadline, "finished_at": finished}),
         json!({"status": "completed"}),
         json!({"status": "failed"}),
+        json!({"failure_cause": "handler_failure"}),
+        json!({"status": "processing", "attempts": 1, "owner": "owner", "lease_token": token, "lease_until": deadline, "failure_cause": "lease_expired"}),
+        json!({"status": "completed", "attempts": 1, "finished_at": finished, "failure_cause": "handler_failure"}),
+        json!({"status": "failed", "attempts": 3, "finished_at": finished}),
+        json!({"status": "failed", "attempts": 3, "finished_at": finished, "failure_cause": "permanent failure"}),
+        json!({"status": "failed", "attempts": 3, "finished_at": finished, "failure_cause": ""}),
         json!({"status": "completed", "finished_at": finished, "owner": "owner", "lease_token": token, "lease_until": deadline}),
     ] {
         let mut candidate = original.clone();
@@ -64,7 +70,10 @@ async fn schema_rejects_inconsistent_direct_writes_and_accepts_valid_lifecycle_s
         json!({"status": "pending", "attempts": 1}),
         json!({"status": "processing", "attempts": 1, "owner": "owner", "lease_token": token, "lease_until": deadline}),
         json!({"status": "completed", "attempts": 1, "finished_at": finished}),
-        json!({"status": "failed", "attempts": 3, "finished_at": finished}),
+        json!({"status": "failed", "attempts": 3, "finished_at": finished, "failure_cause": "handler_failure"}),
+        json!({"status": "failed", "attempts": 3, "finished_at": finished, "failure_cause": "unreadable_task"}),
+        json!({"status": "failed", "attempts": 3, "finished_at": finished, "failure_cause": "attempt_limit_reached"}),
+        json!({"status": "failed", "attempts": 3, "finished_at": finished, "failure_cause": "lease_expired"}),
     ] {
         let mut candidate = original.clone();
         candidate.as_object_mut().unwrap().extend(valid.as_object().unwrap().clone());
@@ -79,7 +88,7 @@ async fn schema_rejects_inconsistent_direct_writes_and_accepts_valid_lifecycle_s
         .fetch_one(&db.pool)
         .await
         .unwrap();
-    assert_eq!(count, 5);
+    assert_eq!(count, 8);
     // The events table refuses a version that is not positive.
     for (version, valid) in [(0, false), (-1, false), (1, true)] {
         let result = sqlx::query(

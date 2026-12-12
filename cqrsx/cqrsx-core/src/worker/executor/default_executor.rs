@@ -1,11 +1,14 @@
 //! Queue-backed invocation and settlement within original lease deadlines.
 use super::lease_budget::{ExecutionPlan, execution_plan};
 use crate::{
-    task::policy::{Policies, redelivery_backoff},
+    task::{
+        format::TaskFormat,
+        policy::{Policies, redelivery_backoff},
+    },
     unwinding::{Panicked, catch_unwind},
     worker::{
         TaskResult,
-        adapter::TaskAdapter,
+        adapter::{TaskAdapter, UnreadableTask},
         dispatcher::TaskDispatcher,
         executor::TaskExecutor,
         queue::{
@@ -127,7 +130,7 @@ impl<Q: TaskQueue> TaskExecutor for DefaultTaskExecutor<Q> {
                 delay: redelivery_backoff(task.attempt().number()),
             },
             answer = catch_unwind(dispatcher.dispatch(task.shared_attempt(), retry_pause)) => match answer {
-                Ok(result) => settlement_request(result, retry_pause),
+                Ok(result) => settlement_request(result, task.attempt().format(), retry_pause),
                 Err(Panicked) => {
                     crate::diagnostics::log_task_handler_panic(task.attempt());
                     SettlementRequest::Retry {
@@ -143,14 +146,32 @@ impl<Q: TaskQueue> TaskExecutor for DefaultTaskExecutor<Q> {
     }
 }
 
-fn settlement_request(result: TaskResult, retry_pause: Duration) -> SettlementRequest {
+fn settlement_request(
+    result: Result<TaskResult, UnreadableTask>,
+    format: &TaskFormat,
+    retry_pause: Duration,
+) -> SettlementRequest {
     match result {
-        TaskResult::Done => SettlementRequest::Completed,
-        TaskResult::Fail { reason } => SettlementRequest::Failed { reason },
-        TaskResult::Retry { reason } => SettlementRequest::Retry {
+        Ok(TaskResult::Done) => SettlementRequest::Completed,
+        Ok(TaskResult::Fail { reason }) => SettlementRequest::Failed { reason },
+        Ok(TaskResult::Retry { reason }) => SettlementRequest::Retry {
             reason,
             delay: retry_pause,
         },
+        Err(unreadable) => SettlementRequest::Unreadable {
+            reason: unreadable_reason(unreadable, format),
+        },
+    }
+}
+
+/// The text of an unreadable task's failure: the sanitized type and the version of the attempt, never the payload or
+/// the text of a decoding error.
+fn unreadable_reason(unreadable: UnreadableTask, format: &TaskFormat) -> String {
+    let safe_type = crate::diagnostics::safe_type(format.task_type());
+    let version = format.task_version();
+    match unreadable {
+        UnreadableTask::OtherFormat => format!("unsupported task format for {safe_type} v{version}"),
+        UnreadableTask::Payload => format!("invalid {safe_type} v{version} task payload"),
     }
 }
 
@@ -184,12 +205,12 @@ mod tests {
             vec![format()]
         }
 
-        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.simulate_pause {
                 tokio::time::advance(Duration::from_secs(120)).await;
             }
-            TaskResult::Done
+            Ok(TaskResult::Done)
         }
     }
 
@@ -373,6 +394,74 @@ mod tests {
         );
     }
 
+    /// Answers every delivery as an attempt that does not read.
+    struct Unreadable(UnreadableTask);
+
+    impl TaskAdapter for Unreadable {
+        fn formats(&self) -> Vec<TaskFormat> {
+            vec![format()]
+        }
+
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
+            Err(self.0)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_attempt_is_settled_as_unreadable_with_a_reason_of_the_sanitized_format() {
+        let queue = Arc::new(Queue::default());
+        let executor = DefaultTaskExecutor::new(queue.clone(), TaskStorageConfig::default());
+        let unsafe_format = TaskFormat::try_new("secret\nalice@example.com", 7).unwrap();
+        let routed = dispatcher(Unreadable(UnreadableTask::Payload));
+        let cases = [
+            (&routed, claimed(), "invalid dummy_task v1 task payload"),
+            (
+                &routed,
+                with_format(&claimed(), unsafe_format.clone()),
+                "unsupported task format for unknown v7",
+            ),
+            (
+                &routed,
+                with_format(&claimed(), TaskFormat::try_new("future", 3).unwrap()),
+                "unsupported task format for future v3",
+            ),
+        ];
+        for (dispatcher, task, _) in &cases {
+            let applied = executor
+                .execute_and_settle(*dispatcher, task.clone(), Duration::from_secs(30))
+                .await;
+            assert!(applied.unwrap().is_applied());
+        }
+        let outcomes = queue.outcomes.lock().unwrap();
+        for ((_, _, reason), (_, outcome)) in cases.iter().zip(outcomes.iter()) {
+            assert_eq!(
+                outcome,
+                &SettlementRequest::Unreadable {
+                    reason: (*reason).to_owned()
+                }
+            );
+        }
+        assert_eq!(outcomes.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn another_format_answered_by_an_adapter_is_settled_as_unreadable_too() {
+        let queue = Arc::new(Queue::default());
+        let executor = DefaultTaskExecutor::new(queue.clone(), TaskStorageConfig::default());
+        let dispatcher = dispatcher(Unreadable(UnreadableTask::OtherFormat));
+        executor
+            .execute_and_settle(&dispatcher, claimed(), Duration::from_secs(30))
+            .await
+            .unwrap();
+        let outcomes = queue.outcomes.lock().unwrap();
+        assert_eq!(
+            outcomes[0].1,
+            SettlementRequest::Unreadable {
+                reason: "unsupported task format for dummy_task v1".into()
+            }
+        );
+    }
+
     /// Panics on every delivery, with a message that must stay out of the log.
     struct Panicking;
 
@@ -381,8 +470,8 @@ mod tests {
             vec![format()]
         }
 
-        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
-            panic!("injected handler panic with a secret");
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
+            panic!("injected handler panic with a secret")
         }
     }
 
@@ -431,9 +520,9 @@ mod tests {
             vec![format()]
         }
 
-        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
             self.0.lock().unwrap().push(ctx.retry_pause());
-            TaskResult::retry("later")
+            Ok(TaskResult::retry("later"))
         }
     }
 

@@ -191,10 +191,14 @@ async fn thousand_tasks_are_each_executed_and_settled_successfully() {
         fn formats(&self) -> Vec<TaskFormat> {
             vec![format()]
         }
-        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
+        async fn invoke(
+            &self,
+            ctx: &TaskContext,
+            _: TaskCommand,
+        ) -> Result<TaskResult, cqrsx_core::worker::adapter::UnreadableTask> {
             self.0.lock().unwrap().push(ctx.task_id());
             tokio::task::yield_now().await;
-            TaskResult::Done
+            Ok(TaskResult::Done)
         }
     }
     let tasks: Vec<_> = (0..1000).map(|_| claimed()).collect();

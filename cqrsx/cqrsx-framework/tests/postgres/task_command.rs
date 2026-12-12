@@ -121,7 +121,7 @@ fn claim(task: &NewTask, number: i32) -> Arc<TaskAttempt> {
 #[derive(Debug, PartialEq)]
 struct Outcome {
     /// The answer of every delivery, in order.
-    answers: Vec<(&'static str, TaskResult)>,
+    answers: Vec<(&'static str, Result<TaskResult, UnreadableTask>)>,
     /// `(aggregate, sequence, task)` of every event, by aggregate in order.
     events: Vec<(String, usize, &'static str)>,
 }
@@ -243,8 +243,8 @@ async fn a_task_delivered_twice_applies_its_command_once_and_answers_done_in_mem
     )
     .await;
 
-    let done = |names: &[&'static str]| -> Vec<(&'static str, TaskResult)> {
-        names.iter().map(|name| (*name, TaskResult::Done)).collect()
+    let done = |names: &[&'static str]| -> Vec<(&'static str, Result<TaskResult, UnreadableTask>)> {
+        names.iter().map(|name| (*name, Ok(TaskResult::Done))).collect()
     };
     let expected = Outcome {
         answers: done(&["fox", "fox", "owl", "owl", "panda", "panda", "twin of fox", "twin of fox"]),
@@ -287,11 +287,14 @@ async fn deliveries_on_two_nodes_at_once<R: EventRepository + Clone + 'static>(
         async move { first_node.dispatch(attempt, Duration::ZERO).await }
     });
     held.reached(pause).await;
-    assert_eq!(second_node.dispatch(claim(&task, 2), Duration::ZERO).await, TaskResult::Done);
+    assert_eq!(
+        second_node.dispatch(claim(&task, 2), Duration::ZERO).await,
+        Ok(TaskResult::Done)
+    );
     held.release(pause);
     assert_eq!(
         finished(first).await,
-        TaskResult::Done,
+        Ok(TaskResult::Done),
         "the delivery that lost the race is done"
     );
     assert_eq!(
@@ -492,7 +495,7 @@ async fn the_scenario_of_a_late_delivery<R: EventRepository + Clone + 'static>(
         for task in &tasks {
             assert_eq!(
                 dispatcher.dispatch(claim(task, 1), Duration::ZERO).await,
-                TaskResult::Done,
+                Ok(TaskResult::Done),
                 "{id}"
             );
         }
@@ -518,7 +521,7 @@ async fn the_scenario_of_a_late_delivery<R: EventRepository + Clone + 'static>(
         // The first task again, as the runtime redelivers it after a lost acknowledgement.
         assert_eq!(
             dispatcher.dispatch(claim(&tasks[0], 2), Duration::ZERO).await,
-            TaskResult::Done,
+            Ok(TaskResult::Done),
             "{id}: the late delivery is done"
         );
         assert_eq!(events_of().await, journal, "{id}: no event of the late delivery");
@@ -599,7 +602,7 @@ async fn a_delivery_whose_acknowledgement_is_lost<R: EventRepository + Clone + '
     );
     assert_eq!(
         lying.dispatch(claim(&task, 1), Duration::ZERO).await,
-        TaskResult::retry("unavailable"),
+        Ok(TaskResult::retry("unavailable")),
         "{fan}: the outcome of the write is unknown"
     );
     let follow_ups = async || -> i64 {
@@ -619,7 +622,7 @@ async fn a_delivery_whose_acknowledgement_is_lost<R: EventRepository + Clone + '
         dispatcher(repository, with_outbox)
             .dispatch(claim(&task, 2), Duration::ZERO)
             .await,
-        TaskResult::Done,
+        Ok(TaskResult::Done),
         "{fan}: the delivery after it"
     );
     assert_eq!(

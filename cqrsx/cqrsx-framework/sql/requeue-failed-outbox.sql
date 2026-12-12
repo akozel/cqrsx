@@ -2,6 +2,6 @@
 -- Keep the ID and payload: an idempotent sender may already know this operation.
 UPDATE transactional_outbox
 SET status = 'pending', attempts = 0, available_at = statement_timestamp(),
-    finished_at = NULL, last_error = NULL,
+    finished_at = NULL, last_error = NULL, failure_cause = NULL,
     owner = NULL, lease_token = NULL, lease_until = NULL
 WHERE id = $1 AND status = 'failed';

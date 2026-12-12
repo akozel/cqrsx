@@ -1,9 +1,9 @@
 //! Checked format registration and decoding for one versioned task operation.
 
-use crate::task::{Task, attempt::TaskDecodeError, format::TaskFormat};
+use crate::task::{Task, format::TaskFormat};
 use crate::worker::{
     TaskHandler, TaskResult,
-    adapter::TaskAdapter,
+    adapter::{TaskAdapter, UnreadableTask},
     context::{TaskCommand, TaskContext},
     dependencies::DependencyId,
 };
@@ -54,12 +54,6 @@ where
             payload: PhantomData,
         }
     }
-
-    fn safe_format(&self) -> String {
-        let task_type = self.format.task_type();
-        let safe_type = crate::diagnostics::safe_type(task_type);
-        format!("{safe_type} v{}", self.format.task_version())
-    }
 }
 
 impl<T, H> TaskAdapter for JsonTaskAdapter<T, H>
@@ -75,14 +69,9 @@ where
         H::DEPENDENCIES.to_vec()
     }
 
-    async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
-        match ctx.attempt().decode::<T>() {
-            Ok(payload) => self.handler.handle(payload, ctx, command).await,
-            Err(TaskDecodeError::OtherFormat { .. }) => {
-                TaskResult::fail(format!("unsupported task format for {}", self.safe_format()))
-            }
-            Err(TaskDecodeError::Payload { .. }) => TaskResult::fail(format!("invalid {} task payload", self.safe_format())),
-        }
+    async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> Result<TaskResult, UnreadableTask> {
+        let payload = ctx.attempt().decode::<T>()?;
+        Ok(self.handler.handle(payload, ctx, command).await)
     }
 }
 
@@ -193,7 +182,7 @@ mod tests {
             r#"JsonTaskAdapter { format: TaskFormat { task_type: "test_operation", task_version: 1 }, .. }"#
         );
         for _ in 0..2 {
-            assert_eq!(adapter.invoke(&context(&task), command(&task)).await, TaskResult::Done);
+            assert_eq!(adapter.invoke(&context(&task), command(&task)).await, Ok(TaskResult::Done));
         }
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
@@ -210,41 +199,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn format_and_decode_failures_are_permanent_and_never_call_business_handler() {
+    async fn format_and_decode_failures_are_unreadable_and_never_call_business_handler() {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let base = delivery(TaskFormat::of::<Payload<1>>(), json!({"value":"valid"}));
         let adapter = JsonTaskAdapter::<Payload<1>, _>::new(adapter(&calls, &base, TaskResult::Done));
-        for (format, payload, reason) in [
+        for (format, payload, expected) in [
             (
                 TaskFormat::try_new("private_actual_type\nsecret@example.com", 1).unwrap(),
                 json!({"value":"private_payload"}),
-                "unsupported task format for test_operation v1",
+                UnreadableTask::OtherFormat,
             ),
             (
                 TaskFormat::of::<Payload<2>>(),
                 json!({"value":"valid"}),
-                "unsupported task format for test_operation v1",
+                UnreadableTask::OtherFormat,
             ),
             // Both wrong format and bad schema: format observation wins.
-            (
-                TaskFormat::of::<Payload<2>>(),
-                json!({}),
-                "unsupported task format for test_operation v1",
-            ),
-            (base.format().clone(), json!({}), "invalid test_operation v1 task payload"),
+            (TaskFormat::of::<Payload<2>>(), json!({}), UnreadableTask::OtherFormat),
+            (base.format().clone(), json!({}), UnreadableTask::Payload),
             (
                 base.format().clone(),
                 json!({"value":{"private_payload":"secret"}}),
-                "invalid test_operation v1 task payload",
+                UnreadableTask::Payload,
             ),
         ] {
             let task = context(&delivery(format, payload));
-            let error = adapter.invoke(&task, command(task.attempt())).await;
-            assert!(matches!(&error, TaskResult::Fail { reason: actual } if actual == reason));
-            assert_eq!(error.to_string(), reason);
-            assert!(!format!("{error:?}").contains("private_"));
+            let answer = adapter.invoke(&task, command(task.attempt())).await;
+            assert_eq!(answer, Err(expected));
+            assert!(!format!("{answer:?}").contains("private_"));
+            assert!(!expected.to_string().contains("private_"));
         }
         assert!(calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_decode_error_converts_to_its_unreadable_task_without_its_text() {
+        let format = TaskFormat::of::<Payload<1>>();
+        let attempt = delivery(format, json!({}));
+        let payload = attempt.decode::<Payload<1>>().err().unwrap();
+        assert!(
+            payload.to_string().contains("missing field"),
+            "the error holds the text: {payload}"
+        );
+        assert_eq!(UnreadableTask::from(payload), UnreadableTask::Payload);
+        let other = attempt.decode::<Payload<2>>().err().unwrap();
+        assert_eq!(UnreadableTask::from(other), UnreadableTask::OtherFormat);
+        assert_eq!(UnreadableTask::OtherFormat.to_string(), "unsupported task format");
+        assert_eq!(UnreadableTask::Payload.to_string(), "invalid task payload");
     }
 
     #[tokio::test]
@@ -257,7 +258,7 @@ mod tests {
         ] {
             let calls = Arc::new(Mutex::new(Vec::new()));
             let adapter = JsonTaskAdapter::<Payload<1>, _>::new(adapter(&calls, &task, result.clone()));
-            assert_eq!(adapter.invoke(&context(&task), command(&task)).await, result);
+            assert_eq!(adapter.invoke(&context(&task), command(&task)).await, Ok(result));
             assert_eq!(calls.lock().unwrap().len(), 1);
         }
     }
@@ -282,20 +283,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn arbitrary_expected_types_and_serde_errors_are_not_exposed() {
+    async fn serde_errors_and_payload_values_are_not_exposed() {
         let adapter = JsonTaskAdapter::<PrivatePayload, _>::new(NeverCalled);
         assert_eq!(adapter.formats(), vec![TaskFormat::of::<PrivatePayload>()]);
-        for (format, reason) in [
-            (TaskFormat::of::<PrivatePayload>(), "invalid unknown v4 task payload"),
-            (
-                TaskFormat::try_new("other", 4).unwrap(),
-                "unsupported task format for unknown v4",
-            ),
+        for (format, expected) in [
+            (TaskFormat::of::<PrivatePayload>(), UnreadableTask::Payload),
+            (TaskFormat::try_new("other", 4).unwrap(), UnreadableTask::OtherFormat),
         ] {
             let task = context(&delivery(format, json!({"private_payload_sentinel":"secret"})));
-            let error = adapter.invoke(&task, command(task.attempt())).await;
-            assert_eq!(error.to_string(), reason);
-            assert!(!format!("{error:?}").contains("private_"));
+            let answer = adapter.invoke(&task, command(task.attempt())).await;
+            assert_eq!(answer, Err(expected));
+            assert!(!format!("{answer:?} {expected}").contains("private_"));
         }
     }
 }

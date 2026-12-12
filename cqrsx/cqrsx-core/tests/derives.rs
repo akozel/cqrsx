@@ -684,10 +684,10 @@ async fn the_body_of_a_derived_task_is_its_payload_and_its_metadata_is_what_the_
         let adapter = &adapter;
         async move { adapter.invoke(&ctx, command).await }
     };
-    assert_eq!(invoke(claim).await, TaskResult::Done);
+    assert_eq!(invoke(claim).await, Ok(TaskResult::Done));
     assert_eq!(
         invoke(TaskAttempt::try_first(&refund(), json!({})).unwrap()).await,
-        TaskResult::Done
+        Ok(TaskResult::Done)
     );
     assert_eq!(
         *decoded.lock().unwrap(),
@@ -982,7 +982,7 @@ async fn a_task_handler_function_is_a_handler_with_its_context_and_its_dependenc
     let claim = TaskAttempt::try_first(&refund(), json!({})).unwrap();
     assert_eq!(
         dispatcher.dispatch(Arc::new(claim), std::time::Duration::ZERO).await,
-        TaskResult::retry("stamped acme at 9 on attempt 1")
+        Ok(TaskResult::retry("stamped acme at 9 on attempt 1"))
     );
     // A context without the dependency: the handler fails the task and names it.
     let bare = TaskContext::new(
@@ -1058,7 +1058,7 @@ async fn a_task_handler_function_with_a_command_runs_it_under_the_id_of_the_task
     let task_id = claim.task_id();
     assert_eq!(
         dispatcher.dispatch(Arc::new(claim), std::time::Duration::ZERO).await,
-        TaskResult::done()
+        Ok(TaskResult::done())
     );
     assert_eq!(*tallies.0.lock().unwrap(), [("acme".to_owned(), CommandId::from(task_id))]);
     // Called as a function, with the command of a test: no executor of the tally, so the command is not run.

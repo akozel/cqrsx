@@ -56,7 +56,10 @@ pub trait TaskQueue: Send + Sync {
     /// Applies `request` to a claimed task if its lease still holds: the token matches and the lease has not
     /// expired in the database. Otherwise the answer is
     /// [`OwnershipLost`](crate::worker::queue::settlement::SettlementResult::OwnershipLost) and nothing changes. A
-    /// retry beyond the task's attempt budget fails it instead. Returns only a committed result.
+    /// retry beyond the task's attempt budget fails it instead; a failure and an unreadable task fail it on this
+    /// attempt, whatever its budget. The transition that fails the task writes its cause
+    /// ([`TaskFailureCause`](crate::worker::queue::settlement::TaskFailureCause)), and the confirmed failure names the
+    /// cause that was written. Returns only a committed result.
     fn settle(
         &self,
         task: &LeasedTask,
@@ -68,7 +71,10 @@ pub trait TaskQueue: Send + Sync {
     fn recover_expired(&self, limit: usize) -> impl Future<Output = Result<LeaseRecoveryReport, TaskProcessingError>> + Send;
     /// The formats of the tasks that may still run, each with the state its tasks are in, once per format and state:
     /// every pending task whatever its time, every task in work whatever its lease, and the tasks that failed within
-    /// `failed_within` of now (the bound included). A completed task and a task that failed earlier are not named.
+    /// `failed_within` of now (the bound included) by a cause other than the handler's refusal
+    /// ([`HandlerFailure`](crate::worker::queue::settlement::TaskFailureCause::HandlerFailure)): a refusal is a
+    /// decision about the task, not a task waiting for code. A completed task and a task that failed earlier are not
+    /// named.
     /// Reads only: nothing is claimed or changed, and no locked row is waited for. The answer is in the order of the
     /// type by bytes, then the version, then the state (pending, in work, failed), alike in every queue.
     fn stored_formats(
@@ -82,6 +88,7 @@ pub trait TaskQueue: Send + Sync {
 pub enum StoredTaskStatus {
     Pending,
     Processing,
+    /// Failed by a cause other than the handler's refusal: a task its handler refused does not wait for code.
     Failed,
 }
 

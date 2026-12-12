@@ -28,7 +28,7 @@ use cqrsx_core::{
     task::{attempt::TaskAttempt, format::TaskFormat},
     worker::{
         TaskResult,
-        adapter::TaskAdapter,
+        adapter::{TaskAdapter, UnreadableTask},
         context::{TaskCommand, TaskContext},
         dispatcher::TaskDispatcher,
         executor::default_executor::DefaultTaskExecutor,
@@ -132,8 +132,8 @@ impl TaskAdapter for FailingAdapter {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![format()]
     }
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
-        TaskResult::fail("private_handler_reason")
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
+        Ok(TaskResult::fail("private_handler_reason"))
     }
 }
 struct Queue {
@@ -241,7 +241,7 @@ async fn diagnostics_fall_back_to_log_without_a_tracing_subscriber_and_redact_pr
     assert!(log.contains("concurrency=1 buffer_capacity=1 buffer_refill_percent=25 lease_seconds=60"));
     assert!(log.contains("task failed"));
     assert!(log.contains(&id.to_string()));
-    assert!(log.contains("task_type=unknown task_version=1 attempt=1 reason=permanent failure"));
+    assert!(log.contains("task_type=unknown task_version=1 attempt=1 cause=handler_failure"));
     assert!(!log.contains("private_"));
     assert!(!log.contains("mail@example.com"));
     assert!(!tracing::dispatcher::has_been_set());

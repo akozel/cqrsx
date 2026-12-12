@@ -351,24 +351,32 @@ fn mail_alone(_: &Setup) -> Result<Module, SetupError> {
 }
 
 /// A task of `task_type` and `version` written straight into the outbox in `status` (a task that finished, finished
-/// `finished_ago` seconds ago), with a payload the second step reads.
+/// `finished_ago` seconds ago), with a payload the second step reads. A failed task failed as an unreadable one.
 async fn put_task(database: &Database, task_type: &str, version: i32, status: &str, finished_ago: i64) -> Uuid {
+    put_failing(database, task_type, version, status, "unreadable_task", finished_ago).await
+}
+
+/// As [`put_task`], a failed task failing with `cause`.
+async fn put_failing(database: &Database, task_type: &str, version: i32, status: &str, cause: &str, finished_ago: i64) -> Uuid {
     sqlx::query_scalar(
         "INSERT INTO transactional_outbox (id, aggregate_type, aggregate_id, aggregate_sequence, task_type, task_version,
-                                            payload, status, finished_at, owner, lease_token, lease_until, attempts)
+                                            payload, status, finished_at, owner, lease_token, lease_until, attempts,
+                                            failure_cause)
          VALUES (gen_random_uuid(), 'show', 's-1', 1, $1, $2, '{\"fan\": \"fox\", \"seat\": \"A1\"}', $3::text,
                  CASE WHEN $3::text IN ('completed', 'failed')
                       THEN statement_timestamp() - $4::double precision * interval '1 second' END,
                  CASE WHEN $3::text = 'processing' THEN 'other-node' END,
                  CASE WHEN $3::text = 'processing' THEN gen_random_uuid() END,
                  CASE WHEN $3::text = 'processing' THEN statement_timestamp() + interval '1 hour' END,
-                 CASE WHEN $3::text = 'pending' THEN 0 ELSE 1 END)
+                 CASE WHEN $3::text = 'pending' THEN 0 ELSE 1 END,
+                 CASE WHEN $3::text = 'failed' THEN $5::text END)
          RETURNING id",
     )
     .bind(task_type)
     .bind(version)
     .bind(status)
     .bind(finished_ago)
+    .bind(cause)
     .fetch_one(&database.pool)
     .await
     .unwrap()
@@ -469,6 +477,30 @@ async fn a_task_in_work_and_a_failed_task_inside_the_window_refuse_the_build_too
             ("mail_ticket v3".to_owned(), status.to_owned())
         );
         assert_eq!(refused.cause().exit_code(), FailureCause::Defect.exit_code(), "{status}");
+    }
+    database.close().await;
+}
+
+/// G-44, G-47: a task its handler refused is a decision, not a task waiting for code: a version without a handler whose
+/// only task failed so does not refuse the build; one that failed for any other cause does, and names the failed state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_task_its_handler_refused_does_not_refuse_the_build_and_one_that_failed_otherwise_does() {
+    let database = Database::new().await;
+    put_failing(&database, "record_ticket", 2, "failed", "handler_failure", 60).await;
+    drop(new_release(&database).build().await.unwrap());
+    for cause in ["unreadable_task", "attempt_limit_reached", "lease_expired"] {
+        sqlx::query("DELETE FROM transactional_outbox")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        put_failing(&database, "record_ticket", 2, "failed", cause, 60).await;
+        let refused = new_release(&database).build().await.err().unwrap();
+        let formats = the_refusal(&refused);
+        assert_eq!(
+            (formats[0].format.to_string(), formats[0].status.to_string()),
+            ("record_ticket v2".to_owned(), "failed".to_owned()),
+            "{cause}"
+        );
     }
     database.close().await;
 }
@@ -606,9 +638,10 @@ async fn a_schema_without_the_index_of_the_failed_tasks_refuses_the_build_as_the
     );
     assert_eq!(refused.cause(), FailureCause::Configuration);
     assert!(
-        refused
-            .to_string()
-            .ends_with("no index on (task_type, task_version, finished_at DESC) where status = 'failed'"),
+        refused.to_string().ends_with(
+            "no index on (task_type, task_version, finished_at DESC) where status = 'failed' \
+                 and failure_cause <> 'handler_failure'"
+        ),
         "{refused}"
     );
     database.close().await;

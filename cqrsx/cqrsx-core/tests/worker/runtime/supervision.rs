@@ -154,9 +154,13 @@ async fn supervisor_survives_a_handler_panic_storage_errors_and_lost_acknowledge
         fn formats(&self) -> Vec<TaskFormat> {
             vec![format()]
         }
-        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+        async fn invoke(
+            &self,
+            _: &TaskContext,
+            _: TaskCommand,
+        ) -> Result<TaskResult, cqrsx_core::worker::adapter::UnreadableTask> {
             assert_ne!(self.calls.fetch_add(1, Ordering::SeqCst), 0, "injected worker failure");
-            TaskResult::Done
+            Ok(TaskResult::Done)
         }
     }
     let dispatcher = TaskDispatcher::try_new(vec![PanicOnce { calls: calls.clone() }]).unwrap();
@@ -283,10 +287,10 @@ impl TaskAdapter for PanicFirstRegistry {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![format()]
     }
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, cqrsx_core::worker::adapter::UnreadableTask> {
         self.records.lock().unwrap().push((self.dispatcher, tokio::task::id()));
         assert_ne!(self.deliveries.fetch_add(1, Ordering::SeqCst), 0, "injected failure");
-        TaskResult::Done
+        Ok(TaskResult::Done)
     }
 }
 

@@ -14,7 +14,7 @@ use uuid::Uuid;
 use cqrsx_core::task::{Task, attempt::TaskAttempt, format::TaskFormat};
 use cqrsx_core::worker::{
     TaskResult,
-    adapter::TaskAdapter,
+    adapter::{TaskAdapter, UnreadableTask},
     context::{TaskCommand, TaskContext},
     dispatcher::TaskDispatcher,
     queue::{
@@ -113,6 +113,12 @@ impl TaskQueue for Queue {
                 attempt_number: task.attempt().number(),
                 cause: TaskFailureCause::HandlerFailure,
             }),
+            SettlementRequest::Unreadable { .. } => SettlementResult::Failed(TaskFailure {
+                task_id: task.attempt().task_id(),
+                format: task.attempt().format().clone(),
+                attempt_number: task.attempt().number(),
+                cause: TaskFailureCause::UnreadableTask,
+            }),
         };
         self.outcomes.lock().unwrap().push((task.attempt().task_id(), outcome));
         if self.hang_settle.load(Ordering::SeqCst) {
@@ -156,11 +162,11 @@ impl TaskAdapter for Adapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
         if self.hang {
             std::future::pending::<()>().await;
         }
-        self.result.clone()
+        Ok(self.result.clone())
     }
 }
 
@@ -178,9 +184,9 @@ impl TaskAdapter for CountingAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        TaskResult::Done
+        Ok(TaskResult::Done)
     }
 }
 
@@ -234,7 +240,7 @@ impl TaskAdapter for IoAdapter {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![format()]
     }
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
         let active = self.probe.active.fetch_add(1, Ordering::SeqCst) + 1;
         let _active = ActiveCall(&self.probe.active);
         self.probe.peak.fetch_max(active, Ordering::SeqCst);
@@ -245,7 +251,7 @@ impl TaskAdapter for IoAdapter {
             .unwrap()
             .push((self.dispatcher, tokio::task::id(), calls));
         self.probe.gate.acquire().await.unwrap().forget();
-        TaskResult::Done
+        Ok(TaskResult::Done)
     }
 }
 /// The one dispatcher of the workers over an `IoAdapter`; `probe.built` counts the dispatchers built.

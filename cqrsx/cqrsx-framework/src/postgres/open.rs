@@ -142,7 +142,8 @@ pub(crate) const JOURNAL_TABLES: [(&str, &str); 3] = [
     (
         "transactional_outbox",
         "id, aggregate_type, aggregate_id, aggregate_sequence, task_type, task_version, payload, metadata, status, \
-         created_at, available_at, finished_at, attempts, max_attempts, last_error, owner, lease_token, lease_until",
+         created_at, available_at, finished_at, attempts, max_attempts, last_error, failure_cause, owner, lease_token, \
+         lease_until",
     ),
 ];
 
@@ -247,14 +248,15 @@ async fn probe_format_index(connection: &mut PgConnection) -> Result<(), Postgre
 
 /// The columns and the condition of the index `transactional_outbox` must hold for its failed tasks, in the order of the
 /// index, for the text of the refusal.
-const FAILED_INDEX: &str = "(task_type, task_version, finished_at DESC) where status = 'failed'";
+const FAILED_INDEX: &str =
+    "(task_type, task_version, finished_at DESC) where status = 'failed' and failure_cause <> 'handler_failure'";
 
 /// Whether `transactional_outbox` has a valid B-tree index over exactly the columns `task_type`, `task_version` and
 /// `finished_at` in that order, the first two ascending and the last descending, for the rows whose status is `failed`
-/// and no others, without an expression or an included column; found by its columns and its condition and not by its
-/// name. Each column of the index has the collation of its column of the table, as for the index of the formats: the
-/// statement of the stored task formats walks the index by the order of the table's columns. The condition is compared
-/// as the database prints it, without parentheses and blanks.
+/// and whose cause is not `handler_failure` and no others, without an expression or an included column; found by its
+/// columns and its condition and not by its name. Each column of the index has the collation of its column of the
+/// table, as for the index of the formats: the statement of the stored task formats walks the index by the order of
+/// the table's columns. The condition is compared as the database prints it, without parentheses and blanks.
 const FAILED_INDEX_QUERY: &str = "SELECT EXISTS (
   SELECT 1
     FROM pg_index AS i
@@ -265,7 +267,8 @@ const FAILED_INDEX_QUERY: &str = "SELECT EXISTS (
       AND i.indisvalid
       AND i.indexprs IS NULL
       AND i.indnatts = 3 AND i.indnkeyatts = 3
-      AND regexp_replace(pg_get_expr(i.indpred, i.indrelid), '[()[:space:]]', '', 'g') = 'status=''failed''::text'
+      AND regexp_replace(pg_get_expr(i.indpred, i.indrelid), '[()[:space:]]', '', 'g')
+          = 'status=''failed''::textANDfailure_cause<>''handler_failure''::text'
       AND (SELECT array_agg(a.attname::text ORDER BY k.place)
              FROM unnest(i.indkey::int2[], i.indcollation::oid[]) WITH ORDINALITY AS k(attnum, sorted_by, place)
              JOIN pg_attribute AS a
@@ -845,6 +848,22 @@ mod tests {
         database.close().await;
     }
 
+    /// The word of the cause the index of the failed tasks leaves out is the word of the code, in the text of the probe
+    /// and in the text of its refusal.
+    #[test]
+    fn the_probe_of_the_failed_index_names_the_cause_the_start_check_does_not_count() {
+        use cqrsx_core::worker::queue::settlement::TaskFailureCause;
+        let word = TaskFailureCause::HandlerFailure.as_str();
+        assert!(
+            FAILED_INDEX_QUERY.contains(&format!("failure_cause<>''{word}''::text")),
+            "the query of the probe"
+        );
+        assert!(
+            FAILED_INDEX.ends_with(&format!("failure_cause <> '{word}'")),
+            "the text of the refusal"
+        );
+    }
+
     /// The check of the index of the failed tasks, over a connection of `pool`.
     async fn failed_index(pool: &PgPool) -> Result<(), PostgresOpenError> {
         let mut connection = pool.acquire().await.unwrap();
@@ -870,7 +889,7 @@ mod tests {
             "{definition}"
         );
         assert_eq!(
-            predicate, "(status = 'failed'::text)",
+            predicate, "((status = 'failed'::text) AND (failure_cause <> 'handler_failure'::text))",
             "the text the probe compares, parentheses and blanks apart"
         );
         assert_eq!(
@@ -904,9 +923,10 @@ mod tests {
             "{missing:?}"
         );
         assert!(
-            missing
-                .to_string()
-                .ends_with("no index on (task_type, task_version, finished_at DESC) where status = 'failed'"),
+            missing.to_string().ends_with(
+                "no index on (task_type, task_version, finished_at DESC) where status = 'failed' \
+                     and failure_cause <> 'handler_failure'"
+            ),
             "{missing}"
         );
         assert_eq!(missing.cause(), FailureCause::Configuration);
@@ -927,35 +947,64 @@ mod tests {
             .await
             .unwrap();
         let cases = [
-            ("(task_type, task_version, finished_at DESC) WHERE status = 'failed'", true),
-            ("(task_type, task_version, created_at DESC) WHERE status = 'failed'", false),
-            ("(task_version, task_type, finished_at DESC) WHERE status = 'failed'", false),
-            ("(task_type, task_version, finished_at) WHERE status = 'failed'", false),
             (
-                "(task_type, task_version, finished_at DESC NULLS LAST) WHERE status = 'failed'",
-                false,
+                "(task_type, task_version, finished_at DESC) WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
+                true,
             ),
-            ("(task_type, task_version) WHERE status = 'failed'", false),
             (
-                "(task_type, task_version, finished_at DESC, id) WHERE status = 'failed'",
+                "(task_type, task_version, created_at DESC) WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
                 false,
             ),
             (
-                "(task_type, task_version, finished_at DESC) INCLUDE (id) WHERE status = 'failed'",
+                "(task_version, task_type, finished_at DESC) WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
                 false,
             ),
             (
-                "(task_type, task_version, (attempts + 0) DESC) WHERE status = 'failed'",
+                "(task_type, task_version, finished_at) WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
+                false,
+            ),
+            (
+                "(task_type, task_version, finished_at DESC NULLS LAST) \
+                 WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
+                false,
+            ),
+            (
+                "(task_type, task_version) WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
+                false,
+            ),
+            (
+                "(task_type, task_version, finished_at DESC, id) WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
+                false,
+            ),
+            (
+                "(task_type, task_version, finished_at DESC) INCLUDE (id) \
+                 WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
+                false,
+            ),
+            (
+                "(task_type, task_version, (attempts + 0) DESC) WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
                 false,
             ),
             ("(task_type, task_version, finished_at DESC)", false),
             ("(task_type, task_version, finished_at DESC) WHERE status = 'pending'", false),
             (
-                "(task_type, task_version, finished_at DESC) WHERE status = 'failed' AND attempts > 0",
+                "(task_type, task_version, finished_at DESC) \
+                 WHERE status = 'failed' AND failure_cause <> 'handler_failure' AND attempts > 0",
                 false,
             ),
             (
-                "(task_type COLLATE \"C\", task_version, finished_at DESC) WHERE status = 'failed'",
+                "(task_type COLLATE \"C\", task_version, finished_at DESC) \
+                 WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
+                false,
+            ),
+            // The condition of the index before the cause: the index holds the tasks the statement does not read.
+            ("(task_type, task_version, finished_at DESC) WHERE status = 'failed'", false),
+            (
+                "(task_type, task_version, finished_at DESC) WHERE status = 'failed' AND failure_cause <> 'unreadable_task'",
+                false,
+            ),
+            (
+                "(task_type, task_version, finished_at DESC) WHERE status = 'failed' AND failure_cause = 'handler_failure'",
                 false,
             ),
         ];
@@ -979,19 +1028,15 @@ mod tests {
                     ),
                     "{definition}: {error:?}"
                 );
-                assert!(
-                    error
-                        .to_string()
-                        .ends_with("no index on (task_type, task_version, finished_at DESC) where status = 'failed'"),
-                    "{definition}: {error}"
-                );
+                assert!(error.to_string().ends_with(FAILED_INDEX), "{definition}: {error}");
                 assert_eq!(error.cause(), FailureCause::Configuration, "{definition}");
             }
             sqlx::raw_sql("DROP INDEX v").execute(pool).await.unwrap();
         }
         // The right definition, but an index the database does not use (a failed build leaves one so).
         sqlx::raw_sql(
-            "CREATE INDEX v ON transactional_outbox (task_type, task_version, finished_at DESC) WHERE status = 'failed'",
+            "CREATE INDEX v ON transactional_outbox (task_type, task_version, finished_at DESC) \
+             WHERE status = 'failed' AND failure_cause <> 'handler_failure'",
         )
         .execute(pool)
         .await

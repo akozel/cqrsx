@@ -9,13 +9,15 @@ use cqrsx_core::{
 use sqlx::{FromRow, PgConnection, Row, postgres::PgRow};
 use std::time::Duration;
 
-/// `$1` is the window of the failed tasks in milliseconds. The pending and the failed tasks are read one format at a
-/// time, each step jumping from the format held to the next above it: over `transactional_outbox_ready_idx` for the
-/// pending tasks and over `transactional_outbox_failed_idx` for the failed ones, whose first entry of a format is its
-/// latest failure. The tasks in work are few by construction and are read whole over the index of the leases. The
-/// columns are compared and ordered as the table's columns are, so that the indexes serve; the code sorts the answer. The age
-/// of a failure is compared with the window as a number of milliseconds: a window of any size is answered, where
-/// subtracting it from the time would overflow.
+/// `$1` is the window of the failed tasks in milliseconds. A task its handler refused (`failure_cause` is
+/// `handler_failure`) is not read: the partial index of the failed tasks does not hold it, and both steps over the
+/// failed tasks repeat the condition of that index, which the planner needs to choose it. The pending and the failed
+/// tasks are read one format at a time, each step jumping from the format held to the next above it: over
+/// `transactional_outbox_ready_idx` for the pending tasks and over `transactional_outbox_failed_idx` for the failed
+/// ones, whose first entry of a format is its latest failure. The tasks in work are few by construction and are read
+/// whole over the index of the leases. The columns are compared and ordered as the table's columns are, so that the
+/// indexes serve; the code sorts the answer. The age of a failure is compared with the window as a number of
+/// milliseconds: a window of any size is answered, where subtracting it from the time would overflow.
 const STORED_FORMATS: &str = "
 WITH RECURSIVE
 pending AS (
@@ -30,12 +32,14 @@ pending AS (
 ),
 failed AS (
     (SELECT task_type, task_version, finished_at FROM transactional_outbox
-     WHERE status = 'failed' ORDER BY task_type, task_version, finished_at DESC LIMIT 1)
+     WHERE status = 'failed' AND failure_cause <> 'handler_failure'
+     ORDER BY task_type, task_version, finished_at DESC LIMIT 1)
     UNION ALL
     SELECT next.task_type, next.task_version, next.finished_at
     FROM failed CROSS JOIN LATERAL (
         SELECT task_type, task_version, finished_at FROM transactional_outbox
-        WHERE status = 'failed' AND (task_type, task_version) > (failed.task_type, failed.task_version)
+        WHERE status = 'failed' AND failure_cause <> 'handler_failure'
+          AND (task_type, task_version) > (failed.task_type, failed.task_version)
         ORDER BY task_type, task_version, finished_at DESC LIMIT 1) AS next
 )
 SELECT task_type, task_version, 'pending' AS status FROM pending
@@ -118,6 +122,7 @@ pub(super) async fn stored_formats(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cqrsx_core::worker::queue::settlement::TaskFailureCause;
 
     #[test]
     fn a_row_that_is_not_a_format_in_one_of_the_three_states_is_an_invalid_delivery() {
@@ -158,22 +163,31 @@ mod tests {
         .await
     }
 
-    /// `tasks` tasks in `status` spread evenly over `formats` formats (`type0`.. at version 1).
+    /// `tasks` tasks in `status` spread evenly over `formats` formats (`type0`.. at version 1); a failed task fails
+    /// with a cause the statement reads.
     async fn fill(pool: &sqlx::PgPool, status: &str, tasks: i64, formats: i64) {
+        fill_failing(pool, status, TaskFailureCause::UnreadableTask, tasks, formats).await;
+    }
+
+    /// As [`fill`], a failed task failing with `cause`.
+    async fn fill_failing(pool: &sqlx::PgPool, status: &str, cause: TaskFailureCause, tasks: i64, formats: i64) {
         sqlx::query(
             "INSERT INTO transactional_outbox (id, aggregate_type, aggregate_id, aggregate_sequence, task_type, task_version,
-                                                payload, status, finished_at, owner, lease_token, lease_until, attempts)
+                                                payload, status, finished_at, owner, lease_token, lease_until, attempts,
+                                                failure_cause)
              SELECT gen_random_uuid(), 'test', gen_random_uuid()::text, 1, 'type' || (n % $3), 1, '{}', $1::text,
                     CASE WHEN $1::text IN ('completed', 'failed') THEN statement_timestamp() - interval '1 minute' END,
                     CASE WHEN $1::text = 'processing' THEN 'w' END,
                     CASE WHEN $1::text = 'processing' THEN gen_random_uuid() END,
                     CASE WHEN $1::text = 'processing' THEN statement_timestamp() + interval '1 minute' END,
-                    CASE WHEN $1::text = 'pending' THEN 0 ELSE 1 END
+                    CASE WHEN $1::text = 'pending' THEN 0 ELSE 1 END,
+                    CASE WHEN $1::text = 'failed' THEN $4::text END
                FROM generate_series(1, $2::bigint) AS n",
         )
         .bind(status)
         .bind(tasks)
         .bind(formats)
+        .bind(cause.as_str())
         .execute(pool)
         .await
         .unwrap();
@@ -275,6 +289,98 @@ mod tests {
         database.close().await;
     }
 
+    /// The tasks its handler refused are not in the index of the failed tasks, so thousands of them cost the statement
+    /// nothing: the pages it touches are those of the seven formats whatever their number.
+    #[tokio::test]
+    async fn the_tasks_the_handler_refused_cost_the_stored_formats_nothing() {
+        let database = database().await;
+        let pool = &database.pool;
+        let pages = async || {
+            sqlx::raw_sql("VACUUM (ANALYZE) transactional_outbox")
+                .execute(pool)
+                .await
+                .unwrap();
+            let plan = plan(pool, "ANALYZE, BUFFERS, FORMAT JSON").await;
+            let top = &plan[0]["Plan"];
+            let blocks = |name: &str| top[name].as_i64().unwrap();
+            blocks("Shared Hit Blocks") + blocks("Shared Read Blocks")
+        };
+        fill(pool, "pending", 1_000, 7).await;
+        fill(pool, "failed", 1_000, 7).await;
+        let index_pages = async || -> i64 {
+            sqlx::query_scalar("SELECT pg_relation_size('transactional_outbox_failed_idx') / 8192")
+                .fetch_one(pool)
+                .await
+                .unwrap()
+        };
+        let (small, small_index) = (pages().await, index_pages().await);
+        fill_failing(pool, "failed", TaskFailureCause::HandlerFailure, 60_000, 7).await;
+        let (large, large_index) = (pages().await, index_pages().await);
+        assert_eq!(small_index, large_index, "the index holds none of the refused tasks");
+        assert!(
+            (large - small).abs() <= 2,
+            "{small} pages beside 1 000 failed tasks, {large} beside 61 000 of which 60 000 refused"
+        );
+        database.close().await;
+    }
+
+    /// The failed part of the operator's query of the README reads the index of the failed tasks, as the statement
+    /// does, and does not read the table.
+    #[tokio::test]
+    async fn the_failed_part_of_the_query_of_the_readme_reads_the_index_of_the_failed_tasks() {
+        let database = database().await;
+        let pool = &database.pool;
+        fill(pool, "completed", 20_000, 7).await;
+        fill(pool, "failed", 5_000, 7).await;
+        fill_failing(pool, "failed", TaskFailureCause::HandlerFailure, 5_000, 7).await;
+        sqlx::raw_sql("VACUUM (ANALYZE) transactional_outbox")
+            .execute(pool)
+            .await
+            .unwrap();
+        let query = "SELECT task_type, task_version, 'failed', count(*) FROM transactional_outbox \
+                     WHERE status = 'failed' AND failure_cause <> 'handler_failure' GROUP BY task_type, task_version";
+        let readme = include_str!("../../../README.md");
+        let listed = "FROM transactional_outbox WHERE status = 'failed' AND failure_cause <> 'handler_failure'\n\
+                      GROUP BY task_type, task_version";
+        assert!(readme.contains(listed), "the query of the README is the one measured");
+        let plan: serde_json::Value = sqlx::query_scalar(&format!("EXPLAIN (FORMAT JSON) {query}"))
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        let (indexes, _, table) = reads(&plan);
+        assert_eq!(
+            (indexes.as_slice(), table),
+            (["transactional_outbox_failed_idx".to_owned()].as_slice(), false),
+            "{plan}"
+        );
+        database.close().await;
+    }
+
+    /// The words the schema lists as causes are the words of the code, and the condition of the statement is that of
+    /// the index of the schema, with the word of the cause that the start check does not count.
+    #[test]
+    fn the_cause_words_of_the_schema_and_the_condition_of_the_statement_are_the_words_of_the_code() {
+        let schema = crate::postgres::TRANSACTIONAL_OUTBOX_SCHEMA;
+        let list = schema
+            .split("CHECK (failure_cause IN")
+            .nth(1)
+            .and_then(|rest| rest.split(')').next())
+            .unwrap();
+        let listed: Vec<&str> = list.split('\'').skip(1).step_by(2).collect();
+        let words: Vec<&str> = TaskFailureCause::ALL.iter().map(|cause| cause.as_str()).collect();
+        assert_eq!(listed, words, "the CHECK of failure_cause");
+        let condition = format!(
+            "status = 'failed' AND failure_cause <> '{}'",
+            TaskFailureCause::HandlerFailure.as_str()
+        );
+        assert_eq!(
+            STORED_FORMATS.matches(&condition).count(),
+            2,
+            "both steps over the failed tasks"
+        );
+        assert!(schema.contains(&format!("WHERE {condition};")), "the index of the schema");
+    }
+
     /// What the plan reads: the names of the indexes it scans, the number of its sorts and whether it scans a table.
     fn reads(plan: &serde_json::Value) -> (Vec<String>, usize, bool) {
         let (mut indexes, mut sorts, mut table) = (Vec::new(), 0, false);
@@ -317,7 +423,8 @@ mod tests {
         ];
         for (before, definition, accepted) in cases {
             sqlx::raw_sql(&format!(
-                "{before}; CREATE INDEX v ON transactional_outbox {definition} WHERE status = 'failed'; ANALYZE transactional_outbox"
+                "{before}; CREATE INDEX v ON transactional_outbox {definition} \
+                 WHERE status = 'failed' AND failure_cause <> 'handler_failure'; ANALYZE transactional_outbox"
             ))
             .execute(pool)
             .await

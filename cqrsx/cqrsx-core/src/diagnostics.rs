@@ -294,7 +294,7 @@ pub(crate) fn log_task_failure(task: &crate::worker::queue::settlement::TaskFail
         task_type = %safe_type,
         task_version = task.format.task_version(),
         attempt = task.attempt_number,
-        reason = %task.cause.as_str(),
+        cause = %task.cause.as_str(),
         "task failed"
     );
 }
@@ -724,13 +724,9 @@ mod task_failure_tests {
     use crate::worker::queue::settlement::{TaskFailure, TaskFailureCause};
 
     #[tokio::test]
-    async fn confirmed_failure_events_contain_identity_and_safe_reason_only() {
+    async fn confirmed_failure_events_contain_identity_and_the_cause_only() {
         let (_, log) = test_support::capture(async {
-            for cause in [
-                TaskFailureCause::HandlerFailure,
-                TaskFailureCause::AttemptLimitReached,
-                TaskFailureCause::LeaseExpired,
-            ] {
+            for cause in TaskFailureCause::ALL {
                 let task = TaskFailure {
                     task_id: uuid::Uuid::from_u128(1),
                     format: TaskFormat::try_new("create_account", 1).unwrap(),
@@ -748,13 +744,14 @@ mod task_failure_tests {
             log_task_failure(&task);
         })
         .await;
-        assert_eq!(log.lines().count(), 4);
-        assert_eq!(log.matches("component=\"task\"").count(), 4, "{log}");
+        assert_eq!(log.lines().count(), 5);
+        assert_eq!(log.matches("component=\"task\"").count(), 5, "{log}");
         assert!(log.contains("task_id=00000000-0000-0000-0000-000000000001"));
         assert!(log.contains("task_type=create_account task_version=1 attempt=2"));
-        for reason in ["permanent failure", "retry limit reached", "worker lease expired"] {
-            assert!(log.contains(reason));
+        for cause in TaskFailureCause::ALL {
+            assert!(log.contains(&format!("cause={}", cause.as_str())), "{log}");
         }
+        assert!(!log.contains("reason"), "{log}");
         assert!(log.contains("task_type=unknown"));
         assert!(!log.contains("secret"));
         assert!(!log.contains("alice@example.com"));

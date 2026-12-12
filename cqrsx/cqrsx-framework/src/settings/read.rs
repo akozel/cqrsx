@@ -96,8 +96,8 @@ pub(super) fn lag_cap(read: &VariableReader) -> Result<NonZeroU64, SettingsError
     NonZeroU64::new(cap).ok_or_else(|| read.invalid(PROJECTION_LAG_CAP, "must be positive"))
 }
 
-/// How long a failed task counts as one that may still run: from no time at all (the failed tasks are not looked at)
-/// to [`MAX_FAILED_TASK_WINDOW`].
+/// How long a failed task counts as one that may still run (a task its handler refused never does): from no time at all
+/// (the failed tasks are not looked at) to [`MAX_FAILED_TASK_WINDOW`].
 pub(super) fn failed_task_window(read: &VariableReader) -> Result<Duration, SettingsError> {
     let window = read.millis(FAILED_TASK_WINDOW_MS, DEFAULT_FAILED_TASK_WINDOW)?;
     if window > MAX_FAILED_TASK_WINDOW {

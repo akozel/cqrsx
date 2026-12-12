@@ -119,13 +119,19 @@ async fn settlement_finds_its_row_by_the_primary_key_while_closed_tasks_fill_the
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(types.len(), 5, "settle binds id, token, status, delay and error");
+    assert_eq!(
+        types.len(),
+        7,
+        "settle binds id, token, status, delay, error, the cause of a failure and the cause of the attempt limit"
+    );
     let values = [
         format!("'{}'", task.attempt().task_id()),
         format!("'{}'", task.lease().token()),
         "'completed'".to_owned(),
         "'0'".to_owned(),
         "NULL".to_owned(),
+        "NULL".to_owned(),
+        "'attempt_limit_reached'".to_owned(),
     ];
     let arguments = values
         .iter()

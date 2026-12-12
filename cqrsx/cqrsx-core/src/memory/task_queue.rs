@@ -8,13 +8,18 @@
 //!   it leases them to the owner (a fresh token, the lease from now), counts the attempt and anchors the local
 //!   deadline before it reads;
 //! - a settlement needs the token of a lease that has not run out, else the ownership is lost; a completion and a
-//!   permanent failure close the task, a retry makes it pending again after its pause, and on its last attempt fails it;
+//!   failure close the task, a retry makes it pending again after its pause, and on its last attempt fails it;
+//!   a task that did not read as a task of its handler fails on whatever attempt it is;
 //!   the reason is kept, at most 2048 characters;
+//! - a failed task keeps its cause (`failure_cause`), written by the transition that fails it: `handler_failure` for a
+//!   failure the handler answered, `unreadable_task` for an unreadable one, `attempt_limit_reached` for a retry on the
+//!   last attempt, `lease_expired` for a recovery on the last attempt; no other task has a cause;
 //! - a recovery takes the expired leases, by their end and then id, up to its limit: a task with attempts left is
 //!   pending again after the queue's redelivery backoff, the others fail (`worker lease expired`);
 //! - the stored formats are the formats of the tasks that may still run, once per state: every pending task whatever
-//!   its time, every task in work whatever its lease, and the failed ones that finished within the window; a completed
-//!   task is never named. They come in the order of type by bytes, version and state; nothing changes.
+//!   its time, every task in work whatever its lease, and the failed ones that finished within the window and did not
+//!   fail by the handler's answer; a completed task is never named. They come in the order of type by bytes, version
+//!   and state; nothing changes.
 //!
 //! Where it differs from PostgreSQL:
 //! - the clock is Tokio's (`tokio::time::Instant`), not the server's, so a paused test clock moves the pauses and the
@@ -72,6 +77,8 @@ pub struct QueuedTask {
     /// Who holds the lease of a task in processing.
     pub owner: Option<String>,
     pub last_error: Option<String>,
+    /// Why a failed task failed; none for a task in any other state.
+    pub failure_cause: Option<TaskFailureCause>,
 }
 
 /// The lease of a task in processing: `owner`, `lease_token`, `lease_until`.
@@ -90,6 +97,7 @@ pub(crate) struct Delivery {
     available_at: Instant,
     lease: Option<Lease>,
     last_error: Option<String>,
+    failure_cause: Option<TaskFailureCause>,
     /// When the task completed or failed, by the clock of Tokio.
     finished_at: Option<Instant>,
 }
@@ -108,6 +116,7 @@ impl Delivery {
             available_at: now + delay,
             lease: None,
             last_error: None,
+            failure_cause: None,
             finished_at: None,
         }
     }
@@ -141,6 +150,7 @@ impl MemoryTaskQueue {
                     attempts: row.delivery.attempts,
                     owner: row.delivery.lease.as_ref().map(|lease| lease.owner.clone()),
                     last_error: row.delivery.last_error.clone(),
+                    failure_cause: row.delivery.failure_cause,
                 })
                 .collect()
         })
@@ -175,6 +185,14 @@ fn take<K: Ord>(
 
 fn reason(text: &str) -> Option<String> {
     Some(text.chars().take(MAX_REASON_CHARS).collect())
+}
+
+/// The transition to `failed`: status, time, text and cause are written together.
+fn fail(delivery: &mut Delivery, now: Instant, last_error: Option<String>, cause: TaskFailureCause) {
+    delivery.status = TaskStatus::Failed;
+    delivery.finished_at = Some(now);
+    delivery.last_error = last_error;
+    delivery.failure_cause = Some(cause);
 }
 
 fn failure(attempt: &TaskAttempt, cause: TaskFailureCause) -> SettlementResult {
@@ -266,18 +284,19 @@ impl TaskQueue for MemoryTaskQueue {
                     SettlementResult::Completed
                 }
                 SettlementRequest::Failed { reason: text } => {
-                    delivery.status = TaskStatus::Failed;
-                    delivery.finished_at = Some(now);
-                    delivery.last_error = reason(&text);
+                    fail(delivery, now, reason(&text), TaskFailureCause::HandlerFailure);
                     failure(attempt, TaskFailureCause::HandlerFailure)
                 }
+                SettlementRequest::Unreadable { reason: text } => {
+                    fail(delivery, now, reason(&text), TaskFailureCause::UnreadableTask);
+                    failure(attempt, TaskFailureCause::UnreadableTask)
+                }
                 SettlementRequest::Retry { delay, reason: text } => {
-                    delivery.last_error = reason(&text);
                     if delivery.attempts >= i32::from(row.entry.task.max_attempts().get()) {
-                        delivery.status = TaskStatus::Failed;
-                        delivery.finished_at = Some(now);
+                        fail(delivery, now, reason(&text), TaskFailureCause::AttemptLimitReached);
                         failure(attempt, TaskFailureCause::AttemptLimitReached)
                     } else {
+                        delivery.last_error = reason(&text);
                         delivery.status = TaskStatus::Pending;
                         delivery.available_at = now + delay;
                         SettlementResult::RetryScheduled
@@ -298,10 +317,8 @@ impl TaskQueue for MemoryTaskQueue {
             for row in taken {
                 let (task, delivery) = (&row.entry.task, &mut row.delivery);
                 delivery.lease = None;
-                delivery.last_error = Some(LEASE_EXPIRED.to_owned());
                 if delivery.attempts >= i32::from(task.max_attempts().get()) {
-                    delivery.status = TaskStatus::Failed;
-                    delivery.finished_at = Some(now);
+                    fail(delivery, now, Some(LEASE_EXPIRED.to_owned()), TaskFailureCause::LeaseExpired);
                     failures.push(TaskFailure {
                         task_id: task.id(),
                         format: task.format().clone(),
@@ -309,6 +326,7 @@ impl TaskQueue for MemoryTaskQueue {
                         cause: TaskFailureCause::LeaseExpired,
                     });
                 } else {
+                    delivery.last_error = Some(LEASE_EXPIRED.to_owned());
                     delivery.status = TaskStatus::Pending;
                     delivery.available_at = now + redelivery_backoff(delivery.attempts);
                     retried += 1;
@@ -334,7 +352,8 @@ impl TaskQueue for MemoryTaskQueue {
                     .delivery
                     .finished_at
                     .is_some_and(|finished| now.saturating_duration_since(finished) <= failed_within);
-                if status == StoredTaskStatus::Failed && !recent {
+                let counted = row.delivery.failure_cause != Some(TaskFailureCause::HandlerFailure);
+                if status == StoredTaskStatus::Failed && !(recent && counted) {
                     continue;
                 }
                 let format = row.entry.task.format();
@@ -454,8 +473,18 @@ mod tests {
         queue.settle(&claimed[0], request).await.unwrap();
     }
 
+    /// A failure the start check counts: the task did not read.
     fn failed() -> SettlementRequest {
+        SettlementRequest::Unreadable { reason: "no".into() }
+    }
+
+    /// A failure the start check does not count: the handler answered it.
+    fn refused() -> SettlementRequest {
         SettlementRequest::Failed { reason: "no".into() }
+    }
+
+    fn causes(queue: &MemoryTaskQueue) -> Vec<Option<TaskFailureCause>> {
+        queue.tasks().iter().map(|task| task.failure_cause).collect()
     }
 
     #[tokio::test(start_paused = true)]
@@ -709,13 +738,15 @@ mod tests {
         use proptest::prelude::*;
         use std::collections::BTreeSet;
 
-        /// How a task of the random queue ends up: pending, in work, failed long ago, failed just now, completed.
+        /// How a task of the random queue ends up: pending, in work, failed long ago, failed just now, refused by its
+        /// handler just now, completed.
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         enum Fate {
             Pending,
             InWork,
             FailedLongAgo,
             FailedNow,
+            Refused,
             Completed,
         }
 
@@ -725,6 +756,7 @@ mod tests {
                 Just(Fate::InWork),
                 Just(Fate::FailedLongAgo),
                 Just(Fate::FailedNow),
+                Just(Fate::Refused),
                 Just(Fate::Completed),
             ]
         }
@@ -746,7 +778,14 @@ mod tests {
                     let mut sequence = 0;
                     // The settled and in-work tasks are written one by one and claimed at once, while no task of
                     // their format waits; the pending ones come last.
-                    for phase in [Fate::FailedLongAgo, Fate::FailedNow, Fate::Completed, Fate::InWork, Fate::Pending] {
+                    for phase in [
+                        Fate::FailedLongAgo,
+                        Fate::FailedNow,
+                        Fate::Refused,
+                        Fate::Completed,
+                        Fate::InWork,
+                        Fate::Pending,
+                    ] {
                         if matches!(phase, Fate::FailedNow) {
                             tokio::time::advance(10 * day).await;
                         }
@@ -765,6 +804,7 @@ mod tests {
                             let request = match phase {
                                 Fate::Completed => SettlementRequest::Completed,
                                 Fate::FailedLongAgo | Fate::FailedNow => failed(),
+                                Fate::Refused => refused(),
                                 _ => continue,
                             };
                             queue.settle(&claimed[0], request).await.unwrap();
@@ -780,7 +820,12 @@ mod tests {
                             let status = match queued.status {
                                 TaskStatus::Pending => StoredTaskStatus::Pending,
                                 TaskStatus::Processing => StoredTaskStatus::Processing,
-                                TaskStatus::Failed if !old_ids.contains(&queued.entry.task.id()) => StoredTaskStatus::Failed,
+                                TaskStatus::Failed
+                                    if !old_ids.contains(&queued.entry.task.id())
+                                        && queued.failure_cause != Some(TaskFailureCause::HandlerFailure) =>
+                                {
+                                    StoredTaskStatus::Failed
+                                }
                                 TaskStatus::Failed | TaskStatus::Completed => return None,
                             };
                             Some((queued.entry.task.format().task_type().to_owned(), queued.entry.task.format().task_version(), status))
@@ -1100,5 +1145,294 @@ mod tests {
             SettlementResult::Completed
         );
         assert_eq!(statuses(&queue), [(TaskStatus::Completed, 2)]);
+    }
+
+    /// The one task of `queue`, published alone with `max_attempts` and claimed once.
+    async fn claimed_with(journal: &MemoryEventRepository, queue: &MemoryTaskQueue, max_attempts: u16) -> LeasedTask {
+        let new = task("notify", 1).with_max_attempts(NonZeroU16::new(max_attempts).unwrap());
+        publish(journal, "a", 1, &[new]).await;
+        queue.claim(&format("notify"), "w", 1, LEASE).await.unwrap().remove(0)
+    }
+
+    fn retry() -> SettlementRequest {
+        SettlementRequest::Retry {
+            delay: Duration::ZERO,
+            reason: "busy".into(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_handler_failure_on_the_first_attempt_keeps_its_cause() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        let leased = claimed_with(&journal, &queue, 3).await;
+        assert_eq!(causes(&queue), [None], "a task in work has no cause");
+        let result = queue.settle(&leased, refused()).await.unwrap();
+        assert_eq!(
+            result.failure().map(|failure| failure.cause),
+            Some(TaskFailureCause::HandlerFailure)
+        );
+        assert_eq!(statuses(&queue), [(TaskStatus::Failed, 1)]);
+        assert_eq!(causes(&queue), [Some(TaskFailureCause::HandlerFailure)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_task_fails_on_its_first_attempt_whatever_its_budget_and_is_named_by_the_start_check() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        let leased = claimed_with(&journal, &queue, 5).await;
+        let unreadable = SettlementRequest::Unreadable {
+            reason: "x".repeat(3000),
+        };
+        let result = queue.settle(&leased, unreadable).await.unwrap();
+        assert_eq!(
+            result.failure().map(|failure| (failure.attempt_number, failure.cause)),
+            Some((1, TaskFailureCause::UnreadableTask))
+        );
+        assert_eq!(
+            statuses(&queue),
+            [(TaskStatus::Failed, 1)],
+            "the other four attempts are not spent"
+        );
+        assert_eq!(causes(&queue), [Some(TaskFailureCause::UnreadableTask)]);
+        assert_eq!(queue.tasks()[0].last_error.as_deref().map(str::len), Some(2048));
+        assert_eq!(
+            queue.stored_formats(WINDOW).await.unwrap(),
+            [named("notify", 1, StoredTaskStatus::Failed)]
+        );
+        assert!(queue.claim(&format("notify"), "w", 1, LEASE).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_retry_fails_the_task_with_the_attempt_limit_only_on_the_last_attempt() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        let first = claimed_with(&journal, &queue, 2).await;
+        assert_eq!(queue.settle(&first, retry()).await.unwrap(), SettlementResult::RetryScheduled);
+        assert_eq!(statuses(&queue), [(TaskStatus::Pending, 1)]);
+        assert_eq!(causes(&queue), [None], "an earlier attempt leaves no cause");
+        let second = queue.claim(&format("notify"), "w", 1, LEASE).await.unwrap().remove(0);
+        queue.settle(&second, retry()).await.unwrap();
+        assert_eq!(statuses(&queue), [(TaskStatus::Failed, 2)]);
+        assert_eq!(causes(&queue), [Some(TaskFailureCause::AttemptLimitReached)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_expired_lease_fails_the_task_with_lease_expired_only_on_the_last_attempt() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        claimed_with(&journal, &queue, 2).await;
+        tokio::time::advance(LEASE).await;
+        queue.recover_expired(10).await.unwrap();
+        assert_eq!(statuses(&queue), [(TaskStatus::Pending, 1)]);
+        assert_eq!(causes(&queue), [None], "an earlier attempt leaves no cause");
+        tokio::time::advance(Duration::from_secs(60)).await;
+        queue.claim(&format("notify"), "w", 1, LEASE).await.unwrap();
+        tokio::time::advance(LEASE).await;
+        queue.recover_expired(10).await.unwrap();
+        assert_eq!(statuses(&queue), [(TaskStatus::Failed, 2)]);
+        assert_eq!(causes(&queue), [Some(TaskFailureCause::LeaseExpired)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_last_transition_decides_the_cause_after_leases_expired_on_earlier_attempts() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        claimed_with(&journal, &queue, 2).await;
+        tokio::time::advance(LEASE).await;
+        queue.recover_expired(10).await.unwrap();
+        tokio::time::advance(Duration::from_secs(60)).await;
+        let second = queue.claim(&format("notify"), "w", 1, LEASE).await.unwrap().remove(0);
+        queue.settle(&second, refused()).await.unwrap();
+        assert_eq!(causes(&queue), [Some(TaskFailureCause::HandlerFailure)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settlement_after_the_lease_was_lost_writes_no_cause() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        let leased = claimed_with(&journal, &queue, 3).await;
+        tokio::time::advance(LEASE).await;
+        for request in [refused(), failed(), retry(), SettlementRequest::Completed] {
+            assert_eq!(queue.settle(&leased, request).await.unwrap(), SettlementResult::OwnershipLost);
+        }
+        assert_eq!(statuses(&queue), [(TaskStatus::Processing, 1)]);
+        assert_eq!(causes(&queue), [None]);
+        let completed = {
+            let other = MemoryEventRepository::default();
+            let other_queue = MemoryTaskQueue::new(other.clone());
+            let leased = claimed_with(&other, &other_queue, 3).await;
+            other_queue.settle(&leased, SettlementRequest::Completed).await.unwrap();
+            causes(&other_queue)
+        };
+        assert_eq!(completed, [None], "a completed task has no cause");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settlement_and_a_recovery_of_one_last_attempt_make_one_transition_in_either_order() {
+        for settle_first in [true, false] {
+            let journal = MemoryEventRepository::default();
+            let queue = MemoryTaskQueue::new(journal.clone());
+            let leased = claimed_with(&journal, &queue, 1).await;
+            tokio::time::advance(LEASE - Duration::from_millis(1)).await;
+            if settle_first {
+                let settled = queue.settle(&leased, retry()).await.unwrap();
+                assert_eq!(
+                    settled.failure().map(|failure| failure.cause),
+                    Some(TaskFailureCause::AttemptLimitReached)
+                );
+                tokio::time::advance(Duration::from_millis(1)).await;
+                assert_eq!(
+                    queue.recover_expired(10).await.unwrap().processed_count(),
+                    0,
+                    "nothing left to recover"
+                );
+                assert_eq!(causes(&queue), [Some(TaskFailureCause::AttemptLimitReached)]);
+            } else {
+                tokio::time::advance(Duration::from_millis(1)).await;
+                let report = queue.recover_expired(10).await.unwrap();
+                assert_eq!(report.failures().len(), 1);
+                assert_eq!(queue.settle(&leased, retry()).await.unwrap(), SettlementResult::OwnershipLost);
+                assert_eq!(causes(&queue), [Some(TaskFailureCause::LeaseExpired)]);
+            }
+            assert_eq!(statuses(&queue), [(TaskStatus::Failed, 1)]);
+        }
+    }
+
+    /// Many tasks on their last attempt, each with a lease that runs out at about the moment a settlement and a
+    /// recovery of every one of them start on other threads: whichever wins a task, its row holds that one transition
+    /// and its cause.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn racing_settlements_and_recoveries_apply_at_most_one_transition_per_task() {
+        const TASKS: usize = 40;
+        const LEASE_SHORT: Duration = Duration::from_millis(15);
+        for _ in 0..25 {
+            let journal = MemoryEventRepository::default();
+            let queue = MemoryTaskQueue::new(journal.clone());
+            let new: Vec<NewTask> = (0..TASKS)
+                .map(|n| task("notify", n as u8).with_max_attempts(NonZeroU16::new(1).unwrap()))
+                .collect();
+            publish(&journal, "a", 1, &new).await;
+            let leased = queue.claim(&format("notify"), "w", TASKS, LEASE_SHORT).await.unwrap();
+            assert_eq!(leased.len(), TASKS);
+            tokio::time::sleep(LEASE_SHORT - Duration::from_millis(2)).await;
+            let mut settlements = Vec::new();
+            for task in leased {
+                let queue = queue.clone();
+                settlements.push(tokio::spawn(async move {
+                    let result = queue.settle(&task, retry()).await.unwrap();
+                    (task.attempt().task_id(), result)
+                }));
+            }
+            let mut recoveries = Vec::new();
+            for _ in 0..2 {
+                let queue = queue.clone();
+                recoveries.push(tokio::spawn(async move {
+                    let mut failed = Vec::new();
+                    for _ in 0..40 {
+                        failed.extend(queue.recover_expired(TASKS).await.unwrap().failures().to_vec());
+                        tokio::task::yield_now().await;
+                    }
+                    failed
+                }));
+            }
+            let mut transitions: BTreeMap<Uuid, Vec<TaskFailureCause>> = BTreeMap::new();
+            for settlement in settlements {
+                let (id, result) = settlement.await.unwrap();
+                if let Some(failure) = result.failure() {
+                    transitions.entry(id).or_default().push(failure.cause);
+                }
+            }
+            for recovery in recoveries {
+                for failure in recovery.await.unwrap() {
+                    transitions.entry(failure.task_id).or_default().push(failure.cause);
+                }
+            }
+            for queued in queue.tasks() {
+                let own = transitions.remove(&queued.entry.task.id()).unwrap_or_default();
+                assert!(own.len() <= 1, "two transitions of one task: {own:?}");
+                match own.first() {
+                    Some(cause) => {
+                        assert_eq!((queued.status, queued.failure_cause), (TaskStatus::Failed, Some(*cause)));
+                    }
+                    None => assert_eq!((queued.status, queued.failure_cause), (TaskStatus::Processing, None)),
+                }
+            }
+            tokio::time::sleep(LEASE_SHORT).await;
+            queue.recover_expired(TASKS).await.unwrap();
+            for queued in queue.tasks() {
+                assert_eq!(queued.status, TaskStatus::Failed);
+                assert!(
+                    matches!(
+                        queued.failure_cause,
+                        Some(TaskFailureCause::AttemptLimitReached | TaskFailureCause::LeaseExpired)
+                    ),
+                    "{:?}",
+                    queued.failure_cause
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_start_check_skips_the_formats_that_only_the_handler_refused_and_names_the_other_causes() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        finish(&journal, &queue, "refused", refused()).await;
+        finish(&journal, &queue, "unreadable", failed()).await;
+        let exhausted = SettlementRequest::Retry {
+            delay: Duration::ZERO,
+            reason: "busy".into(),
+        };
+        publish(
+            &journal,
+            "limit",
+            1,
+            &[task("limit", 1).with_max_attempts(NonZeroU16::new(1).unwrap())],
+        )
+        .await;
+        let claimed = queue.claim(&format("limit"), "w", 1, LEASE).await.unwrap();
+        queue.settle(&claimed[0], exhausted).await.unwrap();
+        publish(
+            &journal,
+            "expired",
+            1,
+            &[task("expired", 1).with_max_attempts(NonZeroU16::new(1).unwrap())],
+        )
+        .await;
+        queue.claim(&format("expired"), "w", 1, LEASE).await.unwrap();
+        tokio::time::advance(LEASE).await;
+        queue.recover_expired(10).await.unwrap();
+        assert_eq!(
+            causes(&queue),
+            [
+                Some(TaskFailureCause::HandlerFailure),
+                Some(TaskFailureCause::UnreadableTask),
+                Some(TaskFailureCause::AttemptLimitReached),
+                Some(TaskFailureCause::LeaseExpired),
+            ]
+        );
+        assert_eq!(
+            queue.stored_formats(WINDOW).await.unwrap(),
+            [
+                named("expired", 1, StoredTaskStatus::Failed),
+                named("limit", 1, StoredTaskStatus::Failed),
+                named("unreadable", 1, StoredTaskStatus::Failed),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_format_with_a_refusal_and_another_cause_in_the_window_is_named() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        finish(&journal, &queue, "mail", refused()).await;
+        publish(&journal, "again", 1, &[task("mail", 2)]).await;
+        let claimed = queue.claim(&format("mail"), "w", 1, LEASE).await.unwrap();
+        queue.settle(&claimed[0], failed()).await.unwrap();
+        assert_eq!(
+            queue.stored_formats(WINDOW).await.unwrap(),
+            [named("mail", 1, StoredTaskStatus::Failed)]
+        );
     }
 }

@@ -164,8 +164,8 @@ impl TaskAdapter for TestAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
-        self.outcome.clone()
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
+        Ok(self.outcome.clone())
     }
 }
 
@@ -180,8 +180,8 @@ impl TaskAdapter for HangingAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
-        std::future::pending().await
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
+        Ok(std::future::pending().await)
     }
 }
 
@@ -192,9 +192,9 @@ impl TaskAdapter for CountingAdapter {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        TaskResult::Done
+        Ok(TaskResult::Done)
     }
 }
 pub(super) async fn row(pool: &PgPool, id: Uuid) -> sqlx::postgres::PgRow {
@@ -257,6 +257,19 @@ pub(super) async fn assert_worker_state(pool: &PgPool, id: Uuid, status: &str, a
     assert_eq!(saved.get::<Option<Uuid>, _>("lease_token").is_some(), processing);
     assert_eq!(saved.get::<Option<DateTime<Utc>>, _>("lease_until").is_some(), processing);
     assert_eq!(saved.get::<Option<DateTime<Utc>>, _>("finished_at").is_some(), finished);
+}
+
+/// The cause the row of task `id` stores: none while the task has not failed.
+pub(super) async fn stored_cause(pool: &PgPool, id: Uuid) -> Option<String> {
+    row(pool, id).await.get::<Option<String>, _>("failure_cause")
+}
+
+pub(super) async fn assert_failure_cause(pool: &PgPool, id: Uuid, cause: Option<TaskFailureCause>) {
+    assert_eq!(
+        stored_cause(pool, id).await.as_deref(),
+        cause.map(TaskFailureCause::as_str),
+        "the cause of task {id}"
+    );
 }
 
 pub(super) fn dispatcher<A: TaskAdapter>(adapter: A) -> TaskDispatcher<A> {

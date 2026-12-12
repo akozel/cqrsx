@@ -315,7 +315,7 @@ mod tests {
     };
     use crate::worker::{
         TaskHandler, TaskResult,
-        adapter::{TaskAdapter, json::JsonTaskAdapter},
+        adapter::{TaskAdapter, UnreadableTask, json::JsonTaskAdapter},
         context::{Executors, TaskCommand, TaskContext},
     };
     use serde::{Deserialize, Serialize};
@@ -1219,7 +1219,7 @@ mod tests {
     }
 
     /// What the adapter of a handler does with a delivery of `payload` of the format of `Mail`.
-    async fn deliver(adapter: &JsonTaskAdapter<Mail, Collecting>, payload: &str) -> TaskResult {
+    async fn deliver(adapter: &JsonTaskAdapter<Mail, Collecting>, payload: &str) -> Result<TaskResult, UnreadableTask> {
         let payload: Value = serde_json::from_str(payload).unwrap();
         let attempt = TaskAttempt::try_new(Uuid::new_v4(), TaskFormat::of::<Mail>(), payload, json!({}), 1).unwrap();
         let command = TaskCommand::new(&attempt, Executors::default());
@@ -1245,12 +1245,12 @@ mod tests {
             let got = handled.lock().unwrap().clone();
             match stored_task::<Mail>("mail", 1, payload) {
                 Ok(task) => {
-                    assert_eq!(result, TaskResult::Done, "{payload}");
+                    assert_eq!(result, Ok(TaskResult::Done), "{payload}");
                     assert_eq!(got.len(), before + 1, "{payload}");
                     assert_eq!(got.last(), Some(&task), "{payload}");
                 }
                 Err(_) => {
-                    assert_eq!(result, TaskResult::fail("invalid mail v1 task payload"), "{payload}");
+                    assert_eq!(result, Err(UnreadableTask::Payload), "{payload}");
                     assert_eq!(got.len(), before, "{payload}");
                 }
             }
@@ -1269,7 +1269,9 @@ mod tests {
         let adapter = JsonTaskAdapter::<Mail, _>::new(Collecting { got: Arc::default() });
         let result = deliver(&adapter, payload).await;
         assert!(!format!("{result:?}").contains("private_"), "{result:?}");
-        assert_eq!(result.to_string(), "invalid mail v1 task payload");
+        assert_eq!(result, Err(UnreadableTask::Payload));
+        assert_eq!(format!("{result:?}"), "Err(Payload)");
+        assert_eq!(UnreadableTask::Payload.to_string(), "invalid task payload");
     }
 
     #[test]

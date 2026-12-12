@@ -2,7 +2,7 @@
 use cqrsx_core::task::{Task, attempt::TaskAttempt, format::TaskFormat};
 use cqrsx_core::worker::{
     TaskHandler, TaskResult,
-    adapter::{TaskAdapter, json::JsonTaskAdapter},
+    adapter::{TaskAdapter, UnreadableTask, json::JsonTaskAdapter},
     context::{Executors, TaskCommand, TaskContext},
     dispatcher::TaskDispatcher,
     executor::{TaskExecutor, default_executor::DefaultTaskExecutor},
@@ -66,12 +66,12 @@ impl TaskAdapter for BorrowedAdapter<'_> {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![self.original.format().clone()]
     }
-    async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
         tokio::task::yield_now().await;
         assert!(std::ptr::eq(ctx.attempt(), self.original));
         self.state.fetch_add(1, Ordering::SeqCst);
         self.calls.fetch_add(1, Ordering::SeqCst);
-        TaskResult::Done
+        Ok(TaskResult::Done)
     }
 }
 fn attempt() -> TaskAttempt {
@@ -103,7 +103,7 @@ async fn native_invoke_and_dispatch_borrow_original_attempt_and_shared_state_thr
         for _ in 0..2 {
             assert_eq!(
                 pending(TaskAdapter::invoke(&invoked, &ctx, command(&ctx))).await,
-                TaskResult::Done
+                Ok(TaskResult::Done)
             );
         }
         assert_eq!(invoked.state.load(Ordering::SeqCst), 2);
@@ -115,7 +115,7 @@ async fn native_invoke_and_dispatch_borrow_original_attempt_and_shared_state_thr
         let dispatcher = TaskDispatcher::try_new(vec![dispatched]).unwrap();
         assert_eq!(
             pending(dispatcher.dispatch(original.clone(), Duration::ZERO)).await,
-            TaskResult::Done
+            Ok(TaskResult::Done)
         );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -126,7 +126,7 @@ async fn native_invoke_and_dispatch_borrow_original_attempt_and_shared_state_thr
         });
         assert_eq!(
             pending(TaskAdapter::invoke(&invoked, &ctx, command(&ctx))).await,
-            TaskResult::Done
+            Ok(TaskResult::Done)
         );
         let dispatched = JsonTaskAdapter::<Payload, _>::new(BorrowedHandler {
             calls: &calls,
@@ -135,7 +135,7 @@ async fn native_invoke_and_dispatch_borrow_original_attempt_and_shared_state_thr
         let dispatcher = TaskDispatcher::try_new(vec![dispatched]).unwrap();
         assert_eq!(
             pending(dispatcher.dispatch(original.clone(), Duration::ZERO)).await,
-            TaskResult::Done
+            Ok(TaskResult::Done)
         );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 5);
@@ -165,9 +165,9 @@ impl TaskAdapter for Adapter {
     fn formats(&self) -> Vec<TaskFormat> {
         vec![TaskFormat::of::<Payload>()]
     }
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
         tokio::task::yield_now().await;
-        TaskResult::Done
+        Ok(TaskResult::Done)
     }
 }
 #[tokio::test]
@@ -215,7 +215,7 @@ async fn custom_adapter_converts_two_wire_versions_without_changing_routing() {
                 .map(|version| TaskFormat::try_new("custom_versioned", version).unwrap())
                 .collect()
         }
-        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
             let task = ctx.attempt();
             let key = match task.format().task_version() {
                 1 => "old_value",
@@ -226,7 +226,7 @@ async fn custom_adapter_converts_two_wire_versions_without_changing_routing() {
             tokio::task::yield_now().await;
             assert_eq!(task.metadata()["original"], "metadata");
             self.0.lock().unwrap().push(current);
-            TaskResult::Done
+            Ok(TaskResult::Done)
         }
     }
     let calls = Mutex::new(Vec::new());
@@ -250,7 +250,7 @@ async fn custom_adapter_converts_two_wire_versions_without_changing_routing() {
             .unwrap();
             assert_eq!(
                 pending(dispatcher.dispatch(Arc::new(task), Duration::ZERO)).await,
-                TaskResult::Done
+                Ok(TaskResult::Done)
             );
         }
     }

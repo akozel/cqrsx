@@ -8,6 +8,8 @@ use cqrsx_core::worker::queue::{
 mod claim;
 #[path = "task_queue/execution.rs"]
 mod execution;
+#[path = "task_queue/failure_causes.rs"]
+mod failure_causes;
 #[path = "task_queue/failures.rs"]
 mod failures;
 #[path = "task_queue/recovery.rs"]

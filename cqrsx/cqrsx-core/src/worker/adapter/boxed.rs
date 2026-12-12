@@ -3,14 +3,14 @@
 use crate::task::{Task, format::TaskFormat};
 use crate::worker::{
     TaskHandler, TaskResult,
-    adapter::{TaskAdapter, json::JsonTaskAdapter},
+    adapter::{TaskAdapter, UnreadableTask, json::JsonTaskAdapter},
     context::{TaskCommand, TaskContext},
     dependencies::DependencyId,
 };
 use serde::de::DeserializeOwned;
 use std::{fmt, future::Future, pin::Pin};
 
-type InvokeFuture<'a> = Pin<Box<dyn Future<Output = TaskResult> + Send + 'a>>;
+type InvokeFuture<'a> = Pin<Box<dyn Future<Output = Result<TaskResult, UnreadableTask>> + Send + 'a>>;
 
 /// Object-safe shadow of [`TaskAdapter`]: the same contract with a boxed future. Method names
 /// differ from the original so the blanket implementation never makes a call ambiguous.
@@ -77,7 +77,7 @@ impl TaskAdapter for BoxedTaskAdapter {
         self.0.dyn_dependencies()
     }
 
-    async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
+    async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> Result<TaskResult, UnreadableTask> {
         self.0.dyn_invoke(ctx, command).await
     }
 }
@@ -200,7 +200,10 @@ mod tests {
             attempt::<Invoice>(json!({ "amount": 80 })),
             attempt::<Greeting>(json!({ "name": "panda" })),
         ] {
-            assert_eq!(dispatcher.dispatch(Arc::new(task), Duration::ZERO).await, TaskResult::Done);
+            assert_eq!(
+                dispatcher.dispatch(Arc::new(task), Duration::ZERO).await,
+                Ok(TaskResult::Done)
+            );
         }
         assert_eq!(
             *calls.lock().unwrap(),
@@ -230,9 +233,24 @@ mod tests {
             let attempt = attempt::<Greeting>(json!({ "name": "fox" }));
             let command = TaskCommand::new(&attempt, Executors::default());
             let actual = adapter.invoke(&TaskContext::new(attempt, Duration::ZERO), command).await;
-            assert_eq!(format!("{actual:?}"), format!("{result:?}"));
+            assert_eq!(actual, Ok(result));
             assert_eq!(calls.lock().unwrap().len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_task_passes_through_unchanged_and_never_reaches_the_handler() {
+        let calls = Calls::default();
+        let adapter = BoxedTaskAdapter::json::<Greeting, _>(Recorder::new(&calls));
+        let bad_payload = attempt::<Greeting>(json!({ "name": 7 }));
+        let command = TaskCommand::new(&bad_payload, Executors::default());
+        let actual = adapter.invoke(&TaskContext::new(bad_payload, Duration::ZERO), command).await;
+        assert_eq!(actual, Err(UnreadableTask::Payload));
+        let other_format = attempt::<Invoice>(json!({ "amount": 1 }));
+        let command = TaskCommand::new(&other_format, Executors::default());
+        let actual = adapter.invoke(&TaskContext::new(other_format, Duration::ZERO), command).await;
+        assert_eq!(actual, Err(UnreadableTask::OtherFormat));
+        assert!(calls.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -248,9 +266,9 @@ mod tests {
                     TaskFormat::try_new("legacy", 2).unwrap(),
                 ]
             }
-            async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
+            async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
                 self.seen.lock().unwrap().push(ctx.attempt().format().to_string());
-                TaskResult::Done
+                Ok(TaskResult::Done)
             }
         }
         let seen = Calls::default();
@@ -269,7 +287,10 @@ mod tests {
                 1,
             )
             .unwrap();
-            assert_eq!(dispatcher.dispatch(Arc::new(task), Duration::ZERO).await, TaskResult::Done);
+            assert_eq!(
+                dispatcher.dispatch(Arc::new(task), Duration::ZERO).await,
+                Ok(TaskResult::Done)
+            );
         }
         assert_eq!(*seen.lock().unwrap(), ["legacy v2", "legacy v1"]);
     }

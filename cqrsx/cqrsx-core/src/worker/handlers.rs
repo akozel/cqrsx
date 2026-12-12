@@ -246,8 +246,8 @@ mod tests {
         fn formats(&self) -> Vec<TaskFormat> {
             vec![TaskFormat::try_new("legacy", 1).unwrap()]
         }
-        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
-            TaskResult::fail("legacy")
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, crate::worker::adapter::UnreadableTask> {
+            Ok(TaskResult::fail("legacy"))
         }
     }
 
@@ -273,12 +273,12 @@ mod tests {
         let record = Record { ledger: "fox".into() };
         assert_eq!(
             dispatcher.dispatch(Arc::new(attempt(&record)), Duration::ZERO).await,
-            TaskResult::retry("ledger: conflict"),
+            Ok(TaskResult::retry("ledger: conflict")),
             "the second provided prefix, the executor's answer"
         );
         assert_eq!(
             dispatcher.dispatch(Arc::new(attempt(&Stamp {})), Duration::ZERO).await,
-            TaskResult::Done
+            Ok(TaskResult::Done)
         );
         let legacy = TaskAttempt::try_new(
             uuid::Uuid::nil(),
@@ -289,7 +289,7 @@ mod tests {
         );
         assert_eq!(
             dispatcher.dispatch(Arc::new(legacy.unwrap()), Duration::ZERO).await,
-            TaskResult::fail("legacy")
+            Ok(TaskResult::fail("legacy"))
         );
     }
 
@@ -340,8 +340,8 @@ mod tests {
         fn formats(&self) -> Vec<TaskFormat> {
             vec![TaskFormat::of::<Stamp>()]
         }
-        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
-            TaskResult::Done
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, crate::worker::adapter::UnreadableTask> {
+            Ok(TaskResult::Done)
         }
     }
 }

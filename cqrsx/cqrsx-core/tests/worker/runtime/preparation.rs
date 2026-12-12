@@ -107,7 +107,7 @@ impl TaskAdapter for Untouchable {
         vec![format()]
     }
 
-    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, cqrsx_core::worker::adapter::UnreadableTask> {
         panic!("cancelled startup must not run a handler")
     }
 }

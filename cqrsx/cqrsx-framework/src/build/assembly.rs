@@ -231,7 +231,10 @@ mod tests {
             json!({}),
         )
         .unwrap();
-        assert_eq!(dispatcher.dispatch(Arc::new(attempt), Duration::ZERO).await, TaskResult::Done);
+        assert_eq!(
+            dispatcher.dispatch(Arc::new(attempt), Duration::ZERO).await,
+            Ok(TaskResult::Done)
+        );
         assert_eq!(mailbox.sent(), ["fox:A1"], "the builder's mailbox, not the module's");
         let refused = Cqrsx::with_settings(Settings::default())
             .module(shows)

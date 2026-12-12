@@ -45,3 +45,31 @@ fn the_readme_lists_every_variable_once_with_its_default() {
     assert_eq!(listed.len(), written, "a variable is listed twice in the README");
     assert_eq!(listed, code_rows(), "the README's table (left) differs from the code (right)");
 }
+
+/// The causes the README names in its table of failed tasks: the first cell of each row of the table that opens with
+/// `| Cause |`, without its backticks.
+fn readme_causes() -> Vec<String> {
+    let header = "| Cause | When | Return it |";
+    let mut lines = README.lines().skip_while(|line| *line != header);
+    assert_eq!(
+        lines.next(),
+        Some(header),
+        "the README has no table of the causes of a failed task"
+    );
+    lines
+        .skip(1)
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| line.split('|').nth(1).unwrap().trim().trim_matches('`').to_owned())
+        .collect()
+}
+
+#[test]
+fn the_readme_names_every_cause_of_a_failed_task_and_no_other() {
+    use cqrsx_core::worker::queue::settlement::TaskFailureCause;
+    let words: Vec<String> = TaskFailureCause::ALL.iter().map(|cause| cause.as_str().to_owned()).collect();
+    assert_eq!(
+        readme_causes(),
+        words,
+        "the README's table of causes (left) differs from the code (right)"
+    );
+}

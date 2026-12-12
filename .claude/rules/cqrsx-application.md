@@ -102,8 +102,9 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     the old field.
 25. A task that carries a value of a changed event gets a new version, and the handler of the old version stays
     registered while the outbox holds a task of that version that may still run (pending, in work, or failed
-    within `FAILED_TASK_WINDOW_MS`): a build does not start over a queue that holds such a task of a version it has
-    no handler for (G-44). So a handler is removed in a release after the one that stopped planning its version,
+    within `FAILED_TASK_WINDOW_MS` by a cause other than the handler's refusal): a build does not start over a queue
+    that holds such a task of a version it has no handler for (G-44). So a handler is removed in a release after the
+    one that stopped planning its version,
     once the queue holds no task of it; and a release that has planned a task of a new version cannot be rolled
     back while the queue holds one: the previous build does not start. A task of a type the build has no handler
     for at all belongs to another process: the build starts and warns in the log. The sample of the version stays

@@ -41,8 +41,8 @@ impl RecoveryRow {
 }
 pub(super) async fn recover_expired(queue: &PostgresTaskQueue, limit: usize) -> Result<LeaseRecoveryReport, TaskProcessingError> {
     // One statement: lock the expired rows, return each to `pending` after its redelivery backoff or
-    // to `failed` on its last attempt. The backoff is `redelivery_backoff` in SQL, so every row draws
-    // its own jitter: min(5 s * 2^min(max(n - 1, 0), 6), 300 s) * U(0.8, 1.2), at most 300 s.
+    // to `failed` on its last attempt, with the cause `lease_expired`. The backoff is `redelivery_backoff` in SQL, so
+    // every row draws its own jitter: min(5 s * 2^min(max(n - 1, 0), 6), 300 s) * U(0.8, 1.2), at most 300 s.
     let rows = sqlx::query_as::<_, RecoveryRow>(
         r#"
         WITH expired AS (
@@ -56,12 +56,14 @@ pub(super) async fn recover_expired(queue: &PostgresTaskQueue, limit: usize) -> 
                 LEAST(5000 * power(2, LEAST(GREATEST(o.attempts - 1, 0), 6)), 300000) * (0.8 + random() * 0.4),
                 300000) * interval '1 millisecond',
             finished_at = CASE WHEN o.attempts >= o.max_attempts THEN statement_timestamp() ELSE NULL END,
+            failure_cause = CASE WHEN o.attempts >= o.max_attempts THEN $2::text END,
             last_error = 'worker lease expired', owner = NULL, lease_token = NULL, lease_until = NULL
         FROM expired WHERE o.id = expired.id
         RETURNING o.id, o.task_type, o.task_version, o.attempts, o.max_attempts
     "#,
     )
     .bind(i64::try_from(limit).map_err(|_| TaskProcessingError::from(QueueRequestError::InvalidLimit))?)
+    .bind(TaskFailureCause::LeaseExpired.as_str())
     .fetch_all(&queue.pool)
     .await
     .map_err(|error| storage_error(&error, "recover_expired"))?;

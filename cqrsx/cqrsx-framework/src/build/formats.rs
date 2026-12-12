@@ -461,7 +461,10 @@ mod tests {
     enum State {
         Pending,
         InWork,
+        /// Failed as a task its handler cannot read: the check counts it.
         Failed,
+        /// Failed by the handler's answer: the check does not count it.
+        Refused,
         Completed,
     }
 
@@ -493,7 +496,8 @@ mod tests {
             }
             let claimed = self.queue.claim(&format, "w", 1, Duration::from_secs(60)).await.unwrap();
             let request = match state {
-                State::Failed => SettlementRequest::Failed { reason: "no".into() },
+                State::Failed => SettlementRequest::Unreadable { reason: "no".into() },
+                State::Refused => SettlementRequest::Failed { reason: "no".into() },
                 State::Completed => SettlementRequest::Completed,
                 State::Pending | State::InWork => return,
             };
@@ -567,7 +571,7 @@ mod tests {
             let states = match state {
                 State::Pending => "pending",
                 State::InWork => "processing",
-                State::Failed | State::Completed => "failed",
+                State::Failed | State::Refused | State::Completed => "failed",
             };
             assert_eq!(
                 refused.to_string(),
@@ -628,6 +632,22 @@ mod tests {
         let (checked, log) = task_logged(&tasks, &handlers).await;
         checked.unwrap();
         assert!(log.contains("stored_formats=0"), "{log}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_task_its_handler_refused_does_not_refuse_the_build_but_one_that_failed_otherwise_does() {
+        let mut tasks = Tasks::new();
+        tasks.put("record_ticket", 2, State::Refused).await;
+        let handlers = handled(&[("record_ticket", 1)]);
+        let (checked, log) = task_logged(&tasks, &handlers).await;
+        checked.unwrap();
+        assert!(log.contains("stored_formats=0"), "{log}");
+        tasks.put("record_ticket", 2, State::Failed).await;
+        let (checked, _) = task_logged(&tasks, &handlers).await;
+        assert_eq!(
+            checked.unwrap_err().to_string(),
+            "the queue holds tasks of formats this build has no handler for: record_ticket v2 (failed)"
+        );
     }
 
     #[tokio::test(start_paused = true)]

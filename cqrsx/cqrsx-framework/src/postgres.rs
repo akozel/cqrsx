@@ -70,7 +70,8 @@ pub const TRANSACTIONAL_OUTBOX_SCHEMA: &str = include_str!("../sql/002-transacti
 #[cfg(feature = "projections-postgres")]
 pub const PROJECTION_CHECKPOINTS_SCHEMA: &str = include_str!("../sql/003-projection-checkpoints.sql");
 
-/// Operational statement for explicitly requeuing one failed task.
+/// Operational statement for explicitly requeuing one failed task: it returns it to `pending` with a fresh attempt
+/// budget and clears the cause of its failure.
 pub const REQUEUE_FAILED_OUTBOX_TASK: &str = include_str!("../sql/requeue-failed-outbox.sql");
 
 /// The names of the framework's pools, in its errors and its description.

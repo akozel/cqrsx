@@ -54,7 +54,7 @@ pub const DEFAULT_SNAPSHOT_EVERY: NonZeroUsize = NonZeroUsize::new(10).unwrap();
 /// Events counted at most for how far a view is behind its journal: the cap of `count_after` on PostgreSQL.
 pub const DEFAULT_PROJECTION_LAG_CAP: NonZeroU64 = NonZeroU64::new(100_000).unwrap();
 /// How long a failed task counts as one that may still run, when the build asks the queue for the formats it holds:
-/// three days.
+/// three days. A task its handler refused (`handler_failure`) never counts.
 pub const DEFAULT_FAILED_TASK_WINDOW: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 /// The longest window of the failed tasks a variable may set: ten years.
 pub const MAX_FAILED_TASK_WINDOW: Duration = Duration::from_secs(3650 * 24 * 60 * 60);
@@ -338,7 +338,7 @@ impl Settings {
     }
 
     /// The build asks the queue for the formats of the tasks that may still run: the pending ones, those in work and the
-    /// failed ones that failed within this long.
+    /// failed ones that failed within this long by a cause other than the handler's refusal.
     pub fn failed_task_window(&self) -> Duration {
         self.failed_task_window
     }

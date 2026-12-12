@@ -155,7 +155,7 @@ impl TaskExecutor for BorrowedExecutor<'_> {
         assert_eq!(timeout, Duration::from_secs(15));
         assert_eq!(
             dispatcher.dispatch(Arc::new(task.attempt().clone()), Duration::ZERO).await,
-            TaskResult::Done
+            Ok(TaskResult::Done)
         );
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(SettlementResult::Completed)

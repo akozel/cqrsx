@@ -484,12 +484,13 @@ configuration, with the text `no index on (aggregate_type, event_type, event_ver
 than its column does not count: PostgreSQL would not walk it for the formats and would sort the events of the type
 instead.
 
-The index `transactional_outbox_failed_idx` over `(task_type, task_version, finished_at DESC)` where `status = 'failed'`
-gives the formats of the failed tasks (`TaskQueue::stored_formats`), the index `transactional_outbox_ready_idx` those of
-the pending ones. At start the framework looks for a valid B-tree index over exactly those columns, with `finished_at`
-descending, partial on `status = 'failed'`, each column in the collation of its own, by its columns and not by its name;
-without it the build fails as the configuration, with the text
-`no index on (task_type, task_version, finished_at DESC) where status = 'failed'`.
+The index `transactional_outbox_failed_idx` over `(task_type, task_version, finished_at DESC)` where
+`status = 'failed' AND failure_cause <> 'handler_failure'` gives the formats of the failed tasks the start check counts
+(`TaskQueue::stored_formats`), the index `transactional_outbox_ready_idx` those of the pending ones. At start the
+framework looks for a valid B-tree index over exactly those columns, with `finished_at` descending, partial on exactly
+that condition, each column in the collation of its own, by its columns and not by its name; without it the build fails
+as the configuration, with the text
+`no index on (task_type, task_version, finished_at DESC) where status = 'failed' and failure_cause <> 'handler_failure'`.
 
 #### Stored formats at start
 
@@ -519,14 +520,27 @@ values written before keep their method and read as before.
 
 ### Retrying a failed task
 
-A task that failed (its handler answered `fail`, or its last attempt `retry`) keeps its row in `transactional_outbox`
-with `status = 'failed'` and its `last_error`. Once the cause is fixed, the operator script
+A task that failed keeps its row in `transactional_outbox` with `status = 'failed'`, the text of its last error
+(`last_error`) and the cause of its failure (`failure_cause`), one of four words. The line `task failed` of the log
+names the same word in its field `cause`; neither the row nor the line holds the payload or the text of a decoding
+error.
+
+| Cause | When | Return it |
+|---|---|---|
+| `handler_failure` | The handler answered `fail`. | Usually not: the answer is a decision about the task. |
+| `unreadable_task` | The attempt did not read as a task of its handler: another format, or a payload its type does not decode. The task fails on this attempt, whatever its budget. | Yes, once the code reads it. |
+| `attempt_limit_reached` | A retry, a timeout or a panic on the last attempt. | Yes, once the failure is gone. |
+| `lease_expired` | The lease ran out on the last attempt: the worker died or hung. | Yes. |
+
+Once what failed the task is fixed, the operator script
 [`requeue-failed-outbox.sql`](https://github.com/akozel/cqrsx/blob/main/cqrsx/cqrsx-framework/sql/requeue-failed-outbox.sql) (the constant
-`cqrsx_framework::postgres::REQUEUE_FAILED_OUTBOX_TASK`) returns it to `pending` with a fresh attempt budget; it keeps the id and
-the payload, so an idempotent receiver recognises the repeat. The failed tasks:
+`cqrsx_framework::postgres::REQUEUE_FAILED_OUTBOX_TASK`) returns the task to `pending` with a fresh attempt budget and
+no cause; it keeps the id and the payload, so an idempotent receiver recognises the repeat. The failed tasks of one
+cause:
 
 ```sql
-SELECT id, task_type, attempts, last_error FROM transactional_outbox WHERE status = 'failed';
+SELECT id, task_type, task_version, attempts, failure_cause, last_error
+FROM transactional_outbox WHERE status = 'failed' AND failure_cause = 'unreadable_task';
 ```
 
 The script takes the task's id as its one parameter: from Rust
@@ -538,7 +552,8 @@ The script takes the task's id as its one parameter: from Rust
 A task has a format, its `task_type` and `task_version`, and a build runs only the formats it has a handler for. When a
 build opens the stores itself and has task handlers, it asks the queue once, over the connection that probed the schema,
 for the formats of the tasks that may still run: pending whatever their time, in work, and failed within
-`FAILED_TASK_WINDOW_MS`. A stored version of a task type the build handles that it has no handler for refuses the build,
+`FAILED_TASK_WINDOW_MS` by any cause but `handler_failure` (a task its handler refused is a decision, not a task
+waiting for code). A stored version of a task type the build handles that it has no handler for refuses the build,
 as a defect (exit code 70), and names every such format with the states of its tasks:
 
 ```text
@@ -566,7 +581,8 @@ SELECT task_type, task_version, 'processing', count(*)
 FROM transactional_outbox WHERE status = 'processing' GROUP BY task_type, task_version
 UNION ALL
 SELECT task_type, task_version, 'failed', count(*)
-FROM transactional_outbox WHERE status = 'failed' GROUP BY task_type, task_version
+FROM transactional_outbox WHERE status = 'failed' AND failure_cause <> 'handler_failure'
+GROUP BY task_type, task_version
 ORDER BY 1, 2, 3;
 ```
 

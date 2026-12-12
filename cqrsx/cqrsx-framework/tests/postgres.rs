@@ -36,12 +36,15 @@ use cqrsx_core::{
     task::{NewTask, Task, TaskSchedule, format::TaskFormat},
     worker::{
         TaskResult,
-        adapter::TaskAdapter,
+        adapter::{TaskAdapter, UnreadableTask},
         context::{Executors, TaskCommand, TaskContext},
         dispatcher::TaskDispatcher,
         executor::{TaskExecutor, default_executor::DefaultTaskExecutor},
         queue::{
-            TaskProcessingError, TaskQueue, lease::LeasedTask, settlement::SettlementRequest, storage_config::TaskStorageConfig,
+            TaskProcessingError, TaskQueue,
+            lease::LeasedTask,
+            settlement::{SettlementRequest, TaskFailureCause},
+            storage_config::TaskStorageConfig,
         },
     },
 };

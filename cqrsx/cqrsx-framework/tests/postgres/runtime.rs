@@ -13,13 +13,13 @@ impl TaskAdapter for DummyHandler {
         vec![format()]
     }
 
-    async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> TaskResult {
+    async fn invoke(&self, ctx: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
         let delivery = ctx.attempt();
         let Ok(payload) = serde_json::from_value::<DummyTaskV1>(delivery.payload().clone()) else {
-            return TaskResult::fail("invalid dummy task payload");
+            return Err(UnreadableTask::Payload);
         };
         self.0.lock().unwrap().push((delivery.task_id(), payload.value));
-        TaskResult::Done
+        Ok(TaskResult::Done)
     }
 }
 
@@ -91,9 +91,9 @@ async fn one_worker_pool_routes_two_registered_task_types() {
             vec![TaskFormat::try_new("audit", 1).unwrap()]
         }
 
-        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
             self.0.fetch_add(1, Ordering::SeqCst);
-            TaskResult::Done
+            Ok(TaskResult::Done)
         }
     }
 
@@ -114,7 +114,7 @@ async fn one_worker_pool_routes_two_registered_task_types() {
                 Self::Audit(adapter) => adapter.formats(),
             }
         }
-        async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
+        async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> Result<TaskResult, UnreadableTask> {
             match self {
                 Self::Dummy(adapter) => adapter.invoke(ctx, command).await,
                 Self::Audit(adapter) => adapter.invoke(ctx, command).await,
@@ -195,7 +195,7 @@ async fn old_terminal_tasks_are_retained_while_old_pending_and_processing_tasks_
         .await
         .unwrap();
     for (id, status) in [(completed.id(), "completed"), (failed.id(), "failed")] {
-        sqlx::query("UPDATE transactional_outbox SET status=$2,attempts=1,finished_at=now()-interval '1 year',last_error=CASE WHEN $2='failed' THEN 'historic failure' ELSE NULL END WHERE id=$1").bind(id).bind(status).execute(&db.pool).await.unwrap();
+        sqlx::query("UPDATE transactional_outbox SET status=$2,attempts=1,finished_at=now()-interval '1 year',last_error=CASE WHEN $2='failed' THEN 'historic failure' ELSE NULL END,failure_cause=CASE WHEN $2='failed' THEN 'handler_failure' ELSE NULL END WHERE id=$1").bind(id).bind(status).execute(&db.pool).await.unwrap();
     }
     sqlx::query("UPDATE transactional_outbox SET status='processing',attempts=1,owner='old worker',lease_token=$2,lease_until=now()-interval '1 year' WHERE id=$1").bind(processing.id()).bind(Uuid::new_v4()).execute(&db.pool).await.unwrap();
     let terminal = [completed.id(), failed.id()];

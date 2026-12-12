@@ -227,7 +227,7 @@ async fn redeliver_the_step(cqrsx: &Cqrsx, database: &Database) {
     let again = TaskAttempt::try_new(id, TaskFormat::of::<RecordTicket>(), payload, metadata, 2).unwrap();
     assert_eq!(
         cqrsx.dispatcher().unwrap().dispatch(Arc::new(again), Duration::ZERO).await,
-        TaskResult::Done
+        Ok(TaskResult::Done)
     );
     assert_eq!(
         count().await,

@@ -103,7 +103,7 @@ mod tests {
     use crate::task::format::TaskFormat;
     use crate::worker::{
         TaskResult,
-        adapter::TaskAdapter,
+        adapter::{TaskAdapter, UnreadableTask},
         context::{TaskCommand, TaskContext},
         queue::storage_config::TaskStorageConfig,
         test_support::{Queue, format},
@@ -128,8 +128,8 @@ mod tests {
         fn formats(&self) -> Vec<TaskFormat> {
             self.formats.clone()
         }
-        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> TaskResult {
-            TaskResult::Done
+        async fn invoke(&self, _: &TaskContext, _: TaskCommand) -> Result<TaskResult, UnreadableTask> {
+            Ok(TaskResult::Done)
         }
     }
     fn dispatcher(formats: Vec<TaskFormat>, dropped: Arc<AtomicUsize>) -> TaskDispatcher<TrackedAdapter> {

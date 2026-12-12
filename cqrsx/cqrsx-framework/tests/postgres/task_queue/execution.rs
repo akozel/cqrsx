@@ -97,8 +97,9 @@ async fn worker_test_aggregate_covers_success_retry_exhaustion_and_permanent_fai
     assert_eq!(exhausted_result.failure().unwrap().task_id, exhausted.id());
     assert_eq!(exhausted_result.failure().unwrap().format, format());
     assert_eq!(exhausted_result.failure().unwrap().attempt_number, 1);
-    assert_eq!(exhausted_result.failure().unwrap().cause.as_str(), "retry limit reached");
+    assert_eq!(exhausted_result.failure().unwrap().cause.as_str(), "attempt_limit_reached");
     assert_worker_state(&db.pool, exhausted.id(), "failed", 1, Some("still unavailable")).await;
+    assert_failure_cause(&db.pool, exhausted.id(), Some(TaskFailureCause::AttemptLimitReached)).await;
 
     let mut permanent = new_task();
     permanent = permanent.with_max_attempts(NonZeroU16::new(5).unwrap());
@@ -113,8 +114,9 @@ async fn worker_test_aggregate_covers_success_retry_exhaustion_and_permanent_fai
         .await
         .unwrap();
     assert_eq!(permanent_result.failure().unwrap().task_id, permanent.id());
-    assert_eq!(permanent_result.failure().unwrap().cause.as_str(), "permanent failure");
+    assert_eq!(permanent_result.failure().unwrap().cause.as_str(), "handler_failure");
     assert_worker_state(&db.pool, permanent.id(), "failed", 1, Some("invalid address")).await;
+    assert_failure_cause(&db.pool, permanent.id(), Some(TaskFailureCause::HandlerFailure)).await;
     assert!(claim(&queue).await.is_empty());
     assert_eq!(queue.recover_expired(10).await.unwrap().processed_count(), 0);
     db.close().await;
@@ -151,8 +153,9 @@ async fn worker_test_aggregate_covers_lease_recovery_and_fenced_settlement() {
     assert_eq!(exhausted_recovery.failures()[0].task_id, task.id());
     assert_eq!(exhausted_recovery.failures()[0].format, format());
     assert_eq!(exhausted_recovery.failures()[0].attempt_number, 2);
-    assert_eq!(exhausted_recovery.failures()[0].cause.as_str(), "worker lease expired");
+    assert_eq!(exhausted_recovery.failures()[0].cause.as_str(), "lease_expired");
     assert_worker_state(&db.pool, task.id(), "failed", 2, Some("worker lease expired")).await;
+    assert_failure_cause(&db.pool, task.id(), Some(TaskFailureCause::LeaseExpired)).await;
     assert!(
         !queue
             .settle(&second, SettlementRequest::Completed)
@@ -183,6 +186,7 @@ async fn worker_test_aggregate_retries_timeouts_then_fails_at_attempt_limit() {
             .is_applied()
     );
     assert_worker_state(&db.pool, task.id(), "pending", 1, Some("handler timed out")).await;
+    assert_failure_cause(&db.pool, task.id(), None).await;
     assert!(row(&db.pool, task.id()).await.get::<DateTime<Utc>, _>("available_at") > Utc::now());
     assert!(claim(&queue).await.is_empty());
 
@@ -196,6 +200,7 @@ async fn worker_test_aggregate_retries_timeouts_then_fails_at_attempt_limit() {
             .is_applied()
     );
     assert_worker_state(&db.pool, task.id(), "failed", 2, Some("handler timed out")).await;
+    assert_failure_cause(&db.pool, task.id(), Some(TaskFailureCause::AttemptLimitReached)).await;
     assert!(claim(&queue).await.is_empty());
     db.close().await;
 }
@@ -218,7 +223,7 @@ async fn worker_test_aggregate_redelivers_after_success_without_acknowledgement(
                 TaskCommand::new(first.attempt(), Executors::default())
             )
             .await,
-        TaskResult::Done
+        Ok(TaskResult::Done)
     );
     let handler = dispatcher(handler);
     // The process stops after the side effect, before acknowledging ownership.

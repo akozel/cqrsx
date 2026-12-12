@@ -29,3 +29,5 @@ mod snapshot_format;
 mod support;
 #[path = "in_memory/task_command.rs"]
 mod task_command;
+#[path = "in_memory/task_failure.rs"]
+mod task_failure;
