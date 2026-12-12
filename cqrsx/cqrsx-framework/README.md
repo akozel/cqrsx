@@ -410,6 +410,7 @@ The table lists every variable with the library's default, as `Settings::descrip
 | `OUTBOX_STORAGE_TIMEOUT_MS` | `6 s` | the budget of one call to the task queue's storage: a claim, a settlement, a recovery |
 | `OUTBOX_WORKER_RESTART_LIMIT` | `20` | task workers that die this many times within the window stop the task runtime and the process (code 75) instead of restarting in a loop |
 | `OUTBOX_WORKER_RESTART_WINDOW_MS` | `10 s` | the window of `OUTBOX_WORKER_RESTART_LIMIT` |
+| `OUTBOX_HANDLER_CHECK_MS` | `60 s` | how often the task runtime looks for pending tasks of a format the process has no handler for; such a task is reported once it has waited that long (see [Tasks by format](#tasks-by-format)) |
 | `DATABASE_URL` | `postgresql://cqrsx:***@localhost:5433/cqrsx` | the PostgreSQL database (feature `event-store-postgres`) |
 | `DATABASE_MAIN_POOL_SIZE` | `10` | connections for the commands, the task queue, the checkpoints and the views in PostgreSQL |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `4 s` | the statement timeout of the main and the projection pools; 0: no cap |
@@ -506,8 +507,22 @@ The script takes the task's id as its one parameter: from Rust
 ### Tasks by format
 
 A task has a format, its `task_type` and `task_version`, and a build runs only the formats it has a handler for: a task of
-another format stays `pending` under it, and nothing reports it. Before a release that removes the handler of an older
-version, and before a rollback, the outbox says which formats are still in the queue and in which status:
+another format stays `pending` under it. The task runtime reports such tasks: when it starts and then every
+`OUTBOX_HANDLER_CHECK_MS` it counts the pending tasks of the formats the process has no handler for whose time came at
+least that long ago, and logs one `warn` line per format:
+
+```text
+WARN tasks wait for a handler this process does not have component="task" task_type=record_ticket task_version=1 tasks=3 waiting_seconds=90
+```
+
+`tasks` is how many wait, `waiting_seconds` how long the first of them has waited. The line is a warning, not a failure:
+while two releases run, each of them sees the tasks only the other one handles, and a process that registers a part of
+the modules sees the tasks of the others when their queue is behind. A line that keeps coming back after a release names
+a handler the release removed too early, or one that was never registered. The pause keeps out a task another process
+is about to claim; a task planned for later, a task in work and a failed one are not counted.
+
+Before a release that removes the handler of an older version, and before a rollback, the outbox says which formats are
+still in the queue and in which status:
 
 ```sql
 SELECT task_type, task_version, status, count(*)

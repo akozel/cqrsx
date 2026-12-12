@@ -1,12 +1,14 @@
 //! PostgreSQL task ownership. Claim, settlement and recovery are one autocommitted statement each,
-//! bounded by the pool's statement timeout, and keep token/expiry fencing.
+//! bounded by the pool's statement timeout, and keep token/expiry fencing. The count of the tasks without a handler is
+//! one more statement, which only reads.
 mod claim;
 mod recovery;
 mod settlement;
+mod without_handler;
 
 use cqrsx_core::task::format::TaskFormat;
 use cqrsx_core::worker::queue::{
-    QueueRequestError, TaskProcessingError, TaskQueue,
+    QueueRequestError, TaskProcessingError, TaskQueue, TasksWithoutHandler,
     lease::LeasedTask,
     settlement::{LeaseRecoveryReport, SettlementRequest, SettlementResult},
 };
@@ -54,6 +56,13 @@ impl TaskQueue for PostgresTaskQueue {
     }
     async fn recover_expired(&self, limit: usize) -> Result<LeaseRecoveryReport, TaskProcessingError> {
         recovery::recover_expired(self, limit).await
+    }
+    async fn without_handler(
+        &self,
+        handled: &[TaskFormat],
+        waiting: Duration,
+    ) -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> {
+        without_handler::without_handler(self, handled, waiting).await
     }
 }
 
@@ -107,10 +116,17 @@ mod config_tests {
                 TaskProcessingError::Unavailable
             );
             assert_eq!(queue.recover_expired(1).await.unwrap_err(), TaskProcessingError::Unavailable);
+            assert_eq!(
+                queue
+                    .without_handler(std::slice::from_ref(task.attempt().format()), Duration::from_secs(60))
+                    .await
+                    .unwrap_err(),
+                TaskProcessingError::Unavailable
+            );
         })
         .await;
-        assert_eq!(log.matches("storage operation failed").count(), 3);
-        for operation in ["claim", "settle", "recover_expired"] {
+        assert_eq!(log.matches("storage operation failed").count(), 4);
+        for operation in ["claim", "settle", "recover_expired", "without_handler"] {
             assert!(log.contains(operation));
         }
         assert!(log.contains("pool_closed"));

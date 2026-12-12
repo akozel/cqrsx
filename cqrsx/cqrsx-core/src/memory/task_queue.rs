@@ -11,7 +11,9 @@
 //!   permanent failure close the task, a retry makes it pending again after its pause, and on its last attempt fails it;
 //!   the reason is kept, at most 2048 characters;
 //! - a recovery takes the expired leases, by their end and then id, up to its limit: a task with attempts left is
-//!   pending again after the queue's redelivery backoff, the others fail (`worker lease expired`).
+//!   pending again after the queue's redelivery backoff, the others fail (`worker lease expired`);
+//! - the tasks without a handler are the pending ones of a format the caller does not name whose time came at least
+//!   the given pause ago, counted by format with the longest wait, in the order of type and version; nothing changes.
 //!
 //! Where it differs from PostgreSQL:
 //! - the clock is Tokio's (`tokio::time::Instant`), not the server's, so a paused test clock moves the pauses and the
@@ -26,7 +28,7 @@ use crate::{
     memory::event_repository::{MemoryEventRepository, OutboxEntry, OutboxRow},
     task::{NewTask, attempt::TaskAttempt, format::TaskFormat, policy::redelivery_backoff},
     worker::queue::{
-        QueueRequestError, TaskProcessingError, TaskQueue,
+        QueueRequestError, TaskProcessingError, TaskQueue, TasksWithoutHandler,
         lease::{LeasedTask, TaskLease},
         settlement::{LeaseRecoveryReport, SettlementRequest, SettlementResult, TaskFailure, TaskFailureCause},
     },
@@ -306,6 +308,43 @@ impl TaskQueue for MemoryTaskQueue {
             LeaseRecoveryReport::new(retried, failures)
         }))
     }
+
+    async fn without_handler(
+        &self,
+        handled: &[TaskFormat],
+        waiting: Duration,
+    ) -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> {
+        i64::try_from(waiting.as_millis()).map_err(|_| QueueRequestError::InvalidWaitingTime)?;
+        let now = Instant::now();
+        Ok(self.journal.outbox_rows(|rows| {
+            let mut found: Vec<TasksWithoutHandler> = Vec::new();
+            for row in rows.iter() {
+                let format = row.entry.task.format();
+                // A task planned for later has not waited yet.
+                let Some(waited) = now.checked_duration_since(row.delivery.available_at) else {
+                    continue;
+                };
+                if row.delivery.status != TaskStatus::Pending || waited < waiting || handled.contains(format) {
+                    continue;
+                }
+                match found.iter_mut().find(|tasks| &tasks.format == format) {
+                    Some(tasks) => {
+                        tasks.tasks += 1;
+                        tasks.waiting = tasks.waiting.max(waited);
+                    }
+                    None => found.push(TasksWithoutHandler {
+                        format: format.clone(),
+                        tasks: 1,
+                        waiting: waited,
+                    }),
+                }
+            }
+            found.sort_by(|a, b| {
+                (a.format.task_type(), a.format.task_version()).cmp(&(b.format.task_type(), b.format.task_version()))
+            });
+            found
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -389,6 +428,85 @@ mod tests {
                 &queued.last_error
             ),
             ("ledger", Some("w"), &journal.outbox::<Ledger>()[0], &None)
+        );
+    }
+
+    /// What the queue counts as waiting without a handler, with the format, the number and the longest wait.
+    fn waits(name: &str, tasks: u64, seconds: u64) -> TasksWithoutHandler {
+        TasksWithoutHandler {
+            format: format(name),
+            tasks,
+            waiting: Duration::from_secs(seconds),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_tasks_without_a_handler_are_the_due_pending_ones_of_the_other_formats_by_format() {
+        let journal = MemoryEventRepository::default();
+        let queue = MemoryTaskQueue::new(journal.clone());
+        let minute = Duration::from_secs(60);
+        let later = task("refund", 4).with_schedule(TaskSchedule::after(Duration::from_secs(600)).unwrap());
+        let newer = NewTask::from_payload(TaskFormat::try_new("mail", 2).unwrap(), json!({})).unwrap();
+        publish(&journal, "a", 1, &[task("refund", 1), task("notify", 2), later]).await;
+        tokio::time::advance(Duration::from_secs(30)).await;
+        publish(&journal, "b", 1, &[task("refund", 3), task("mail", 5), newer]).await;
+        let handled = [format("notify")];
+        assert!(
+            queue.without_handler(&handled, minute).await.unwrap().is_empty(),
+            "none has waited a minute yet"
+        );
+        assert_eq!(
+            queue.without_handler(&handled, Duration::ZERO).await.unwrap(),
+            [
+                waits("mail", 1, 0),
+                TasksWithoutHandler {
+                    format: TaskFormat::try_new("mail", 2).unwrap(),
+                    tasks: 1,
+                    waiting: Duration::ZERO
+                },
+                waits("refund", 2, 30),
+            ],
+            "by type and version; the task planned for later is not counted"
+        );
+        tokio::time::advance(Duration::from_secs(40)).await;
+        assert_eq!(
+            queue.without_handler(&handled, minute).await.unwrap(),
+            [waits("refund", 1, 70)],
+            "only the task that has waited a minute"
+        );
+        assert_eq!(
+            queue.without_handler(&[], minute).await.unwrap(),
+            [waits("notify", 1, 70), waits("refund", 1, 70)],
+            "a caller without handlers: every format"
+        );
+        // A task in work and a failed task are not waiting: the first has an owner, the second an operator.
+        let claimed = queue.claim(&format("refund"), "w", 1, LEASE).await.unwrap();
+        assert_eq!(queue.without_handler(&handled, Duration::ZERO).await.unwrap().len(), 3);
+        assert_eq!(
+            queue.without_handler(&handled, Duration::ZERO).await.unwrap()[2],
+            waits("refund", 1, 40),
+            "the older refund is in work"
+        );
+        let failed = SettlementRequest::Failed { reason: "no".into() };
+        queue.settle(&claimed[0], failed).await.unwrap();
+        tokio::time::advance(Duration::from_secs(600)).await;
+        assert_eq!(
+            queue.without_handler(&handled, minute).await.unwrap(),
+            [
+                waits("mail", 1, 640),
+                TasksWithoutHandler {
+                    format: TaskFormat::try_new("mail", 2).unwrap(),
+                    tasks: 1,
+                    waiting: Duration::from_secs(640)
+                },
+                waits("refund", 2, 640),
+            ],
+            "the failed refund is not counted, the one planned for later has now waited 70 s"
+        );
+        assert_eq!(statuses(&queue)[1], (TaskStatus::Pending, 0), "the check changes nothing");
+        assert_eq!(
+            queue.without_handler(&handled, Duration::MAX).await.unwrap_err(),
+            QueueRequestError::InvalidWaitingTime.into()
         );
     }
 

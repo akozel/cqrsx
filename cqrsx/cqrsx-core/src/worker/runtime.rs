@@ -1,6 +1,7 @@
 //! Prepared worker runtime: one dispatcher shared by every worker, polling of durable work and supervision.
 //! Its settings are [`config`] and [`worker_pool_config`].
 pub mod config;
+pub mod handler_check;
 mod poller;
 pub mod supervisor;
 mod worker;

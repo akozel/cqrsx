@@ -20,7 +20,7 @@ use thiserror::Error;
 /// an await is rejected at this port:
 /// ```compile_fail
 /// use cqrsx_core::task::format::TaskFormat;
-/// use cqrsx_core::worker::queue::{TaskQueue, TaskProcessingError, lease::LeasedTask, settlement::{SettlementRequest, SettlementResult, LeaseRecoveryReport}};
+/// use cqrsx_core::worker::queue::{TaskQueue, TaskProcessingError, TasksWithoutHandler, lease::LeasedTask, settlement::{SettlementRequest, SettlementResult, LeaseRecoveryReport}};
 /// use std::time::Duration;
 /// struct Queue;
 /// impl TaskQueue for Queue {
@@ -35,6 +35,8 @@ use thiserror::Error;
 ///         -> Result<SettlementResult, TaskProcessingError> { unimplemented!() }
 ///     async fn recover_expired(&self, _: usize)
 ///         -> Result<LeaseRecoveryReport, TaskProcessingError> { unimplemented!() }
+///     async fn without_handler(&self, _: &[TaskFormat], _: Duration)
+///         -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> { unimplemented!() }
 /// }
 /// ```
 pub trait TaskQueue: Send + Sync {
@@ -63,6 +65,26 @@ pub trait TaskQueue: Send + Sync {
     /// last attempt ([`LeaseExpired`](crate::worker::queue::settlement::TaskFailureCause::LeaseExpired)); the report
     /// counts both, after commit.
     fn recover_expired(&self, limit: usize) -> impl Future<Output = Result<LeaseRecoveryReport, TaskProcessingError>> + Send;
+    /// The pending tasks no handler of the caller takes, counted by format: those of a format other than `handled`
+    /// whose time came at least `waiting` ago. A task planned for later, a task in work and a failed one are not
+    /// counted. The pause keeps out a task that another process, with the handler of its format, is about to claim.
+    /// Reads only: nothing is claimed or changed. The formats come in the order of their type and version.
+    fn without_handler(
+        &self,
+        handled: &[TaskFormat],
+        waiting: Duration,
+    ) -> impl Future<Output = Result<Vec<TasksWithoutHandler>, TaskProcessingError>> + Send;
+}
+
+/// The pending tasks of one format that wait for a handler the process does not have: what
+/// [`TaskQueue::without_handler`] counts and the task runtime warns about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TasksWithoutHandler {
+    pub format: TaskFormat,
+    /// How many tasks of the format wait.
+    pub tasks: u64,
+    /// How long the first of them has waited since its time came.
+    pub waiting: Duration,
 }
 
 /// A request the queue cannot express in its storage: a limit or a duration out of range.
@@ -74,6 +96,8 @@ pub enum QueueRequestError {
     InvalidLeaseDuration,
     #[error("retry delay is not representable")]
     InvalidRetryDelay,
+    #[error("waiting time is not representable")]
+    InvalidWaitingTime,
 }
 /// Why claiming, running or settling a task failed. A queue returns `InvalidRequest`, `InvalidDelivery` (data read
 /// back from storage that is not a valid task, a settlement or a failure) and `Unavailable`; the runtime adds `TimedOut` (a storage call longer than the storage timeout) and the executor

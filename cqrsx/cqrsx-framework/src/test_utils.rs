@@ -61,9 +61,10 @@ impl Cqrsx {
     }
 
     /// The task handlers of every module in one dispatcher, with their dependencies and the executors of every
-    /// aggregate type; `None` without a task type. A test hands it an attempt of its own making (a second delivery of
-    /// a task, an attempt number the queue would not give yet). The dispatcher claims nothing and settles nothing: the
-    /// row of the task in the outbox stays as it was.
+    /// aggregate type; `None` without a task type. Its `formats()` are the list a test of the samples of stored tasks
+    /// checks against (`assert_every_task_format_has_a_sample`). A test hands it an attempt of its own making (a second
+    /// delivery of a task, an attempt number the queue would not give yet). The dispatcher claims nothing and settles
+    /// nothing: the row of the task in the outbox stays as it was.
     pub fn dispatcher(&self) -> Option<&TaskDispatcher<BoxedTaskAdapter>> {
         self.dispatcher.as_deref()
     }
@@ -143,14 +144,26 @@ impl Cqrsx {
 #[cfg(test)]
 mod tests {
     use super::CatchUpError;
-    use crate::{Cqrsx, test_support::*};
+    use crate::{
+        Cqrsx,
+        module::Module,
+        setup::{Setup, SetupError},
+        test_support::*,
+    };
     use cqrsx_core::{
         command::causation::{COMMAND_ID, CORRELATION_ID},
         journal::repository::EventRepository,
         memory::task_queue::TaskStatus,
         projection::checkpoint::{CheckpointKey, CheckpointStore},
+        task::{Task, policy::TaskPolicy},
+        testing::stored::{TaskSample, assert_every_task_format_has_a_sample},
         view::repository::ViewRepository,
+        worker::{
+            TaskHandler, TaskResult,
+            context::{TaskCommand, TaskContext},
+        },
     };
+    use serde::{Deserialize, Serialize};
     use std::{sync::atomic::Ordering, time::Duration};
 
     fn statuses(cqrsx: &Cqrsx) -> Vec<(String, TaskStatus, i32)> {
@@ -373,5 +386,74 @@ mod tests {
             }
             other => panic!("expected a timeout, got {other:?}"),
         }
+    }
+
+    /// The receipt of a ticket: the one task of a module of its own.
+    #[derive(Debug, Serialize, Deserialize)]
+    struct IssueReceipt {
+        seat: String,
+    }
+
+    impl Task for IssueReceipt {
+        const TYPE: &'static str = "issue_receipt";
+        const VERSION: i32 = 1;
+    }
+
+    struct Receipts;
+
+    impl TaskHandler<IssueReceipt> for Receipts {
+        async fn handle(&self, _: IssueReceipt, _: &TaskContext, _: TaskCommand) -> TaskResult {
+            TaskResult::Done
+        }
+    }
+
+    fn receipts(_: &Setup) -> Result<Module, SetupError> {
+        Ok(Module::new("receipts").task(Receipts, TaskPolicy::default()))
+    }
+
+    const RECORD_TICKET: &str = r#"{"fan":"fox","seat":"B4"}"#;
+    const MAIL_TICKET: &str = r#"{"to":"fox","seat":"B4"}"#;
+    const ISSUE_RECEIPT: &str = r#"{"seat":"B4"}"#;
+
+    /// The formats of the dispatcher are the formats of the task handlers of every module: the list a test of the
+    /// samples of stored tasks checks against.
+    #[tokio::test]
+    async fn the_dispatcher_names_the_task_formats_of_every_module_for_the_samples() {
+        let cqrsx = memory_builder().module(wallets).module(receipts).build().await.unwrap();
+        let formats: Vec<String> = cqrsx
+            .dispatcher()
+            .unwrap()
+            .formats()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        for format in ["record_ticket v1", "mail_ticket v1", "issue_receipt v1"] {
+            assert!(
+                formats.iter().any(|actual| actual == format),
+                "{format} is not in {formats:?}"
+            );
+        }
+        assert_eq!(formats.len(), 3, "{formats:?}");
+        assert_every_task_format_has_a_sample(
+            cqrsx.dispatcher().unwrap().formats(),
+            &[
+                TaskSample::of::<RecordTicket>("record_ticket", 1, RECORD_TICKET),
+                TaskSample::of::<MailTicket>("mail_ticket", 1, MAIL_TICKET),
+                TaskSample::of::<IssueReceipt>("issue_receipt", 1, ISSUE_RECEIPT),
+            ],
+        );
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "no sample of the task format issue_receipt v1")]
+    async fn a_format_of_the_second_module_without_a_sample_is_named() {
+        let cqrsx = memory_builder().module(wallets).module(receipts).build().await.unwrap();
+        assert_every_task_format_has_a_sample(
+            cqrsx.dispatcher().unwrap().formats(),
+            &[
+                TaskSample::of::<RecordTicket>("record_ticket", 1, RECORD_TICKET),
+                TaskSample::of::<MailTicket>("mail_ticket", 1, MAIL_TICKET),
+            ],
+        );
     }
 }

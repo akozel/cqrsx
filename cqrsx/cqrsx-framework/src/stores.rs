@@ -36,7 +36,7 @@ use cqrsx_core::{
     task::format::TaskFormat,
     view::View,
     worker::queue::{
-        TaskProcessingError, TaskQueue,
+        TaskProcessingError, TaskQueue, TasksWithoutHandler,
         lease::LeasedTask,
         settlement::{LeaseRecoveryReport, SettlementRequest, SettlementResult},
     },
@@ -370,6 +370,19 @@ impl TaskQueue for JournalTaskQueue {
             Self::Memory(queue) => queue.recover_expired(limit).await,
             #[cfg(feature = "event-store-postgres")]
             Self::Postgres(queue) => queue.recover_expired(limit).await,
+        }
+    }
+
+    async fn without_handler(
+        &self,
+        handled: &[TaskFormat],
+        waiting: Duration,
+    ) -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> {
+        match self {
+            #[cfg(feature = "test-utils")]
+            Self::Memory(queue) => queue.without_handler(handled, waiting).await,
+            #[cfg(feature = "event-store-postgres")]
+            Self::Postgres(queue) => queue.without_handler(handled, waiting).await,
         }
     }
 }

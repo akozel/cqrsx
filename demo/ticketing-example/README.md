@@ -33,7 +33,7 @@ The back-end, from `back-end/`:
 | `src/shared/` | the ids and the venue, the mail service and its stand-in that logs, the HTTP error shape |
 | `src/main.rs` | the process: the modules over PostgreSQL and MongoDB, served over HTTP, or the check of the journal (`check-journal`) |
 | `src/journal_report.rs` | the report `check-journal` prints |
-| `tests/` | the application in memory, one file per step of the documentation, and its HTTP API; `tests/release.rs` continues the history of release 1 in release 2 in memory, `tests/samples.rs` holds a sample of every stored format |
+| `tests/` | the application in memory, one file per step of the documentation, and its HTTP API; `tests/release.rs` continues the history of release 1 in release 2 in memory, `tests/samples.rs` holds a sample of every stored format of an event, a task and a snapshot |
 
 A module is a directory with its layers (`domain`, `application`, `presentation`) and a root file next to it, which
 registers what the module plugs into the framework. The tree reads as the business model: one file per command, event,
@@ -48,7 +48,7 @@ application as far as that step, in memory. The paths and the commands are those
 | Step | Adds | Read | Run |
 |---|---|---|---|
 | 1. Aggregate | commands, rules, events | `src/concert/domain/` | `cargo test --test aggregate` |
-| 2. An event changes | a second version of an event, the step from the first, the task of the version before, a sample of every stored format | `src/concert/domain/events/seat_booked/`, `tests/samples.rs`, `tests/release.rs`, `../db/` | `cargo test --test samples`, `cargo test --test release` |
+| 2. An event changes | a second version of an event, the step from the first, the task of the version before, a sample of every stored format of an event and of a task | `src/concert/domain/events/seat_booked/`, `tests/samples.rs`, `tests/release.rs`, `../db/` | `cargo test --test samples`, `cargo test --test release` |
 | 3. View | a document folded from the events | `src/concert/application/views/concert_hall.rs` | `cargo test --test view` |
 | 4. Tasks | what follows an event: a command to another aggregate, an e-mail with retries | `src/concert/application/reactions.rs`, `src/fan/` | `cargo test --test tasks` |
 | 5. Real stores | PostgreSQL, MongoDB, HTTP | `src/main.rs` | below |

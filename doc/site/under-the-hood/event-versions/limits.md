@@ -26,7 +26,7 @@ column is what notices when the application forgets it or gets it wrong.
 | The state's type or `apply` | a raised `STATE_VERSION` | the sample of the state |
 | A value type parses more strictly | not allowed: a value type may accept more values, never fewer | the check: old rows fail (`payload`) |
 | A view's shape or `apply` | a new name; a field next to the old one, then a rebuild; or a rebuild and `verify` | the view's failure, for a shape; nothing, for a meaning |
-| A task's payload | a new task version, with the old handler kept | nothing: a task without a handler waits in silence |
+| A task's payload | a new task version, with the old handler kept | the log, after a minute: a node warns about the tasks that wait for a handler it does not have |
 
 A new field with a default is safe only when code that ignores the field still decides right. For example, a
 `discount` that changes what a seat costs is not such a field.
@@ -55,4 +55,4 @@ Some changes are made with new events, never with a version:
   - An enum of events written by hand that lists no formats (`FORMATS`) has only the first half of a snapshot's
     format checked.
 
-Rules 19–25 of `.claude/rules/cqrsx-application.md`; guarantees G-40 to G-43 of `doc/guarantees.md`.
+Rules 19–25 of `.claude/rules/cqrsx-application.md`; guarantees G-40 to G-44 of `doc/guarantees.md`.

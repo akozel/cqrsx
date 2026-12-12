@@ -3,7 +3,7 @@ aside: false
 pageClass: wide
 ---
 
-# Commands
+# A command
 
 A **command** asks one [aggregate](/getting-started/aggregate/aggregate) for a change, in the words of
 [the business](/getting-started/example-app): book seat B4 for Fox. A command is a plain value that runs

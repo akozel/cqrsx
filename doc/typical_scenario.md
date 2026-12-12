@@ -106,7 +106,7 @@ A release that changes what the journal holds is one of two: a new version of an
 the journal gets the current version ([G-40](guarantees.md)); a build that does not know a stored format does not
 read it. The rules named below are those of the application rules. Before the release:
 
-1. samples of every stored format and the sample of every state pass (rule 22);
+1. samples of every stored format of an event and of a task, and the sample of every state, pass (rule 22);
 2. the new build reads the journal of production: `check_journals` reports no unreadable event, and no aggregate
    type that has long been written reports zero events (a renamed `Aggregate::TYPE` reads an empty journal)
    ([G-42](guarantees.md));
@@ -128,8 +128,8 @@ The release:
    Before that, a rollback is safe for the journal: the old build does not use a snapshot it cannot trust. Before
    a rollback also look at the outbox
    ([tasks by format](../cqrsx/cqrsx-framework/README.md#tasks-by-format)): a task of a format the old build has no
-   handler for stays pending under it. A view the new build fed must be rebuilt; a view the new build gave a new name
-   left the old view as it was.
+   handler for stays pending under it, and the old build only warns about it in its log. A view the new build fed must
+   be rebuilt; a view the new build gave a new name left the old view as it was.
 
 After the release:
 
@@ -153,6 +153,7 @@ needs more is made by new events, never by a version:
 `TestFramework` (`cqrsx_core::testing`, feature `test-utils`) tests an aggregate's decisions; a framework over `InMemory`
 stores tests modules and their chains; `run_tasks()` runs due work and `catch_up()` waits for views (the framework's
 feature `test-utils`, in the application's `[dev-dependencies]`). A task context, a `TaskCommand` and
-`MemoryTaskQueue` permit focused task tests. Modules register one executor per aggregate and one owner per view name;
+`MemoryTaskQueue` permit focused task tests; `assert_every_task_format_has_a_sample` checks the JSON samples of the stored
+tasks against the formats of `Cqrsx::dispatcher()`. Modules register one executor per aggregate and one owner per view name;
 handlers must tolerate repeat delivery, while reactions must stay pure. The tests in
 [`tests/framework/scenario.rs`](../cqrsx/cqrsx-framework/tests/framework/scenario.rs) cover the full in-memory path.

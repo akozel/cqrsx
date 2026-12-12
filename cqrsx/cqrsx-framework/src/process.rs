@@ -23,7 +23,7 @@ use crate::{
 };
 use cqrsx_core::{
     mutex::lock,
-    worker::runtime::{TaskRuntimeError, prepare},
+    worker::runtime::{TaskRuntimeError, handler_check::run_handler_check, prepare},
 };
 use lifecycle::run_with_processors;
 use std::{fmt, future::Future, io, net::SocketAddr, pin::Pin, process::ExitCode, sync::Arc};
@@ -208,12 +208,14 @@ impl Cqrsx {
         }
     }
 
-    /// The task runtime over the framework's queue, prepared now and started by its first poll; without a task type, a
-    /// runtime with nothing to do until the stop.
+    /// The task runtime over the framework's queue, prepared now and started by its first poll. Without a task handler
+    /// no worker runs and nothing is claimed: until the stop the process only checks the queue for the tasks that wait
+    /// for a handler, as the runtime does for the formats it has none for.
     fn task_runtime(&self, shutdown: CancellationToken) -> TaskRuntimeRun {
         let Some(dispatcher) = self.dispatcher.clone() else {
+            let (queue, config) = (self.stores.task_queue(), self.settings.task_runtime().clone());
             return Box::pin(async move {
-                shutdown.cancelled().await;
+                run_handler_check(queue, config, shutdown).await;
                 Ok(())
             });
         };
@@ -236,11 +238,16 @@ mod tests {
     use crate::postgres::PostgresOpenError;
     use crate::{
         memory::InMemory,
-        settings::{Settings, SettingsError},
-        setup::SetupError,
+        module::Module,
+        settings::{ApplicationDefaults, Settings, SettingsError},
+        setup::{Setup, SetupError},
         test_support::*,
     };
-    use cqrsx_core::projection::checkpoint::CheckpointStore;
+    use cqrsx_core::{
+        memory::task_queue::{QueuedTask, TaskStatus},
+        projection::checkpoint::CheckpointStore,
+        task::policy::TaskPolicy,
+    };
     use std::{
         future::{pending, ready},
         time::Duration,
@@ -636,6 +643,78 @@ mod tests {
         assert!(!cqrsx.stopping().is_cancelled(), "nothing but the signal stops it");
         stop.send(()).unwrap();
         running.await.unwrap().unwrap();
+    }
+
+    /// What the task runtime of a process over `module` logs at `warn` once a booking's task of the type `waiting` has
+    /// waited for some checks, with a check every 20 ms. The runtime is polled here, not spawned as `run` spawns it, so
+    /// that the capture sees its lines.
+    async fn warned(module: fn(&Setup) -> Result<Module, SetupError>, waiting: &str) -> String {
+        const DEFAULTS: ApplicationDefaults = ApplicationDefaults::new("test", &[("OUTBOX_HANDLER_CHECK_MS", "20")]);
+        let settings = Settings::from_lookup("TEST", |_| None, &DEFAULTS).unwrap();
+        let cqrsx = Cqrsx::with_settings(settings)
+            .event_store(InMemory)
+            .module(module)
+            .build()
+            .await
+            .unwrap();
+        cqrsx
+            .execute::<Show>(&"s-1".into(), CommandId::generate(), book("A1", "fox"))
+            .await
+            .unwrap();
+        let stop = CancellationToken::new();
+        let (_, log) = cqrsx_fixtures::logs::capture_at(tracing::Level::WARN, || {}, async {
+            let stopping = async {
+                let pending = || {
+                    let tasks = cqrsx.outbox().unwrap().tasks();
+                    let waits =
+                        |task: &QueuedTask| task.status == TaskStatus::Pending && task.entry.task.format().task_type() == waiting;
+                    tasks.iter().any(waits)
+                };
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while !pending() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the task waits in the outbox");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                stop.cancel();
+            };
+            let (answer, ()) = tokio::join!(cqrsx.task_runtime(stop.clone()), stopping);
+            answer.unwrap();
+        })
+        .await;
+        log
+    }
+
+    /// The shows alone: their reaction plans `record_ticket`, and the process has no task handler at all.
+    fn shows_alone(_: &Setup) -> Result<Module, SetupError> {
+        Ok(Module::new("shows").aggregate::<Show>(()))
+    }
+
+    /// The wallets record the ticket, and no handler sends its e-mail.
+    fn wallets_without_mail(_: &Setup) -> Result<Module, SetupError> {
+        Ok(Module::new("shows_and_wallets")
+            .aggregate::<Show>(())
+            .aggregate::<Wallet>(())
+            .task(RecordInWallet, TaskPolicy::default()))
+    }
+
+    /// A process warns about the tasks its build cannot run: one without any task handler about every format that
+    /// waits, one with handlers about the format it has none for, and not about the format it runs.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_process_reports_the_tasks_that_wait_for_a_handler_it_does_not_have() {
+        let line = |task_type: &str| {
+            format!(
+                "tasks wait for a handler this process does not have component=\"task\" task_type={task_type} \
+                 task_version=1 tasks=1"
+            )
+        };
+        let log = warned(shows_alone, "record_ticket").await;
+        assert!(log.contains(&line("record_ticket")), "{log}");
+        let log = warned(wallets_without_mail, "mail_ticket").await;
+        assert!(log.contains(&line("mail_ticket")), "{log}");
+        assert!(!log.contains("task_type=record_ticket"), "the ticket was recorded: {log}");
     }
 
     /// `catch_up` took the processors: a `run` after it still runs the task runtime and lives until its signal, and the

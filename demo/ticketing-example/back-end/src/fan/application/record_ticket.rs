@@ -62,7 +62,7 @@ pub async fn record_ticket(task: RecordTicketV2, command: TaskCommand) -> TaskRe
 
 /// Records the ticket of a task of version 1: the price in whole euros becomes cents. It stays
 /// registered while the queue may hold a task of version 1 (pending, in work, or failed and to be
-/// requeued): a task of a version without a handler stays pending and nothing reports it.
+/// requeued): a task of a version without a handler stays pending, and the log only warns about it.
 #[task_handler]
 pub async fn record_ticket_v1(task: RecordTicketV1, command: TaskCommand) -> TaskResult {
     let RecordTicketV1 {

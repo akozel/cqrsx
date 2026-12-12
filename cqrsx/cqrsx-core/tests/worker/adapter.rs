@@ -153,6 +153,13 @@ impl TaskQueue for Queue {
     async fn recover_expired(&self, _: usize) -> Result<LeaseRecoveryReport, TaskProcessingError> {
         unreachable!()
     }
+    async fn without_handler(
+        &self,
+        _: &[cqrsx_core::task::format::TaskFormat],
+        _: std::time::Duration,
+    ) -> Result<Vec<cqrsx_core::worker::queue::TasksWithoutHandler>, TaskProcessingError> {
+        unreachable!()
+    }
 }
 struct Adapter;
 impl TaskAdapter for Adapter {

@@ -5,7 +5,7 @@ use crate::worker::{
     context::{TaskCommand, TaskContext},
     dispatcher::TaskDispatcher,
     queue::{
-        TaskProcessingError, TaskQueue,
+        TaskProcessingError, TaskQueue, TasksWithoutHandler,
         lease::{LeasedTask, TaskLease},
         settlement::{LeaseRecoveryReport, SettlementRequest, SettlementResult, TaskFailure, TaskFailureCause},
     },
@@ -69,6 +69,11 @@ pub(crate) struct Queue {
     pub(crate) claim_delay: Mutex<Duration>,
     /// Claims every incoming task of the format, whatever the limit: a queue that breaks the `TaskQueue` contract.
     pub(crate) claim_beyond_limit: AtomicBool,
+    /// What `without_handler` answers, and what it was asked: the handled formats and the pause.
+    pub(crate) without_handler: Mutex<Vec<TasksWithoutHandler>>,
+    pub(crate) handler_checks: Mutex<Vec<(Vec<TaskFormat>, Duration)>>,
+    pub(crate) handler_check_error: AtomicBool,
+    pub(crate) hang_handler_check: AtomicBool,
 }
 
 impl TaskQueue for Queue {
@@ -139,6 +144,21 @@ impl TaskQueue for Queue {
             return Err(TaskProcessingError::Unavailable);
         }
         Ok(LeaseRecoveryReport::default())
+    }
+
+    async fn without_handler(
+        &self,
+        handled: &[TaskFormat],
+        waiting: Duration,
+    ) -> Result<Vec<TasksWithoutHandler>, TaskProcessingError> {
+        self.handler_checks.lock().unwrap().push((handled.to_vec(), waiting));
+        if self.hang_handler_check.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        if self.handler_check_error.load(Ordering::SeqCst) {
+            return Err(TaskProcessingError::Unavailable);
+        }
+        Ok(self.without_handler.lock().unwrap().clone())
     }
 }
 

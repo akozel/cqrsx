@@ -56,6 +56,6 @@ The release: stop the old nodes, then start the new ones. Rebuild and verify the
 the handlers of old task versions.
 
 A rollback: run the check of the old build first. Look at the queue of tasks too. A task of a version the old build
-has no handler for stays pending, and nothing reports it.
+has no handler for stays pending: the old build warns about it in its log, and nothing runs it.
 
-Guarantees G-42 and G-43 of `doc/guarantees.md`.
+Guarantees G-42, G-43 and G-44 of `doc/guarantees.md`.

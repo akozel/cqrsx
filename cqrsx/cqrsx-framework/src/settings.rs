@@ -75,7 +75,7 @@ const PROJECTION_LAG_CAP: &str = "PROJECTION_LAG_CAP";
 const NODE_NAME: &str = "NODE_NAME";
 const HTTP_ADDR: &str = "HTTP_ADDR";
 /// The task runtime's own variables, read without the prefix and untrimmed (`TaskRuntimeConfig::from_lookup`).
-pub(crate) const OUTBOX: [&str; 9] = [
+pub(crate) const OUTBOX: [&str; 10] = [
     "OUTBOX_WORKER_CONCURRENCY",
     "OUTBOX_BUFFER_CAPACITY",
     "OUTBOX_BUFFER_REFILL_PERCENT",
@@ -85,6 +85,7 @@ pub(crate) const OUTBOX: [&str; 9] = [
     "OUTBOX_STORAGE_TIMEOUT_MS",
     "OUTBOX_WORKER_RESTART_LIMIT",
     "OUTBOX_WORKER_RESTART_WINDOW_MS",
+    "OUTBOX_HANDLER_CHECK_MS",
 ];
 
 /// The variables the framework reads, by their names after the prefix (`OUTBOX_*` as they are): those of the components
@@ -454,6 +455,10 @@ impl Settings {
             (
                 "OUTBOX_WORKER_RESTART_WINDOW_MS".to_owned(),
                 duration_text(worker.worker_restart_window()),
+            ),
+            (
+                "OUTBOX_HANDLER_CHECK_MS".to_owned(),
+                duration_text(worker.handler_check_interval()),
             ),
             ("outbox.lease_budget".to_owned(), lease_budget),
         ];

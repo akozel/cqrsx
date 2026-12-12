@@ -125,6 +125,13 @@ async fn consumers_free_capacity_during_claim_without_parallel_claims_or_overflo
         async fn recover_expired(&self, limit: usize) -> Result<LeaseRecoveryReport, TaskProcessingError> {
             self.inner.recover_expired(limit).await
         }
+        async fn without_handler(
+            &self,
+            handled: &[cqrsx_core::task::format::TaskFormat],
+            waiting: std::time::Duration,
+        ) -> Result<Vec<cqrsx_core::worker::queue::TasksWithoutHandler>, TaskProcessingError> {
+            self.inner.without_handler(handled, waiting).await
+        }
     }
     let queue = Arc::new(Queue::default());
     queue.incoming.lock().unwrap().extend((0..7).map(|_| claimed()));

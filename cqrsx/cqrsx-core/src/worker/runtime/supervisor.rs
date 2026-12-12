@@ -1,11 +1,12 @@
 //! Bounded admission and coordination of polling, worker exits and shutdown.
 use super::{poller::Poller, worker_pool::WorkerPool};
+use crate::task::format::TaskFormat;
 use crate::worker::{
     adapter::TaskAdapter,
     dispatcher::TaskDispatcher,
     executor::TaskExecutor,
     queue::{TaskQueue, lease::LeasedTask},
-    runtime::{TaskRuntimeError, worker_pool_config::TaskWorkerPoolConfig},
+    runtime::{TaskRuntimeError, handler_check::check_handlers, worker_pool_config::TaskWorkerPoolConfig},
 };
 use async_channel::Sender;
 use std::{collections::VecDeque, sync::Arc};
@@ -21,6 +22,11 @@ use uuid::Uuid;
 const RECOVERY_BATCH_LIMIT: usize = 32;
 /// One producer claims once fewer deliveries than the refill level wait, up to the free capacity of the
 /// bounded channel; at most C deliveries run and Q wait.
+/// Beside the producer, at its start and then every
+/// [`handler_check_interval`](TaskWorkerPoolConfig::handler_check_interval), the runtime asks the queue for the pending
+/// tasks of the formats it never claims, due for at least that interval, and logs a `warn` for each format
+/// ([`handler_check`](crate::worker::runtime::handler_check)): a task whose handler a release removed, or whose format
+/// only a newer release handles, does not wait unseen.
 /// Every worker shares the one dispatcher, and a worker restarted after it died (a panic outside every handler, e.g. in
 /// an executor of one's own: the executor catches a handler's panic) gets it again. Workers that die
 /// [`worker_restart_limit`](TaskWorkerPoolConfig::worker_restart_limit) times within the window stop the runtime as a
@@ -63,6 +69,28 @@ pub(super) async fn run_prepared<Q: TaskQueue + 'static, E: TaskExecutor + 'stat
     }
     let (queue, executor) = context.into_parts();
     let formats = dispatcher.formats().to_vec();
+    // Beside the producer, never in its loop: a slow check delays no claim, recovery or restart. The producer cancels
+    // `shutdown` when it ends, which ends the check.
+    let check = check_handlers(
+        queue.clone(),
+        formats.clone(),
+        executor.storage_timeout(),
+        config.handler_check_interval(),
+        shutdown.clone(),
+    );
+    let (result, ()) = tokio::join!(produce(queue, executor, formats, config, dispatcher, shutdown), check);
+    result
+}
+
+/// The producer and its workers, until `shutdown` or the restart limit; it cancels `shutdown` before it drains.
+async fn produce<Q: TaskQueue + 'static, E: TaskExecutor + 'static, A: TaskAdapter + 'static>(
+    queue: Arc<Q>,
+    executor: Arc<E>,
+    formats: Vec<TaskFormat>,
+    config: TaskWorkerPoolConfig,
+    dispatcher: Arc<TaskDispatcher<A>>,
+    shutdown: CancellationToken,
+) -> Result<(), TaskRuntimeError> {
     let mut poller = Poller::new(queue, formats, executor.storage_timeout());
     let owner = Uuid::new_v4().to_string();
     let (sender, receiver) = async_channel::bounded(config.buffer_capacity());
@@ -208,7 +236,7 @@ fn admit(sender: &Sender<LeasedTask>, tasks: Vec<LeasedTask>, limit: usize) {
 mod tests {
     use super::*;
 
-    use crate::worker::{executor::default_executor::DefaultTaskExecutor, test_support::*};
+    use crate::worker::{executor::default_executor::DefaultTaskExecutor, queue::TasksWithoutHandler, test_support::*};
     use std::{sync::atomic::Ordering, time::Duration};
     async fn wait_until(condition: impl Fn() -> bool) {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -371,6 +399,132 @@ mod tests {
             log.contains("component=\"task\" operation=\"claim\"") && log.contains("task claim failed"),
             "{log}"
         );
+    }
+
+    /// The producer warns about the tasks of a format it has no handler for, at its start and at every interval of the
+    /// check, with the format and the counts alone; a format name that is not a plain identifier is not printed.
+    #[tokio::test]
+    async fn tasks_without_a_handler_are_reported_at_the_start_and_at_every_interval() {
+        let queue = Arc::new(Queue::default());
+        queue.without_handler.lock().unwrap().extend([
+            TasksWithoutHandler {
+                format: TaskFormat::try_new("record_ticket", 1).unwrap(),
+                tasks: 3,
+                waiting: Duration::from_secs(90),
+            },
+            TasksWithoutHandler {
+                format: TaskFormat::try_new("secret\nalice@example.com", 2).unwrap(),
+                tasks: 1,
+                waiting: Duration::from_millis(1_999),
+            },
+        ]);
+        let stop = CancellationToken::new();
+        let config = TaskWorkerPoolConfig::builder()
+            .handler_check_interval(Duration::from_millis(2))
+            .build()
+            .unwrap();
+        let (_, log) = crate::diagnostics::test_support::capture_at(tracing::Level::WARN, async {
+            let stopping = async {
+                wait_until(|| queue.handler_checks.lock().unwrap().len() > 2).await;
+                stop.cancel();
+            };
+            let (result, ()) = tokio::join!(
+                super::run(
+                    queue.clone(),
+                    Arc::new(DefaultTaskExecutor::new(
+                        queue.clone(),
+                        crate::worker::queue::storage_config::TaskStorageConfig::default()
+                    )),
+                    TaskDispatcher::try_new(vec![adapter()]).unwrap(),
+                    config,
+                    stop.clone()
+                ),
+                stopping
+            );
+            result.unwrap();
+        })
+        .await;
+        assert_eq!(
+            queue.handler_checks.lock().unwrap()[0],
+            (vec![format()], Duration::from_millis(2)),
+            "the formats of the dispatcher and the interval of the check"
+        );
+        let known = "WARN cqrsx_core::diagnostics: tasks wait for a handler this process does not have \
+                     component=\"task\" task_type=record_ticket task_version=1 tasks=3 waiting_seconds=90";
+        assert!(log.matches(known).count() >= 2, "{log}");
+        assert!(
+            log.contains("task_type=unknown task_version=2 tasks=1 waiting_seconds=1"),
+            "{log}"
+        );
+        assert!(!log.contains("alice"), "{log}");
+    }
+
+    /// A check that fails is logged as a line of the task runtime with its operation, and the runtime goes on to the next.
+    #[tokio::test]
+    async fn a_failed_check_of_the_tasks_without_a_handler_is_logged_and_repeated() {
+        let queue = Arc::new(Queue::default());
+        queue.handler_check_error.store(true, Ordering::SeqCst);
+        let stop = CancellationToken::new();
+        let config = TaskWorkerPoolConfig::builder()
+            .handler_check_interval(Duration::from_millis(2))
+            .build()
+            .unwrap();
+        let (_, log) = crate::diagnostics::test_support::capture(async {
+            let stopping = async {
+                wait_until(|| queue.handler_checks.lock().unwrap().len() > 1).await;
+                stop.cancel();
+            };
+            let (result, ()) = tokio::join!(
+                super::run(
+                    queue.clone(),
+                    Arc::new(DefaultTaskExecutor::new(
+                        queue.clone(),
+                        crate::worker::queue::storage_config::TaskStorageConfig::default()
+                    )),
+                    TaskDispatcher::try_new(vec![adapter()]).unwrap(),
+                    config,
+                    stop.clone()
+                ),
+                stopping
+            );
+            result.unwrap();
+        })
+        .await;
+        assert!(
+            log.contains("component=\"task\" operation=\"without_handler\"")
+                && log.contains("check of the tasks without a handler failed"),
+            "{log}"
+        );
+    }
+
+    /// The check runs beside the producer: while it waits for the queue the producer goes on claiming, and a stop ends
+    /// the runtime without waiting for the check.
+    #[tokio::test]
+    async fn a_check_that_waits_for_the_queue_delays_neither_the_claims_nor_the_stop() {
+        let queue = Arc::new(Queue::default());
+        queue.hang_handler_check.store(true, Ordering::SeqCst);
+        let stop = CancellationToken::new();
+        let stopping = async {
+            wait_until(|| !queue.handler_checks.lock().unwrap().is_empty()).await;
+            let claims = queue.requested.lock().unwrap().len();
+            wait_until(|| queue.requested.lock().unwrap().len() > claims + 2).await;
+            stop.cancel();
+        };
+        let (result, ()) = tokio::join!(
+            super::run(
+                queue.clone(),
+                Arc::new(DefaultTaskExecutor::new(
+                    queue.clone(),
+                    crate::worker::queue::storage_config::TaskStorageConfig::default()
+                )),
+                TaskDispatcher::try_new(vec![adapter()]).unwrap(),
+                worker_config(1, 1, Duration::from_millis(2)),
+                stop.clone()
+            ),
+            stopping
+        );
+        result.unwrap();
+        assert_eq!(queue.handler_checks.lock().unwrap().len(), 1);
     }
 
     /// A batch that does not fit the channel (a broken invariant of the single producer) is dropped with an error, not a

@@ -138,6 +138,13 @@ impl TaskQueue for Queue {
         }
         Ok(LeaseRecoveryReport::default())
     }
+    async fn without_handler(
+        &self,
+        _: &[cqrsx_core::task::format::TaskFormat],
+        _: std::time::Duration,
+    ) -> Result<Vec<cqrsx_core::worker::queue::TasksWithoutHandler>, TaskProcessingError> {
+        Ok(Vec::new())
+    }
 }
 
 pub(crate) struct Adapter {

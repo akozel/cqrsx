@@ -55,4 +55,4 @@ requeued.
   doubles with every failure, from 0.5 s up to 10 s. The count of failures is kept in the row of the view's
   checkpoint, so two old nodes that pass the view between them do not start again from 0.5 s.
 
-Guarantees G-23, G-24 and G-43 of `doc/guarantees.md`.
+Guarantees G-23, G-24, G-43 and G-44 of `doc/guarantees.md`.

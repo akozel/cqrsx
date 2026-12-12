@@ -11,10 +11,15 @@ use cqrsx_core::{
     },
     journal::{AggregateStore, repository::EventRepository, snapshot::SerializedSnapshot, store::EventSourcedStore},
     memory::event_repository::MemoryEventRepository,
+    task::task,
     testing::{
         command_executor::TestCommandExecutor,
-        stored::{assert_every_format_has_a_sample, assert_state_sample, stored_event, stored_history},
+        stored::{
+            TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_state_sample,
+            stored_event, stored_history, stored_task,
+        },
     },
+    worker::{TaskResult, handlers::TaskHandlers, task_handler},
 };
 use serde::{Deserialize, Serialize};
 use std::{convert::Infallible, num::NonZeroUsize};
@@ -138,5 +143,55 @@ fn a_step_that_reads_the_envelope_is_checked_on_a_stored_row() {
             at: closed_at,
             shift: Some("night".into()),
         })
+    );
+}
+
+/// The first release of a task: the price is in euros.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[task(name = "refund", version = 1)]
+struct RefundV1 {
+    price: u32,
+}
+
+/// The second release of the same task: the amount is in cents.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[task(name = "refund", version = 2)]
+struct RefundV2 {
+    cents: u32,
+}
+
+impl From<RefundV1> for RefundV2 {
+    fn from(v1: RefundV1) -> Self {
+        Self { cents: v1.price * 100 }
+    }
+}
+
+#[task_handler]
+async fn refund_v1(_: RefundV1) -> TaskResult {
+    TaskResult::done()
+}
+
+#[task_handler]
+async fn refund_v2(_: RefundV2) -> TaskResult {
+    TaskResult::done()
+}
+
+const REFUND_V1: &str = r#"{"price":80}"#;
+const REFUND_V2: &str = r#"{"cents":8000}"#;
+
+#[test]
+fn the_samples_of_both_versions_of_a_task_fit_its_handlers_and_read_as_the_same_task() {
+    let dispatcher = TaskHandlers::new().handler(refund_v1).handler(refund_v2).build().unwrap();
+    assert_every_task_format_has_a_sample(
+        dispatcher.formats(),
+        &[
+            TaskSample::of::<RefundV1>("refund", 1, REFUND_V1),
+            TaskSample::of::<RefundV2>("refund", 2, REFUND_V2),
+        ],
+    );
+    // The meaning of the step: 80 euros are 8000 cents.
+    assert_eq!(
+        RefundV2::from(stored_task::<RefundV1>("refund", 1, REFUND_V1).unwrap()),
+        stored_task::<RefundV2>("refund", 2, REFUND_V2).unwrap(),
     );
 }

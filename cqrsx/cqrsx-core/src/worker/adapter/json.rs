@@ -1,6 +1,6 @@
 //! Checked format registration and decoding for one versioned task operation.
 
-use crate::task::{Task, format::TaskFormat};
+use crate::task::{Task, attempt::TaskDecodeError, format::TaskFormat};
 use crate::worker::{
     TaskHandler, TaskResult,
     adapter::TaskAdapter,
@@ -16,7 +16,8 @@ use std::{fmt, marker::PhantomData};
 /// and deserialize successfully before the operation is called. Structural
 /// failures fail the task, with sanitized expected type/version diagnostics;
 /// payloads, metadata, actual arbitrary type names and serde errors are omitted.
-/// Decoding reads the JSON payload in place, without a copy. Unknown field handling follows `T`'s serde settings.
+/// The delivery is read by [`TaskAttempt::decode`](crate::task::attempt::TaskAttempt::decode), in place, without a
+/// copy; unknown field handling follows `T`'s serde settings.
 /// Business results pass unchanged.
 ///
 /// One handler serves every delivery and every worker; its dependencies are the
@@ -75,13 +76,12 @@ where
     }
 
     async fn invoke(&self, ctx: &TaskContext, command: TaskCommand) -> TaskResult {
-        let delivery = ctx.attempt();
-        if delivery.format() != &self.format {
-            return TaskResult::fail(format!("unsupported task format for {}", self.safe_format()));
-        }
-        match T::deserialize(delivery.payload()) {
+        match ctx.attempt().decode::<T>() {
             Ok(payload) => self.handler.handle(payload, ctx, command).await,
-            Err(_) => TaskResult::fail(format!("invalid {} task payload", self.safe_format())),
+            Err(TaskDecodeError::OtherFormat { .. }) => {
+                TaskResult::fail(format!("unsupported task format for {}", self.safe_format()))
+            }
+            Err(TaskDecodeError::Payload { .. }) => TaskResult::fail(format!("invalid {} task payload", self.safe_format())),
         }
     }
 }

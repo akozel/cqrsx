@@ -68,7 +68,10 @@ export default defineConfig({
           { text: 'Example app: a box office', link: '/getting-started/example-app' },
           { text: '<span class="sidebar-bookmark">Model before code</span>', link: '/getting-started/model' },
           { text: 'Aggregates', link: '/getting-started/aggregate/aggregate' },
-          { text: 'Commands', link: '/getting-started/commands/command' },
+          chapter('Commands', 'getting-started/commands', [
+            ['A command', 'command'],
+            ['A command changes', 'changes'],
+          ]),
           chapter('Events', 'getting-started/events', [
             ['An event', 'event'],
             ['An event changes', 'versions'],

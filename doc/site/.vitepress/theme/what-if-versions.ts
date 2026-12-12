@@ -432,11 +432,11 @@ export const VERSION_SCENES = {
       {
         name: 'A TASK',
         outcome:
-          '<strong>Each version of a task waits for a node with its handler.</strong> Nothing reports a task that no node can take.',
+          '<strong>Each version of a task waits for a node with its handler.</strong> A node warns in its log about the tasks that wait for a handler it does not have.',
         steps: [
           say(2, 1, 'task', 'record_ticket · 2', '<strong>The task is written with the event</strong>, in its own version 2: it carries cents.'),
           say(0, 1, 'task', 'claim record_ticket · 1', '<strong>A worker claims only the formats it has handlers for</strong>: release 1 has version 1.'),
-          act(1, 'wait', 'v2 stays pending', '<strong>The task of version 2 waits</strong>, pending, for as long as only release 1 runs.'),
+          act(1, 'wait', 'v2 stays pending', '<strong>The task of version 2 waits</strong>, pending, for as long as only release 1 runs. After a minute release 1 warns about it in its log.'),
           say(2, 1, 'task', 'claim · 1 and 2', '<strong>Release 2 keeps the handler of version 1</strong> while the queue may hold such a task.'),
           act(2, 'task', 'ticket: 12 000 cents', '<strong>Release 2 runs both versions</strong>, each by its handler. A task of version 1 for seat A2 carries 120 euros; its handler records a ticket of 12 000 cents.'),
         ],

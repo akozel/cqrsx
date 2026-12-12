@@ -45,6 +45,13 @@ impl TaskQueue for LostReplyQueue {
     ) -> Result<cqrsx_core::worker::queue::settlement::LeaseRecoveryReport, TaskProcessingError> {
         self.inner.recover_expired(limit).await
     }
+    async fn without_handler(
+        &self,
+        handled: &[cqrsx_core::task::format::TaskFormat],
+        waiting: std::time::Duration,
+    ) -> Result<Vec<cqrsx_core::worker::queue::TasksWithoutHandler>, TaskProcessingError> {
+        self.inner.without_handler(handled, waiting).await
+    }
 }
 
 #[tokio::test]

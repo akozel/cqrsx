@@ -83,7 +83,10 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
 22. Every stored format has a sample of its JSON in the tests (`assert_every_format_has_a_sample`), added in the
     release that adds the version; a test of a use case that starts from an old history stores a snapshot with it.
     The state of every aggregate has a sample of its snapshot (`assert_state_sample`): a changed sample means a
-    raised `STATE_VERSION`.
+    raised `STATE_VERSION`. Every format of a task a handler is registered for has a sample of its JSON too
+    (`assert_every_task_format_has_a_sample`, over the formats of the framework's dispatcher), added in the release
+    that adds the version. The structure of an existing version of a task is not edited in place: a renamed or
+    retyped field is a new version.
 23. The aggregate raises `STATE_VERSION` whenever the state may differ for the same events: the type of the state
     changes (a field added, removed, renamed or retyped, with a default or without), `apply` changes, or a step of
     a chain is corrected. Snapshots of another version are not used.
@@ -99,7 +102,9 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     the old field.
 25. A task that carries a value of a changed event gets a new version, and the handler of the old version stays
     registered while the outbox holds a task of that version that may still run (pending, in work, or failed and
-    to be requeued): a task of a format without a handler stays pending and nothing reports it.
+    to be requeued): a task of a format without a handler stays pending, and nothing runs it. The task runtime
+    only warns about it in the log (`tasks wait for a handler this process does not have`). The sample of the
+    version stays as long as its handler does (rule 22).
 
 ## Presentation
 

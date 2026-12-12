@@ -10,12 +10,17 @@
 //! task queue [`MemoryTaskQueue`](crate::memory::task_queue::MemoryTaskQueue), and the framework in memory
 //! (`cqrsx_framework::Cqrsx` with `event_store(InMemory)`) assembles all of them.
 //!
-//! The samples of what the journal stores are written as a row keeps them, a type, a version and a payload, and checked
-//! without a store: [`stored::stored_event`] reads one through the chain of versions as every reader of the journal does,
-//! [`stored::assert_every_format_has_a_sample`] demands a decoding sample of every format the events list and of no other,
+//! The samples of what the journal and the queue store are written as a row keeps them, a type, a version and a payload,
+//! and checked without a store: [`stored::stored_event`] reads one through the chain of versions as every reader of the
+//! journal does, [`stored::assert_every_format_has_a_sample`] demands a decoding sample of every format the events list and
+//! of no other,
 //! [`stored::stored_history`] makes the rows of an aggregate's journal of them (for a journal in memory, beside the snapshot
 //! of an older release), and [`stored::assert_state_sample`] checks that the events of such a history fold into the state a
-//! snapshot sample holds, which reads back as it was written.
+//! snapshot sample holds, which reads back as it was written. A task has no chain of versions, every format is read by a
+//! type of its own: [`stored::stored_task`] reads a sample as that type, by the decoder every task handler's adapter uses,
+//! and [`stored::assert_every_task_format_has_a_sample`] demands, of the formats the handlers are registered for
+//! (`TaskDispatcher::formats`), a [`stored::TaskSample`] of each and of no other, which decodes and reads back, written
+//! again, as the same JSON.
 //!
 //! ```
 //! # use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Events, event}};
@@ -62,10 +67,34 @@
 //! #         Ok(ConcertEvent::SeatBooked(SeatBooked { seat: "B4".into(), price_cents: 8000 }))
 //! #     }
 //! # }
-//! use cqrsx_core::testing::stored::{assert_every_format_has_a_sample, assert_state_sample, stored_event};
+//! # use cqrsx_core::task::task;
+//! # #[derive(Debug, PartialEq, Serialize, Deserialize)]
+//! # #[task(name = "refund", version = 1)]
+//! # struct RefundV1 {
+//! #     price: u32,
+//! # }
+//! # #[derive(Debug, PartialEq, Serialize, Deserialize)]
+//! # #[task(name = "refund", version = 2)]
+//! # struct RefundV2 {
+//! #     cents: u32,
+//! # }
+//! # impl From<RefundV1> for RefundV2 {
+//! #     fn from(v1: RefundV1) -> Self {
+//! #         Self { cents: v1.price * 100 }
+//! #     }
+//! # }
+//! use cqrsx_core::{
+//!     task::format::TaskFormat,
+//!     testing::stored::{
+//!         TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_state_sample, stored_event,
+//!         stored_task,
+//!     },
+//! };
 //!
 //! const SEAT_BOOKED_V1: &str = r#"{"seat":"B4","price":80}"#;
 //! const SEAT_BOOKED_V2: &str = r#"{"seat":"B4","price_cents":8000}"#;
+//! const REFUND_V1: &str = r#"{"price":80}"#;
+//! const REFUND_V2: &str = r#"{"cents":8000}"#;
 //!
 //! // Every format of the events has a sample, and every sample decodes.
 //! assert_every_format_has_a_sample::<ConcertEvent>(&[("SeatBooked", 1, SEAT_BOOKED_V1), ("SeatBooked", 2, SEAT_BOOKED_V2)]);
@@ -76,6 +105,16 @@
 //! );
 //! // The state a snapshot holds is what the stored events fold into.
 //! assert_state_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"booked":{"B4":8000}}"#);
+//! // Every format a task handler is registered for has a sample that reads and reads back as it was written.
+//! assert_every_task_format_has_a_sample(
+//!     &[TaskFormat::of::<RefundV1>(), TaskFormat::of::<RefundV2>()],
+//!     &[TaskSample::of::<RefundV1>("refund", 1, REFUND_V1), TaskSample::of::<RefundV2>("refund", 2, REFUND_V2)],
+//! );
+//! // A task has no chain of versions: the meaning of the step is a test of its own.
+//! assert_eq!(
+//!     RefundV2::from(stored_task::<RefundV1>("refund", 1, REFUND_V1).unwrap()),
+//!     stored_task::<RefundV2>("refund", 2, REFUND_V2).unwrap(),
+//! );
 //! ```
 //!
 //! A failed check is a panic (rule 8 of `.claude/rules/rust-style.md`): the tools say so in `# Panics`.

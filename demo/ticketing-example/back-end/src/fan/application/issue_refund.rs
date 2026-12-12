@@ -87,8 +87,8 @@ pub async fn issue_refund(task: IssueRefundV2, mail: &Mailer) -> TaskResult {
 
 /// Sends the refund of a task of version 1: it becomes a task of version 2, so the e-mail is the
 /// one version 2 sends. It stays registered while the queue may hold a task of version 1 (pending,
-/// in work, or failed and to be requeued): a task of a version without a handler stays pending and
-/// nothing reports it.
+/// in work, or failed and to be requeued): a task of a version without a handler stays pending, and
+/// the log only warns about it.
 #[task_handler]
 pub async fn issue_refund_v1(task: IssueRefundV1, mail: &Mailer) -> TaskResult {
     send(task.into(), mail).await
