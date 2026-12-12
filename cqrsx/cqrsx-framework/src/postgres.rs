@@ -23,7 +23,8 @@
 //! [`TRANSACTIONAL_OUTBOX_SCHEMA`] and `PROJECTION_CHECKPOINTS_SCHEMA` (`sqlx::raw_sql(EVENT_STORE_SCHEMA)`). A view
 //! kept in PostgreSQL has a table of its own, created by the application in the shape
 //! `PostgresViewRepository::new` gives. A framework that opens its pools asks the database for these tables with their
-//! columns before it starts ([`PostgresOpenError::Schema`]). `sql/requeue-failed-outbox.sql`
+//! columns, and `events` for its unique index of the commands and its index of the formats, before it starts
+//! ([`PostgresOpenError::Schema`]). `sql/requeue-failed-outbox.sql`
 //! ([`REQUEUE_FAILED_OUTBOX_TASK`]) is an operator's statement, not a schema: it returns one failed task to the queue.
 //! The children hold what is not the module's contract: `settings` the settings of the pools and their plan, `open` the opening
 //! of the pools with the probe of the schema and the error of both, `stores` the framework's stores over PostgreSQL.

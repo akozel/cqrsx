@@ -7,6 +7,7 @@ use cqrsx_core::{
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
+        repository::StoredFormat,
         serialized_event::SerializedEvent,
         snapshot::SerializedSnapshot,
     },
@@ -173,6 +174,16 @@ impl PostgresEventRepository {
             .await
     }
 
+    /// The stored formats of `A` by the index of the formats, one probe per format. The database returns them in the
+    /// collation of its column; the port orders them by bytes, so they are sorted here.
+    pub(super) async fn read_stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+        let mut formats = self
+            .decode_rows(sqlx::query(&self.sql.stored_formats).bind(A::TYPE), decode_format_row)
+            .await?;
+        formats.sort_unstable();
+        Ok(formats)
+    }
+
     /// Runs `query` and decodes each row with `decode` as it arrives, in the order of the result: the rows are never
     /// held all at once, and the first row that does not decode ends the read with its error.
     async fn decode_rows<T>(
@@ -222,6 +233,13 @@ pub(super) fn decode_event_row(row: &PgRow) -> Result<SerializedEvent, PostgresR
         recorded_at: row.try_get::<DateTime<Utc>, _>("recorded_at").map_err(row_decode_error)?,
         payload: row.try_get("payload").map_err(row_decode_error)?,
         metadata: row.try_get("metadata").map_err(row_decode_error)?,
+    })
+}
+
+fn decode_format_row(row: &PgRow) -> Result<StoredFormat, PostgresRepositoryError> {
+    Ok(StoredFormat {
+        event_type: row.try_get("event_type").map_err(row_decode_error)?,
+        event_version: row.try_get("event_version").map_err(row_decode_error)?,
     })
 }
 

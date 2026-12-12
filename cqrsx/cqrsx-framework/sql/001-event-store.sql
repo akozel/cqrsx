@@ -23,6 +23,9 @@ CREATE INDEX IF NOT EXISTS events_feed_idx ON events (aggregate_type, tx, aggreg
 -- One event of an aggregate per command: the journal's guarantee, and the lookup of a command's event.
 CREATE UNIQUE INDEX IF NOT EXISTS events_command_idx ON events (aggregate_type, aggregate_id, command_id);
 
+-- The stored formats of an aggregate type: every format once, whatever the number of its events.
+CREATE INDEX IF NOT EXISTS events_format_idx ON events (aggregate_type, event_type, event_version);
+
 CREATE TABLE IF NOT EXISTS snapshots
 (
     aggregate_type   text                                 NOT NULL,

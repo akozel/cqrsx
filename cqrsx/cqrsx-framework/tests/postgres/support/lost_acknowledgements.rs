@@ -68,4 +68,8 @@ impl<R: EventRepository> EventRepository for LostAcknowledgements<R> {
     async fn aggregate_ids_after<A: Aggregate>(&self, after: &str, limit: usize) -> Result<Vec<String>, PersistenceError> {
         self.inner.aggregate_ids_after::<A>(after, limit).await
     }
+
+    async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+        self.inner.stored_formats::<A>().await
+    }
 }

@@ -464,7 +464,7 @@ pub(crate) mod tests {
         journal::{
             PersistenceError,
             feed::{FeedEntry, Position},
-            repository::EventRepository,
+            repository::{EventRepository, StoredFormat},
             serialized_event::SerializedEvent,
             snapshot::SerializedSnapshot,
         },
@@ -636,6 +636,9 @@ pub(crate) mod tests {
         }
         async fn aggregate_ids_after<A: Aggregate>(&self, _: &str, _: usize) -> Result<Vec<String>, PersistenceError> {
             panic!("the aggregate store never lists aggregates")
+        }
+        async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+            Ok(Vec::new())
         }
     }
 
@@ -1262,6 +1265,9 @@ pub(crate) mod tests {
             }
             async fn aggregate_ids_after<A: Aggregate>(&self, _: &str, _: usize) -> Result<Vec<String>, PersistenceError> {
                 panic!("the aggregate store never lists aggregates")
+            }
+            async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+                self.inner.stored_formats::<A>().await
             }
         }
 

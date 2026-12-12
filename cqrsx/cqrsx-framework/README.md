@@ -476,6 +476,14 @@ and not by its name (in any order; not partial, without an expression or include
 fails as the configuration, with the text `no unique index on (aggregate_type, aggregate_id, command_id)`. A unique
 index of one's own on `events` or `snapshots` turns its violations into the same retries and conflict.
 
+The index `events_format_idx` over `(aggregate_type, event_type, event_version)` gives the stored formats of an aggregate
+type (`EventRepository::stored_formats`): one visit of the index per format, whatever the number of events. At start the
+framework looks for a valid B-tree index over exactly `aggregate_type`, `event_type`, `event_version` in that order, all
+ascending and each in the collation of its column, by its columns and not by its name; without it the build fails as the
+configuration, with the text `no index on (aggregate_type, event_type, event_version)`. An index of another collation
+than its column does not count: PostgreSQL would not walk it for the formats and would sort the events of the type
+instead.
+
 ### Compressing large snapshots
 
 A snapshot larger than about 2 KB (the threshold of TOAST) is compressed by PostgreSQL on every write and decompressed

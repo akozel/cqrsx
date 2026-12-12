@@ -6,6 +6,8 @@ mod command_key;
 mod concurrency;
 #[path = "event_repository/feed.rs"]
 mod feed;
+#[path = "event_repository/formats.rs"]
+mod formats;
 #[path = "event_repository/history.rs"]
 mod history;
 #[path = "event_repository/persistence.rs"]

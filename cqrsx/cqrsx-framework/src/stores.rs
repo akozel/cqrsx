@@ -174,7 +174,8 @@ impl StoreChoice {
     /// now or taken from the application: in memory (a test), or in PostgreSQL with the views in PostgreSQL, in MongoDB or
     /// in memory ([`PostgresStores::open`]). The views' store, and with it the checkpoints, exists only when the builder
     /// chose one: a framework without views has none. What the framework opens it asks at once for what it will use, so
-    /// that a schema not applied fails here; stores the application hands over are its own and are not asked.
+    /// that a schema not applied or a journal without its indexes fails here; stores the application hands over are its
+    /// own and are not asked.
     #[cfg_attr(
         not(feature = "event-store-postgres"),
         expect(unused_variables, reason = "nothing to open or to ask in memory")

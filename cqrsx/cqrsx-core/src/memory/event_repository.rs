@@ -5,7 +5,7 @@ use crate::{
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
-        repository::EventRepository,
+        repository::{EventRepository, StoredFormat},
         serialized_event::SerializedEvent,
         snapshot::SerializedSnapshot,
     },
@@ -14,7 +14,7 @@ use crate::{
     task::NewTask,
 };
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::{sync::Semaphore, time::Instant};
@@ -70,6 +70,7 @@ struct Journal {
 /// non-empty `persist` takes the next [`Position`], shared by all its events, so `feed_after`, `head`
 /// and `aggregate_ids_after` behave like the journal of one PostgreSQL aggregate type. The snapshot is
 /// kept per aggregate (PostgreSQL keys it by `last_sequence` as well), which decides the same conflicts.
+/// `stored_formats` lists the formats of a type as PostgreSQL does, each once, in the same order.
 ///
 /// Clones share the journal, so a test can commit through one handle and read through another. The outbox rows keep
 /// the columns of their delivery, which `memory::task_queue::MemoryTaskQueue` claims and settles: the outbox and
@@ -416,6 +417,22 @@ impl EventRepository for MemoryEventRepository {
         ids.dedup();
         ids.truncate(limit);
         Ok(ids)
+    }
+    async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+        let journal = self.journal();
+        let formats: BTreeSet<(&str, i32)> = journal
+            .rows
+            .iter()
+            .filter(|row| row.event.aggregate_type == A::TYPE)
+            .map(|row| (row.event.event_type.as_str(), row.event.event_version))
+            .collect();
+        Ok(formats
+            .into_iter()
+            .map(|(event_type, event_version)| StoredFormat {
+                event_type: event_type.to_owned(),
+                event_version,
+            })
+            .collect())
     }
 }
 
@@ -947,5 +964,71 @@ mod tests {
         assert!(journal.outbox::<Counter>().is_empty(), "the outbox is per aggregate type");
         journal.persist::<Ledger>(&[delta("a", 3, 8)], None).await.unwrap();
         assert_eq!(entries(&journal).len(), 2, "a write without tasks publishes none");
+    }
+
+    fn typed(id: &str, sequence: usize, event_type: &str, event_version: i32) -> SerializedEvent {
+        SerializedEvent {
+            event_type: event_type.to_owned(),
+            event_version,
+            ..delta(id, sequence, 1)
+        }
+    }
+
+    fn format(event_type: &str, event_version: i32) -> StoredFormat {
+        StoredFormat {
+            event_type: event_type.to_owned(),
+            event_version,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_stored_formats_of_a_type_are_listed_once_each_in_the_order_of_type_and_version() {
+        let journal = MemoryEventRepository::default();
+        assert!(journal.stored_formats::<Ledger>().await.unwrap().is_empty());
+        let mut written = 0;
+        for (event_type, event_version) in [
+            ("seat_booked", 1),
+            ("seat", 10),
+            ("seat", 2),
+            ("Seat", 1),
+            ("seat", 2),
+            ("seat_booked", 1),
+            ("seat", 1),
+            ("seat", 3),
+        ] {
+            written += 1;
+            let id = format!("a{written}");
+            journal
+                .persist::<Ledger>(
+                    &[
+                        typed(&id, 1, event_type, event_version),
+                        typed(&id, 2, event_type, event_version),
+                    ],
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            journal.stored_formats::<Ledger>().await.unwrap(),
+            [
+                format("Seat", 1),
+                format("seat", 1),
+                format("seat", 2),
+                format("seat", 3),
+                format("seat", 10),
+                format("seat_booked", 1),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_stored_formats_of_another_aggregate_type_stay_invisible() {
+        let journal = MemoryEventRepository::default();
+        journal.persist::<Counter>(&[typed("z", 1, "seat", 1)], None).await.unwrap();
+        assert!(journal.stored_formats::<Ledger>().await.unwrap().is_empty());
+        journal.persist::<Ledger>(&[typed("a", 1, "seat", 4)], None).await.unwrap();
+        assert_eq!(journal.stored_formats::<Ledger>().await.unwrap(), [format("seat", 4)]);
+        assert_eq!(journal.stored_formats::<Counter>().await.unwrap(), [format("seat", 1)]);
     }
 }

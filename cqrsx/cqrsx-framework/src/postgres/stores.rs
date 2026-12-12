@@ -64,8 +64,8 @@ enum OpenedProjectionStore {
 impl PostgresStores {
     /// The stores `choice` names, over the pools and the client the application handed over or opened now, in the order of
     /// the plan (main, projection, history). What the framework opens it asks at once for what it will use: the tables of
-    /// the journal and the unique index of its commands, of the checkpoints and of each view of `views`, the database of
-    /// MongoDB; what the application hands over is its own and is not asked.
+    /// the journal, the unique index of its commands and the index of its formats, of the checkpoints and of each view of
+    /// `views`, the database of MongoDB; what the application hands over is its own and is not asked.
     pub(crate) async fn open(choice: StoreChoice, settings: &Settings, views: &[&'static str]) -> Result<Self, BuildError> {
         let pools = match choice.pools {
             Some(pools) => pools,

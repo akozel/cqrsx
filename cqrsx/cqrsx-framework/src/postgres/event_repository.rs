@@ -17,7 +17,7 @@ use cqrsx_core::{
     journal::{
         PersistenceError,
         feed::{FeedEntry, Position},
-        repository::EventRepository,
+        repository::{EventRepository, StoredFormat},
         serialized_event::SerializedEvent,
         snapshot::SerializedSnapshot,
     },
@@ -88,6 +88,10 @@ impl EventRepository for PostgresEventRepository {
 
     async fn aggregate_ids_after<A: Aggregate>(&self, after: &str, limit: usize) -> Result<Vec<String>, PersistenceError> {
         self.aggregate_ids_page::<A>(after, limit).await
+    }
+
+    async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+        self.read_stored_formats::<A>().await
     }
 }
 

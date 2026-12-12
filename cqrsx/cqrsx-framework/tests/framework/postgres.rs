@@ -777,6 +777,44 @@ async fn a_database_without_the_unique_index_of_the_commands_fails_the_build_as_
     database.close().await;
 }
 
+/// A database without the index of the stored formats fails the build as the configuration, naming the three columns;
+/// with the index under another name the build goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_database_without_the_index_of_the_formats_fails_the_build_as_the_configuration() {
+    let database = Database::new().await;
+    let outbox = Arc::new(Outbox::default());
+    let build = || {
+        framework(url(&database), "unused".into(), &outbox)
+            .projections(InMemory)
+            .build()
+    };
+    sqlx::raw_sql("DROP INDEX events_format_idx")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    let refused = build().await.err().unwrap();
+    assert!(
+        matches!(
+            refused,
+            BuildError::Postgres(PostgresOpenError::Schema { table: "events", .. })
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .to_string()
+            .contains("no index on (aggregate_type, event_type, event_version)"),
+        "{refused}"
+    );
+    assert_eq!(refused.cause(), FailureCause::Configuration);
+    sqlx::raw_sql("CREATE INDEX formats_of_events ON events (aggregate_type, event_type, event_version)")
+        .execute(&database.pool)
+        .await
+        .unwrap();
+    drop(build().await.unwrap());
+    database.close().await;
+}
+
 /// A database that refuses the password or does not exist, and a MongoDB that refuses the credentials, are the
 /// configuration, which a new start does not mend; a database that does not answer in time is a failure of the moment.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

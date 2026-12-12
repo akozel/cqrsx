@@ -6,7 +6,12 @@ use self::write_plan::WritePlan;
 use crate::postgres::event_repository::PostgresEventRepository;
 use cqrsx_core::{
     domain::{aggregate::Aggregate, command::CommandId},
-    journal::{PersistenceError, repository::EventRepository, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
+    journal::{
+        PersistenceError,
+        repository::{EventRepository, StoredFormat},
+        serialized_event::SerializedEvent,
+        snapshot::SerializedSnapshot,
+    },
     task::NewTask,
 };
 use sqlx::PgPool;
@@ -96,5 +101,9 @@ impl EventRepository for PostgresEventRepositoryWithOutbox {
 
     async fn aggregate_ids_after<A: Aggregate>(&self, after: &str, limit: usize) -> Result<Vec<String>, PersistenceError> {
         self.reader.aggregate_ids_after::<A>(after, limit).await
+    }
+
+    async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+        self.reader.stored_formats::<A>().await
     }
 }

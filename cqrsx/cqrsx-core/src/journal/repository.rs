@@ -10,9 +10,18 @@ use crate::{
 };
 use std::future::Future;
 
+/// A stored format of a journal: the type and the version some event of an aggregate type is stored under. It owns
+/// its name, which comes from the store. The order is the order of the type's name by bytes, then of the version.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct StoredFormat {
+    pub event_type: String,
+    pub event_version: i32,
+}
+
 /// The persistence behind an `EventSourcedStore`: the events and snapshots of every aggregate,
 /// written one commit per transaction, and the journal of an aggregate type read in commit order
-/// (`feed_after`, `head`, `aggregate_ids_after`; see `journal::feed`).
+/// (`feed_after`, `head`, `aggregate_ids_after`; see `journal::feed`), and the formats its events are stored under
+/// (`stored_formats`).
 pub trait EventRepository: Send + Sync {
     /// Every event of `aggregate_id`, in the order of its sequence.
     fn events<A: Aggregate>(
@@ -94,4 +103,10 @@ pub trait EventRepository: Send + Sync {
         after: &str,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<String>, PersistenceError>> + Send;
+
+    /// The stored formats of aggregate type `A`: the type and the version of its events, each format once however many
+    /// events have it, in the order of [`StoredFormat`]; empty for a type without events. It answers from what is
+    /// committed when the read begins. A store of production answers without reading the events, at a cost that follows
+    /// the number of formats, not of events; the journal in memory walks its rows.
+    fn stored_formats<A: Aggregate>(&self) -> impl Future<Output = Result<Vec<StoredFormat>, PersistenceError>> + Send;
 }

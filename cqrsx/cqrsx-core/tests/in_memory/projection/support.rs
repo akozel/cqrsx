@@ -12,7 +12,7 @@ use cqrsx_core::{
     journal::{
         AggregateStore, PersistenceError,
         feed::{FeedEntry, Position},
-        repository::EventRepository,
+        repository::{EventRepository, StoredFormat},
         serialized_event::SerializedEvent,
         snapshot::SerializedSnapshot,
         store::EventSourcedStore,
@@ -635,6 +635,10 @@ impl EventRepository for Journal {
     async fn aggregate_ids_after<A: Aggregate>(&self, after: &str, limit: usize) -> Result<Vec<String>, PersistenceError> {
         self.fault("ids").await?;
         self.inner.aggregate_ids_after::<A>(after, limit).await
+    }
+
+    async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+        self.inner.stored_formats::<A>().await
     }
 }
 

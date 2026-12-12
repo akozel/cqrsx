@@ -198,9 +198,57 @@ async fn probe_command_key(connection: &mut PgConnection) -> Result<(), Postgres
     )))
 }
 
+/// The columns of the index `events` must hold for its stored formats, in the order of the index.
+const FORMAT_INDEX_COLUMNS: &str = "aggregate_type, event_type, event_version";
+
+/// Whether `events` has a valid B-tree index over exactly the columns of [`FORMAT_INDEX_COLUMNS`] in that order, all
+/// ascending, without a predicate, an expression or an included column; found by its columns and not by its name. Each
+/// column of the index has the collation of its column of the table: the statement of the stored formats compares and
+/// orders in the collation of the table's column, and PostgreSQL does not walk an index of another collation for it (it
+/// sorts the events of the type at every format instead). That collation is deterministic: one that is not would
+/// merge formats the statement must tell apart.
+const FORMAT_INDEX_QUERY: &str = "SELECT EXISTS (
+  SELECT 1
+    FROM pg_index AS i
+    JOIN pg_class AS c ON c.oid = i.indexrelid
+    JOIN pg_am AS m ON m.oid = c.relam
+    WHERE i.indrelid = 'events'::regclass
+      AND m.amname = 'btree'
+      AND i.indisvalid
+      AND i.indpred IS NULL AND i.indexprs IS NULL
+      AND i.indnatts = 3 AND i.indnkeyatts = 3
+      AND (SELECT array_agg(a.attname::text ORDER BY k.place)
+             FROM unnest(i.indkey::int2[], i.indcollation::oid[]) WITH ORDINALITY AS k(attnum, sorted_by, place)
+             JOIN pg_attribute AS a
+               ON a.attrelid = i.indrelid AND a.attnum = k.attnum AND a.attcollation = k.sorted_by)
+          = ARRAY['aggregate_type', 'event_type', 'event_version']::text[]
+      AND i.indoption = '0 0 0'::int2vector
+      AND NOT EXISTS (SELECT 1
+                        FROM unnest(i.indcollation::oid[]) AS used(id)
+                        JOIN pg_collation AS l ON l.oid = used.id
+                        WHERE NOT l.collisdeterministic)
+)";
+
+/// Asks for the index over the columns of [`FORMAT_INDEX_COLUMNS`] on `events`, which the query of the stored formats
+/// jumps along.
+async fn probe_format_index(connection: &mut PgConnection) -> Result<(), PostgresOpenError> {
+    let schema = |source| PostgresOpenError::Schema { table: "events", source };
+    let found: bool = sqlx::query_scalar(FORMAT_INDEX_QUERY)
+        .fetch_one(connection)
+        .await
+        .map_err(schema)?;
+    if found {
+        return Ok(());
+    }
+    Err(schema(sqlx::Error::Configuration(
+        format!("no index on ({FORMAT_INDEX_COLUMNS})").into(),
+    )))
+}
+
 /// Asks the database at start for every table of `tables` with its columns, reading no row: a schema not applied, a
 /// table of a view not created or a column missing fails the build ([`PostgresOpenError::Schema`]) instead of every command,
-/// task and processor after the start. Of `events` it asks also for the unique index over a command of an aggregate.
+/// task and processor after the start. Of `events` it asks also for the unique index over a command of an aggregate and for
+/// the index of the stored formats.
 pub(super) async fn probe(pool: &PgPool, tables: &[(&'static str, &'static str)]) -> Result<(), PostgresOpenError> {
     // One connection for every table: a pool gives a connection back in the background, so a query per acquire could
     // open more connections than the plan's one.
@@ -215,6 +263,7 @@ pub(super) async fn probe(pool: &PgPool, tables: &[(&'static str, &'static str)]
             .map_err(|source| PostgresOpenError::Schema { table, source })?;
         if table == "events" {
             probe_command_key(&mut connection).await?;
+            probe_format_index(&mut connection).await?;
         }
     }
     Ok(())
@@ -496,6 +545,147 @@ mod tests {
         );
         assert!(!no_table.to_string().contains("no unique index"), "{no_table}");
         assert_eq!(no_table.cause(), FailureCause::Configuration);
+        database.close().await;
+    }
+
+    /// The check of the index of the formats, over a connection of `pool`.
+    async fn format_index(pool: &PgPool) -> Result<(), PostgresOpenError> {
+        let mut connection = pool.acquire().await.unwrap();
+        probe_format_index(&mut connection).await
+    }
+
+    /// The canonical schema creates the index of the formats, over its three columns in order, and the probe finds it.
+    #[tokio::test]
+    async fn the_canonical_schema_has_the_index_of_the_formats_and_the_probe_finds_it() {
+        let database = journal_database().await;
+        let columns: Vec<String> = sqlx::query_scalar(
+            "SELECT a.attname::text
+               FROM pg_index i
+               CROSS JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, place)
+               JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
+               WHERE i.indexrelid = 'events_format_idx'::regclass
+               ORDER BY k.place",
+        )
+        .fetch_all(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(columns, ["aggregate_type", "event_type", "event_version"]);
+        let definition: String = sqlx::query_scalar("SELECT indexdef FROM pg_indexes WHERE indexname = 'events_format_idx'")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert!(definition.contains("USING btree"), "{definition}");
+        format_index(&database.pool).await.unwrap();
+        probe(&database.pool, &JOURNAL_TABLES).await.unwrap();
+        database.close().await;
+    }
+
+    /// A journal without the index of the formats is refused by the probe of its tables, as the configuration, with the
+    /// three columns in the text.
+    #[tokio::test]
+    async fn the_probe_of_the_journal_fails_without_the_index_of_the_formats() {
+        use crate::process::FailureCause;
+        let database = journal_database().await;
+        sqlx::raw_sql("DROP INDEX events_format_idx")
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let missing = probe(&database.pool, &JOURNAL_TABLES).await.unwrap_err();
+        assert!(
+            matches!(missing, PostgresOpenError::Schema { table: "events", .. }),
+            "{missing:?}"
+        );
+        assert!(
+            missing
+                .to_string()
+                .ends_with("no index on (aggregate_type, event_type, event_version)"),
+            "{missing}"
+        );
+        assert_eq!(missing.cause(), FailureCause::Configuration);
+        database.close().await;
+    }
+
+    /// The index of the formats is found by its columns in their order: any name, the collation of its columns whatever
+    /// that is; nothing that only looks like it is accepted: another order, fewer or more columns, an included column, a
+    /// predicate, an expression, a descending column, another access method, a collation other than the column's (the
+    /// statement of the formats does not walk such an index), a collation that does not tell names apart, an index that
+    /// is not valid.
+    #[tokio::test]
+    async fn the_index_of_the_formats_is_found_by_its_columns_in_their_order_and_nothing_else_stands_in_for_it() {
+        use crate::process::FailureCause;
+        let database = journal_database().await;
+        let pool = &database.pool;
+        sqlx::raw_sql("DROP INDEX events_format_idx").execute(pool).await.unwrap();
+        sqlx::raw_sql("CREATE COLLATION ignore_case (provider = icu, locale = 'und-u-ks-level2', deterministic = false)")
+            .execute(pool)
+            .await
+            .unwrap();
+        let cases = [
+            ("(aggregate_type, event_type, event_version)", true),
+            ("(aggregate_type, event_type COLLATE \"C\", event_version)", false),
+            ("(aggregate_type COLLATE \"C\", event_type, event_version)", false),
+            ("(event_type, aggregate_type, event_version)", false),
+            ("(aggregate_type, event_type)", false),
+            ("(aggregate_type, event_type, event_version, sequence)", false),
+            ("(aggregate_type, event_type, event_version) INCLUDE (sequence)", false),
+            ("(aggregate_type, event_type, event_version) WHERE event_version > 1", false),
+            ("(aggregate_type, lower(event_type), event_version)", false),
+            ("(aggregate_type, event_type DESC, event_version)", false),
+            ("USING hash (event_type)", false),
+            ("(aggregate_type, event_type COLLATE ignore_case, event_version)", false),
+        ];
+        for (definition, found) in cases {
+            sqlx::raw_sql(&format!("CREATE INDEX v ON events {definition}"))
+                .execute(pool)
+                .await
+                .unwrap();
+            let result = format_index(pool).await;
+            if found {
+                result.unwrap_or_else(|error| panic!("{definition}: {error}"));
+            } else {
+                let error = result.expect_err(definition);
+                assert!(
+                    matches!(error, PostgresOpenError::Schema { table: "events", .. }),
+                    "{definition}: {error:?}"
+                );
+                assert!(
+                    error
+                        .to_string()
+                        .ends_with("no index on (aggregate_type, event_type, event_version)"),
+                    "{definition}: {error}"
+                );
+                assert_eq!(error.cause(), FailureCause::Configuration, "{definition}");
+            }
+            sqlx::raw_sql("DROP INDEX v").execute(pool).await.unwrap();
+        }
+        // The right columns, but an index the database does not use (a failed build leaves one so).
+        sqlx::raw_sql("CREATE INDEX v ON events (aggregate_type, event_type, event_version)")
+            .execute(pool)
+            .await
+            .unwrap();
+        format_index(pool).await.unwrap();
+        sqlx::raw_sql("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'v'::regclass")
+            .execute(pool)
+            .await
+            .unwrap();
+        format_index(pool).await.unwrap_err();
+        // A column declared with a collation of its own: the index of that collation is the one, of another is not.
+        sqlx::raw_sql(
+            "DROP INDEX v; \
+             ALTER TABLE events ALTER COLUMN event_type TYPE text COLLATE \"C\"; \
+             CREATE INDEX v ON events (aggregate_type, event_type, event_version)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        format_index(pool).await.unwrap();
+        sqlx::raw_sql(
+            "DROP INDEX v; CREATE INDEX v ON events (aggregate_type, event_type COLLATE \"en-US-x-icu\", event_version)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        format_index(pool).await.unwrap_err();
         database.close().await;
     }
 

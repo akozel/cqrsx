@@ -162,7 +162,7 @@ mod tests {
             command::{CommandId, Decide},
             event::{DecodeError, EventFormat, Events, Step, Stored, event},
         },
-        journal::{feed::FeedEntry, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
+        journal::{feed::FeedEntry, repository::StoredFormat, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
         memory::event_repository::MemoryEventRepository,
     };
     use chrono::Utc;
@@ -488,6 +488,9 @@ mod tests {
         }
         async fn aggregate_ids_after<A: Aggregate>(&self, _: &str, _: usize) -> Result<Vec<String>, PersistenceError> {
             panic!("the check of a journal lists no aggregates")
+        }
+        async fn stored_formats<A: Aggregate>(&self) -> Result<Vec<StoredFormat>, PersistenceError> {
+            self.inner.stored_formats::<A>().await
         }
     }
 
