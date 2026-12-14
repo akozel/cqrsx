@@ -9,8 +9,6 @@ A [view](/getting-started/views) is a copy made from the events, and release 1 w
 documents. A document lives **until it is computed again**. It does not say which code wrote it, so a view whose
 shape or meaning changes chooses how its old documents are replaced.
 
-<Lifetimes lit="computed" />
-
 ## What is free
 
 A **new view** is added as in Getting started. Its projection starts from the first event of the event store,

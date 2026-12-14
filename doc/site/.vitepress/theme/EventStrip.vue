@@ -4,6 +4,9 @@
 // things that belong to them: a snapshot, the load of a command, the tasks, the rules that decided. The events never
 // move: a slide changes which of them are written and what stands around them. The events are those of `metallica`
 // in the example's history (tests/release.rs) and of its walk-through (README).
+//
+// A scene with `rows` has no slides: its moments stand under the events as rows, all at once, each with a line of
+// words on the left and, under the events it speaks of, what it takes and what it reads.
 import { computed, ref } from 'vue'
 import OperationBar from './OperationBar.vue'
 
@@ -20,7 +23,9 @@ type Slide = {
   outcome?: { ok: boolean; text: string; detail?: string }
   note: string
 }
-type Scene = { cells: Cell[]; release2: number; aboveLabel?: string; belowLabel?: string; slides: Slide[] }
+// A moment of a scene without slides: its name, what happens in it, and its lanes of bands under the events.
+type Row = { title: string; says: string; lanes: Band[][] }
+type Scene = { cells: Cell[]; release2: number; aboveLabel?: string; belowLabel?: string; slides?: Slide[]; rows?: Row[] }
 
 const TONES: Record<Tone, string> = {
   grey: '#64748b',
@@ -43,28 +48,27 @@ const SCENES: Record<string, Scene> = {
       { id: '#13', sub: 'v2' },
     ],
     release2: 4,
-    aboveLabel: 'the snapshot',
-    belowLabel: 'the events a command reads to load the concert',
-    slides: [
+    rows: [
       {
-        button: 'RELEASE 1',
-        written: 4,
-        above: [{ from: 0, to: 2, text: 'state version 1', tone: 'indigo' }],
-        below: [{ from: 3, to: 3, text: '1 event', tone: 'grey' }],
-        note: '<b>A load of release 1</b> takes the snapshot saved after event #10 and reads the one event after it.',
+        title: 'Release 1',
+        says: 'A command takes the snapshot saved after event #10 and reads the one event after it.',
+        lanes: [
+          [{ from: 0, to: 2, text: 'snapshot · state version 1', tone: 'indigo' }],
+          [{ from: 3, to: 3, text: 'reads 1 event', tone: 'grey' }],
+        ],
       },
       {
-        button: 'RELEASE 2: THE FIRST COMMAND',
-        written: 5,
-        above: [{ from: 0, to: 2, text: 'state version 1', tone: 'indigo', off: 'not used' }],
-        below: [{ from: 0, to: 3, text: '11 events', tone: 'grey' }],
-        note: '<b>The first command of a concert after the release</b> reads the whole history, 11 events: other code computed the snapshot. The command writes event #12 and, with it, a snapshot of release 2.',
+        title: 'Release 2: the first command',
+        says: 'Other code computed the snapshot, so it is not used. The command reads the whole history, then writes event #12 and a snapshot of its own.',
+        lanes: [
+          [{ from: 0, to: 2, text: 'snapshot · state version 1', tone: 'indigo', off: 'not used' }],
+          [{ from: 0, to: 3, text: 'reads 11 events', tone: 'grey' }],
+        ],
       },
       {
-        button: 'RELEASE 2: THE NEXT COMMAND',
-        written: 6,
-        above: [{ from: 0, to: 4, text: 'state version 2', tone: 'indigo' }],
-        note: '<b>The next command</b> takes the new snapshot and reads no event at all. The change cost one full load per concert.',
+        title: 'Release 2: the next command',
+        says: 'It takes the new snapshot, reads no event at all and writes event #13.',
+        lanes: [[{ from: 0, to: 4, text: 'snapshot · state version 2', tone: 'indigo' }], []],
       },
     ],
   },
@@ -170,7 +174,7 @@ const SCENES: Record<string, Scene> = {
 const props = defineProps<{ scene: string }>()
 const scene = computed(() => SCENES[props.scene])
 const index = ref(0)
-const slide = computed(() => scene.value.slides[index.value])
+const slide = computed(() => (scene.value.slides ?? [])[index.value])
 const count = computed(() => scene.value.cells.length)
 
 const span = (from: number, to: number) => `${from + 1} / ${to + 2}`
@@ -178,8 +182,48 @@ const band = (b: Band) => ({ gridColumn: span(b.from, b.to), '--tone': TONES[b.t
 </script>
 
 <template>
-  <figure class="strip">
-    <OperationBar v-model="index" :operations="scene.slides.map((s) => s.button)" label="Release" />
+  <figure v-if="scene.rows" class="strip strip--rows">
+    <div class="strip__box">
+      <div class="strip__table" :style="{ '--n': count, '--at': scene.release2 / count }">
+        <i class="strip__line" />
+
+        <div class="strip__row strip__row--head">
+          <span class="strip__side" />
+          <div class="strip__grid">
+            <span class="strip__group" :style="{ gridColumn: span(0, scene.release2 - 1) }">written by release 1</span>
+            <span class="strip__group strip__group--2" :style="{ gridColumn: span(scene.release2, count - 1) }">by release 2</span>
+            <span
+              v-for="(cell, i) in scene.cells"
+              :key="cell.id"
+              class="strip__cell"
+              :class="{ 'is-new': i >= scene.release2, 'is-gap': cell.id === '…' }"
+              :style="{ gridColumn: span(i, i) }"
+            >
+              <b>{{ cell.id }}</b>
+              <span>{{ cell.sub }}</span>
+            </span>
+          </div>
+        </div>
+
+        <div v-for="row in scene.rows" :key="row.title" class="strip__row">
+          <p class="strip__side">
+            <b>{{ row.title }}</b>
+            <span>{{ row.says }}</span>
+          </p>
+          <div class="strip__grid">
+            <div v-for="(lane, l) in row.lanes" :key="l" class="strip__bands">
+              <span v-for="b in lane" :key="b.text" class="strip__band" :class="{ 'is-off': b.off }" :style="band(b)"
+                ><s v-if="b.off">{{ b.text }}</s><template v-else>{{ b.text }}</template><template v-if="b.off"> · {{ b.off }}</template></span
+              >
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </figure>
+
+  <figure v-else class="strip">
+    <OperationBar v-model="index" :operations="(scene.slides ?? []).map((s) => s.button)" label="Release" />
 
     <div class="strip__box">
       <div class="strip__grid" :style="{ '--n': count }">
@@ -207,7 +251,7 @@ const band = (b: Band) => ({ gridColumn: span(b.from, b.to), '--tone': TONES[b.t
         </span>
 
         <span v-if="scene.belowLabel" class="strip__label strip__label--below">{{ scene.belowLabel }}</span>
-        <div v-if="scene.belowLabel || scene.slides.some((s) => s.below)" class="strip__bands strip__bands--below">
+        <div v-if="scene.belowLabel || (scene.slides ?? []).some((s) => s.below)" class="strip__bands strip__bands--below">
           <span v-for="b in slide.below ?? []" :key="b.text + b.from" class="strip__band" :style="band(b)">{{ b.text }}</span>
         </div>
       </div>
@@ -394,6 +438,65 @@ const band = (b: Band) => ({ gridColumn: span(b.from, b.to), '--tone': TONES[b.t
 }
 .strip__note :deep(b) {
   color: var(--vp-c-text-1);
+}
+/* A scene without slides: a row per moment. The words of a row stand on the left, its bands under the events. */
+.strip--rows .strip__box {
+  margin-top: 0;
+}
+.strip__table {
+  position: relative;
+  --label: 270px;
+}
+.strip__table > .strip__line {
+  left: calc(var(--label) + (100% - var(--label)) * var(--at));
+}
+.strip__row {
+  display: grid;
+  grid-template-columns: var(--label) minmax(0, 1fr);
+  align-items: center;
+  padding: 9px 0;
+  border-top: 1px solid var(--vp-c-divider);
+}
+.strip__row--head {
+  padding-top: 0;
+  border-top: 0;
+}
+.strip--rows .strip__cell {
+  grid-row: 2;
+}
+.vp-doc .strip__side {
+  margin: 0;
+  padding-right: 16px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--vp-c-text-2);
+}
+.strip__side b {
+  display: block;
+  font-size: 14px;
+  color: var(--vp-c-text-1);
+}
+.strip--rows .strip__bands {
+  grid-row: auto;
+}
+/* A phone: the words of a row stand over its bands, and over the line of the release. */
+@container (max-width: 640px) {
+  .strip__table {
+    --label: 0px;
+  }
+  .strip__row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 6px;
+  }
+  .vp-doc .strip__side {
+    position: relative;
+    z-index: 1;
+    padding-right: 0;
+    background: var(--vp-c-bg-soft);
+  }
+  .strip__row--head .strip__side {
+    display: none;
+  }
 }
 @container (max-width: 480px) {
   .strip__cell b {

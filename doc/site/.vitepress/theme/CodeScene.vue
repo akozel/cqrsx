@@ -4,17 +4,9 @@
 // light blue and light orange in turn, so that two blocks side by side stay apart. Pointing at a block, or tapping it
 // on a phone, deepens its colour and shows below the code why it is marked.
 import { computed, onMounted, ref, watch } from 'vue'
+import { shownPath } from './scene-path'
 
 const props = defineProps<{ file: string; steps: { tone?: string; note: string }[] }>()
-
-// The path shown over the code. A file of the example is named from the example's own root, the sources from `src`:
-// `/concert/domain/events/seat_booked.rs`, `/tests/samples.rs`; a file of the library keeps its path in the repository.
-const EXAMPLE = 'demo/ticketing-example/back-end'
-const shownPath = computed(() => {
-  if (props.file.startsWith(`${EXAMPLE}/src/`)) return props.file.slice(`${EXAMPLE}/src`.length)
-  if (props.file.startsWith(`${EXAMPLE}/`)) return props.file.slice(EXAMPLE.length)
-  return props.file
-})
 
 // The colour of block k: its own, or light blue and light orange in turn.
 const toneOf = (block: number) => props.steps[block - 1]?.tone ?? (block % 2 ? 'blue' : 'orange')
@@ -52,7 +44,7 @@ watch(current, paint)
 
 <template>
   <figure class="code-scene">
-    <figcaption class="code-scene__file" :title="file">{{ shownPath }}</figcaption>
+    <figcaption class="code-scene__file" :title="file">{{ shownPath(file) }}</figcaption>
     <div
       ref="code"
       class="code-scene__code"

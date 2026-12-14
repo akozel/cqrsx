@@ -8,8 +8,6 @@ pageClass: wide
 An [event](/getting-started/events) lives **for ever**. It is a fact: written once, never rewritten, never
 deleted. Release 1 is gone, and its events are still the history of every concert.
 
-<Lifetimes lit="ever" />
-
 ## What is free
 
 A **new type** of event is added as in Getting started: no stored event is of that type yet.

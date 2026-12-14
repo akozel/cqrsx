@@ -88,7 +88,6 @@ export default defineConfig({
         text: 'Changing a running app',
         items: [
           { text: 'Release 2 of the box office', link: '/changes/release-2' },
-          { text: '<span class="sidebar-bookmark">Lifetime before change</span>', link: '/changes/lifetime' },
           { text: 'Aggregates', link: '/changes/aggregate' },
           { text: 'Commands', link: '/changes/command' },
           { text: 'Events', link: '/changes/event' },

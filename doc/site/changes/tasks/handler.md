@@ -8,8 +8,6 @@ pageClass: wide
 A [task](/getting-started/tasks) is stored: it waits in the queue from its event **until it is done**.
 A task that release 1 planned may run in release 2, so a task has a **version**, as an event has.
 
-<Lifetimes lit="done" />
-
 ## What is free
 
 A new type of task with its [handler](/getting-started/tasks#a-task-handler). The body of a handler changes freely

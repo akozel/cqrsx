@@ -8,8 +8,6 @@ pageClass: wide
 A [command](/getting-started/commands) lives for **one call**: the application builds the command, the
 aggregate decides it, and the command is gone. Nothing stores a command, so a command has no version.
 
-<Lifetimes lit="call" />
-
 ## What is free
 
 Everything in the command itself. A field is renamed in place, a command is added or removed, and the compiler

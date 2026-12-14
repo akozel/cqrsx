@@ -9,8 +9,6 @@ A [query](/getting-started/views#a-query) lives for **one call** and stores noth
 changes freely. Its **answer** is another matter. The answer is a contract with the clients, as the
 [request of a command](/changes/command) is, and a client changes later than the server.
 
-<Lifetimes lit="call" />
-
 ## In code
 
 The query of a hall answers with the document of the view. While documents of release 1 last, an answer has

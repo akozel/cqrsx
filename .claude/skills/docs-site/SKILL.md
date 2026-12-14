@@ -55,13 +55,21 @@ Its two levels of depth are two parts of the menu:
   Getting started chapter by chapter, in the same order, and changes each part for release 2 of the box office (prices
   in cents). Its idea is the lifetime of what is stored: one call (a command, a rule, a query), until it is done (a
   task), until it is computed again (a snapshot, a document of a view), for ever (an event). A chapter page opens
-  with that lifetime (`Lifetimes` with its row lit) and answers the same questions in the same sections: **What is
-  free**, **In code**, **When the old leaves**. The page says what the reader does and what the engine answers; the
-  mechanisms and the numbers of the guarantees stay in Under the hood, behind a link.
+  with that lifetime in words, without a figure: the owner had the diagram of the lifetimes over time removed from
+  every chapter. The page says what the reader does and what the engine answers; the mechanisms and the numbers of
+  the guarantees stay in Under the hood, behind a link.
+  A chapter page keeps to its subject and says what to do. On the page of the aggregate the owner kept in the
+  introduction only what is about the aggregate, removed the section **What is free** ("we only need to say what
+  has to be done"), kept **In code** and moved the snapshot, which is beside the subject, to the last section. The
+  other chapter pages still have **What is free**, **In code**, **When the old leaves**, until he reads them.
+  A change of code is a diff, side by side (a `scene-diff` fence): the release before on the left with the code
+  that is gone in grey, the file as it is on the right with the new code in green.
   The part opens as Example app does, with the business: the change the hall asks for, shown on what people see (the
   price list, the wallets, the takings), then the model of Getting started lit by what that request means for a
   developer: what is never rewritten, the old code that stays, the stored data that is moved, the code that simply
   changes. The business does not care how the data is stored: the first page does not say it.
+  That model groups the parts once, and the chapters follow it at once. A second page that grouped the same parts
+  again, by lifetime and with a figure of its own, read as a repeat and was removed: one grouping is told once.
   A version is shown as a tile inside its part, not told in words alone: outlined for a shape of the release
   before that the code still reads (`v1`), filled for a new one (`v2`), struck for one the code reads no more. The
   owner found the model with such tiles "much better" than the model with a line of text per part.
@@ -104,12 +112,14 @@ Nothing is committed unless he asks for that commit.
 - **One idea per page.** He split a page in two "so that it is easier to read", and later merged two that said one
   thing.
 - **Code only as a scene over a real file.** None in Why and none in the cards: names of commands and events only.
+  The one exception is the old side of a diff (`@was` of a `scene-diff`): the tree holds one release, so the code
+  that is gone is written in the page, from the history of git, and only the new side fails the build when stale.
   A declaring page shows the smallest fragment of `demo/ticketing-example` that declares the part, as a code scene
   (a `scene` fence), never a copied block: when the example changes, a stale scene fails the build. Quote only the
-  lines that carry the idea, not whole functions: `@lines` picks single lines, a gap shows as `// …`, doc comments
-  are left out (the page explains), and a derive list keeps only the derives of cqrsx, first, with the rest folded:
-  `#[derive(Events, …)]`; a list without one is left out. A scene of more than about 15 lines asks to be cut. A "what if…"
-  page shows code only when one line of it is the answer.
+  lines that carry the idea, not whole functions: `@lines` picks single lines, a gap shows as a hatched break, doc
+  comments are left out (the page explains), and a derive list keeps only the derives of cqrsx, first, with the rest
+  folded: `#[derive(Events, …)]`; a list without one is left out. A scene of more than about 15 lines asks to be cut.
+  A "what if…" page shows code only when one line of it is the answer.
 - **A decision is shown whole.** The 15 lines give way where every line is the idea: `impl Decide` of `BookSeat`
   stands with all its rules ("it is fine to show all the rules; just mark them with different colours, so that it
   is easier to read"). Each rule is a block of its own, with one clause for a note (what must hold, or which
@@ -123,19 +133,24 @@ Nothing is committed unless he asks for that commit.
   change on Aggregates: indigo for the concert's info, green for a booking added, amber for a booking removed.
 - **A scene never leaves a statement open.** A shown `impl … {` without its `}` looks careless, the owner said, and
   asked that it never happen. The engine sees to it: a shown line that begins a statement brings the lines that end
-  it (`}`; `) -> T {` and `}` of a function; the last call of a chain), with `// …` before them for what is skipped,
+  it (`}`; `) -> T {` and `}` of a function; the last call of a chain), with a break before them for what is skipped,
   and a fragment that still leaves a bracket without its pair fails the build. So show a statement from its first
   line, and mark an arm or a body with `@block`, which takes its closing line too.
 - **One scene for one kind of thing.** When a fragment shows parts of different roles, give each its own scene with
   a sentence before it: on Aggregates, the entities (`ConcertInfo`, `Booking`), then the aggregate itself (the
   root and its `impl Aggregate`).
-- **`// …` is noise; leave as few as the truth allows.** The owner found the marks of the aggregate's scene "visual
-  noise". Rather show the two lines that would be skipped (`const TYPE`, `type Id`: he missed them). A body that
-  another page shows in full is folded with `@fold`, and the text under the directive stands in the body as a
-  comment that says what the body is about (`// how every event changes the concert`). A text under `@show` or
-  `@lines` is a comment above the fragment (above its first line a reader sees, past a hidden doc comment), for where the fragment stands when its surroundings are not shown
-  (`// an API entry point of the application` over the call that executes a command). Between two whole items of a
-  file the engine puts a blank line by itself; inside a body a `// …` stays, because there it is the truth.
+- **A cut is a hatched break, never a `// …` comment; leave as few as the truth allows.** The owner found the
+  `// …` marks of the aggregate's scene "visual noise", later said he does not like such comments in the code at all,
+  and liked the hatched empty line of the diff: the engine now draws every part a scene skips inside a body as that
+  break, an empty line hatched over the whole width of the block. Rather show the two lines that would be skipped
+  (`const TYPE`, `type Id`: he missed them). A comment with words stays a comment, because it says what is skipped
+  ("of course we keep them"). A body that another page shows in full is folded with `@fold`, and the text under the
+  directive stands in the body as a comment that says what the body is about
+  (`// how every event changes the concert`). A text under `@show` or `@lines` is a comment above the fragment (above
+  its first line a reader sees, past a hidden doc comment), for where the fragment stands when its surroundings are
+  not shown (`// an API entry point of the application` over the call that executes a command). Between two whole
+  items of a file the engine puts a blank line by itself; inside a body the break stays, because there it is the
+  truth.
 - **Names of the code that each need a word get a list under the scene**, seen at once, not a note that waits for
   the pointer: the name in code, a colon, one clause (`Id`: the id of one concert, the key of its events). The six
   items of `impl Aggregate` are explained so, and the block is not marked as well: one explanation, one place.
@@ -197,6 +212,10 @@ describes, exactly, and then say what was added to it.
 - **A figure stands still.** A slide changes what is lit, never where things are. A triangle that really turned,
   its words travelling between places, was stopped at once ("the head spins"). Bring one part forward and let the
   rest wait in grey; open a detail on one slide and hide it on another.
+- **Moments that fit one picture stand in one picture.** The owner asked that a figure of three buttons, three
+  moments of one story, be shown "simply, on one slide". `EventStrip` with `rows` does it: the events stand once, on
+  top, and every moment is a row under them, its words on the left, what it takes and reads under the events. Buttons
+  are for states that cannot be seen together.
 - **Slides are buttons, not a slider.** `OperationBar.vue` is the one bar of all the figures with slides: the
   operations of CRUD, the actions of a business and the three patterns are chosen the same way. The first slide is
   pressed from the start; there is no "whole picture" state.

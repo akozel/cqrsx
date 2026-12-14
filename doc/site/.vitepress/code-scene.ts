@@ -22,17 +22,39 @@
 //
 // How it shows it. Doc comments are left out: the page explains. A derive list keeps the derives of cqrsx and folds
 // the rest: `#[derive(Events, …)]`; a list without one of them is left out. What is skipped inside a body is shown as
-// `// …`; what is skipped between two whole items of the file is a blank line. A statement is never left open: a
-// shown line that begins one brings the lines that end it, `}` for `impl … {`, `) -> T {` and `}` for `fn f(`, the
-// last call for the first line of a chain; a fragment that still leaves a bracket without its pair (the middle of a
-// statement, shown without its first line) fails the build.
+// a break: an empty line the theme draws hatched, not a comment of the code (a fold is the one cut with words: its
+// comment stays a comment). What is skipped between two whole items of the file is a blank line. A statement is never
+// left open: a shown line that begins one brings the lines that end it, `}` for `impl … {`, `) -> T {` and `}` for
+// `fn f(`, the last call for the first line of a chain; a fragment that still leaves a bracket without its pair (the
+// middle of a statement, shown without its first line) fails the build.
 //
 // What is marked, inside what is shown: `@block` takes the statement that starts on the line, with its body; `@line`
 // takes that line alone; either may name its colour, `@block:green` (light blue and light orange in turn otherwise).
 // In `@lines`, `@line` and `@block`, `a .. b` runs from the line of `a` through `b`.
 //
 // The fragment goes through the page's own highlighter as a `rust` block; `sceneTransformer` marks every line with the
-// blocks it belongs to, and the `CodeScene` component of the theme marks them and shows their notes.
+// blocks it belongs to and every break as one, and the `CodeScene` component of the theme marks the blocks and shows
+// their notes.
+//
+// A diff scene shows one fragment twice, side by side: what the release before had, and what the file has now.
+//
+//     ```scene-diff demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
+//     @show pub struct Booking
+//     @lines const STATE_VERSION: i32 = 2;
+//
+//     @was pub price_cents: u64,
+//     pub price: u32,
+//
+//     @added const STATE_VERSION: i32 = 2;
+//     ```
+//
+// `@show`, `@lines` and `@fold` say what is shown, as in a scene. `@added` names a line of the file (or `a .. b`)
+// that the release before did not have. `@was` names a line that took the place of other code: the lines under the
+// directive are that code. They are the only code of the site that no file holds, because the tree keeps one release;
+// the new side still comes from the file, and fails the build when the file changes under it. The two sides have the
+// same number of lines: where one side has a line of its own, the other has an empty one, drawn as a break is. The
+// `CodeDiff` component of the theme puts the sides next to each other, the code that is gone in grey and the new code
+// in green.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import type { ShikiTransformer } from 'shiki'
@@ -135,10 +157,11 @@ function rangeOf(lines: string[], directive: Directive, where: string): Range {
 }
 
 /** The shown parts in the order of the file, each open statement with the lines that end it, without doc comments,
- *  dedented as one. What is skipped inside a body is marked `// …`; what is skipped between two items of the file is
- *  a blank line. A comment of the scene stands before its line (`comments`, by that line): above a fragment, at the
- *  depth of the fragment, or before the line that closes a fold, at the depth of the body. */
-function excerpt(all: string[], ranges: Range[], comments: Map<number, Comment>): string[] {
+ *  dedented as one. What is skipped inside a body is a line `// …`, named in `gaps` so that it is shown as a break;
+ *  what is skipped between two items of the file is a blank line. A comment of the scene stands before its line
+ *  (`comments`, by that line): above a fragment, at the depth of the fragment, or before the line that closes a
+ *  fold, at the depth of the body. */
+function excerpt(all: string[], ranges: Range[], comments: Map<number, Comment>): { lines: string[]; gaps: number[] } {
   const shown = new Set<number>()
   for (const { start, end } of ranges) {
     for (let at = start; at <= end; at++) {
@@ -150,6 +173,7 @@ function excerpt(all: string[], ranges: Range[], comments: Map<number, Comment>)
   const seen = (at: number) => (documents(all[at]) ? undefined : foldDerives(all[at]))
   const kept = [...shown].sort((a, b) => a - b).filter((at) => seen(at) !== undefined)
   const lines: string[] = []
+  const gaps: number[] = []
   kept.forEach((at, i) => {
     const line = seen(at) as string
     const between = i > 0 ? range(kept[i - 1] + 1, at) : []
@@ -160,12 +184,16 @@ function excerpt(all: string[], ranges: Range[], comments: Map<number, Comment>)
     const betweenItems = depth === 0 && i > 0 && completes(all[kept[i - 1]])
     const comment = comments.get(at)
     if (comment?.above) lines.push(`${' '.repeat(indentOf(line))}// ${comment.text}`)
-    else if (skipped.length && !betweenItems) lines.push(`${' '.repeat(depth)}// ${comment?.text ?? '…'}`)
+    else if (skipped.length && !betweenItems) {
+      // A cut without words is a break of the scene; the comment of a fold says what its body is about.
+      if (!comment) gaps.push(lines.length)
+      lines.push(`${' '.repeat(depth)}// ${comment?.text ?? '…'}`)
+    }
     else if (between.some((each) => isBlank(all[each]))) lines.push('')
     lines.push(line)
   })
   const indent = Math.min(...lines.filter((line) => !isBlank(line)).map(indentOf))
-  return lines.map((line) => line.slice(indent))
+  return { lines: lines.map((line) => line.slice(indent)), gaps }
 }
 
 // What holds no bracket of the code: a raw string, a string, a character, a comment.
@@ -186,7 +214,8 @@ function unpaired(lines: string[]): { bracket: string; line: number } | undefine
   return open[0]
 }
 
-/** The code a scene shows and, for every step, its lines in that code and its note. */
+/** The code a scene shows, the lines of that code that are breaks (empty, where the scene skips a part of a body)
+ *  and, for every step, its lines in the code and its note. */
 export function buildScene(source: string, body: string, file: string) {
   const all = source.trimEnd().split('\n')
   const directives = parse(body)
@@ -212,7 +241,7 @@ export function buildScene(source: string, body: string, file: string) {
     }
     comments.set(closing, { text: comment, above: false })
   })
-  const lines = shown.length ? excerpt(all, shown, comments) : all
+  const { lines, gaps } = shown.length ? excerpt(all, shown, comments) : { lines: all, gaps: [] }
   const loose = unpaired(lines)
   if (loose) {
     throw new Error(
@@ -227,44 +256,136 @@ export function buildScene(source: string, body: string, file: string) {
       tone: directive.tone,
       note: directive.note.join(' ').trim(),
     }))
-  return { code: lines.join('\n'), steps }
+  // The blocks were found on the lines as `excerpt` made them; only what is shown has an empty line at a break.
+  const cut = new Set(gaps)
+  return { code: lines.map((line, at) => (cut.has(at) ? '' : line)).join('\n'), steps, gaps }
+}
+
+// What a diff says of a line: it is gone, it is new, or it is the empty place of a line of the other side (`void`).
+type DiffMark = 'gone' | 'new' | 'void'
+// A side of a diff: its lines, what the diff says of each, and the lines that are breaks of the scene.
+type DiffSide = { lines: string[]; marks: (DiffMark | undefined)[]; gaps: number[] }
+
+/** The two sides of a diff scene: the fragment as the release before had it and as the file has it now, line by line
+ *  at the same height, each changed line with its mark. */
+export function buildDiff(source: string, body: string, file: string): { before: DiffSide; after: DiffSide } {
+  // A change is a marked line of the scene behind the diff; the code under `@was` is kept aside, with its indents.
+  const changes: { kind: 'was' | 'added'; text: string; old: string[] }[] = []
+  const scene: string[] = []
+  let open: (typeof changes)[number] | undefined
+  for (const line of body.split('\n')) {
+    const change = /^@(was|added)\s+(.+?)\s*$/.exec(line)
+    if (change) {
+      open = { kind: change[1] as 'was' | 'added', text: change[2], old: [] }
+      changes.push(open)
+      scene.push(`@line ${change[2]}`)
+    } else if (line.startsWith('@')) {
+      open = undefined
+      scene.push(line)
+    } else if (open && !isBlank(line)) {
+      if (open.kind === 'added') throw new Error(`scene-diff: "@added ${open.text}" takes no text under it in ${file}`)
+      open.old.push(line)
+    } else if (!open) {
+      scene.push(line)
+    }
+  }
+  const { code, steps, gaps } = buildScene(source, scene.join('\n'), file)
+  const lines = code.split('\n')
+  const cut = new Set(gaps)
+  const before: DiffSide = { lines: [], marks: [], gaps: [] }
+  const after: DiffSide = { lines: [], marks: [], gaps: [] }
+  // A line both sides have, at one height on both.
+  const same = (at: number) => {
+    for (const side of [before, after]) {
+      if (cut.has(at)) side.gaps.push(side.lines.length)
+      side.lines.push(lines[at])
+      side.marks.push(undefined)
+    }
+  }
+  let at = 0
+  const ordered = steps.map((step, i) => ({ ...step, change: changes[i] })).sort((a, b) => a.start - b.start)
+  for (const { start, end, change } of ordered) {
+    if (start < at) throw new Error(`scene-diff: "${change.text}" overlaps the change before it in ${file}`)
+    if (change.kind === 'was' && change.old.length === 0) {
+      throw new Error(`scene-diff: "@was ${change.text}" needs, under it, the code that stood there, in ${file}`)
+    }
+    while (at < start) same(at++)
+    const fresh = lines.slice(start, end + 1)
+    // The old code stands as deep as the line that took its place, and keeps the indents between its own lines.
+    const margin = Math.min(...change.old.map(indentOf))
+    const old = change.old.map((line) => ' '.repeat(indentOf(fresh[0])) + line.slice(margin).trimEnd())
+    for (let row = 0; row < Math.max(fresh.length, old.length); row++) {
+      before.lines.push(old[row] ?? '')
+      before.marks.push(row < old.length ? 'gone' : 'void')
+      after.lines.push(fresh[row] ?? '')
+      after.marks.push(row < fresh.length ? 'new' : 'void')
+    }
+    at = end + 1
+  }
+  while (at < lines.length) same(at++)
+  return { before, after }
 }
 
 const escapeAttribute = (text: string) =>
   text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
-/** Renders a `scene` block as the `CodeScene` component around the highlighted fragment. */
+/** Renders a `scene` block as the `CodeScene` component around the highlighted fragment, and a `scene-diff` block as
+ *  the `CodeDiff` component around its two sides. */
 export function codeScene(md: MarkdownRenderer, repositoryRoot: string) {
   const fence = md.renderer.rules.fence!
   md.renderer.rules.fence = (tokens, idx, options, env, self) => {
     const token = tokens[idx]
-    const file = /^scene\s+(\S+)$/.exec(token.info.trim())?.[1]
+    const [, kind, file] = /^(scene|scene-diff)\s+(\S+)$/.exec(token.info.trim()) ?? []
     if (!file) return fence(tokens, idx, options, env, self)
 
     const source = path.resolve(repositoryRoot, file)
     // The page is rendered again when the source file changes.
     env?.includes?.push(source)
+    // The code as a `rust` block of the page, with what the transformer needs to mark its lines: the marks of the
+    // scene (`steps:…` or `diff:…`) and its breaks, by their lines from 1 (`gap:3,7`).
+    const highlighted = (content: string, marks: string, gaps: number[]) => {
+      const meta = [marks, gaps.length ? `gap:${gaps.map((at) => at + 1).join(',')}` : ''].filter(Boolean)
+      const block = Object.assign(Object.create(Object.getPrototypeOf(token)), token, {
+        info: ['rust', ...meta].join(' '),
+        content,
+      })
+      const patched = tokens.slice()
+      patched[idx] = block
+      return fence(patched, idx, options, env, self)
+    }
+
+    if (kind === 'scene-diff') {
+      const { before, after } = buildDiff(readFileSync(source, 'utf8'), token.content, file)
+      const side = ({ lines, marks, gaps }: DiffSide) => {
+        const spec = marks.flatMap((mark, i) => (mark ? [`${mark}@${i + 1}`] : [])).join(';')
+        return highlighted(lines.join('\n'), spec ? `diff:${spec}` : '', gaps)
+      }
+      return (
+        `<CodeDiff file="${escapeAttribute(file)}">` +
+        `<template #before>${side(before)}</template><template #after>${side(after)}</template></CodeDiff>\n`
+      )
+    }
+
     const scene = buildScene(readFileSync(source, 'utf8'), token.content, file)
-
     const spec = scene.steps.map((step, i) => `${i + 1}@${step.start + 1}-${step.end + 1}`).join(';')
-    const block = Object.assign(Object.create(Object.getPrototypeOf(token)), token, {
-      info: spec ? `rust steps:${spec}` : 'rust',
-      content: scene.code,
-    })
-    const patched = tokens.slice()
-    patched[idx] = block
-
     const steps = scene.steps.map((step) => ({ tone: step.tone, note: md.renderInline(step.note, env) }))
-    const code = fence(patched, idx, options, env, self)
+    const code = highlighted(scene.code, spec ? `steps:${spec}` : '', scene.gaps)
     return `<CodeScene file="${escapeAttribute(file)}" :steps="${escapeAttribute(JSON.stringify(steps))}">${code}</CodeScene>\n`
   }
 }
 
-/** Marks a line of a scene's code with the numbers of the steps it belongs to (`data-steps="1 3"`). */
+/** Marks a line of a scene's code with the numbers of the steps it belongs to (`data-steps="1 3"`), a line of a side
+ *  of a diff scene with what the diff says of it (`data-diff="gone"`, `"new"` or `"void"`), and a break of either
+ *  (`data-gap`). */
 export const sceneTransformer: ShikiTransformer = {
   name: 'cqrsx:scene-steps',
   line(node, line) {
     const meta = (this.options.meta as { __raw?: string } | undefined)?.__raw ?? ''
+    const diff = /(?:^|\s)diff:(\S+)/.exec(meta)?.[1]
+    const mark = diff?.split(';').find((part) => part.endsWith(`@${line}`))
+    if (mark) node.properties['data-diff'] = mark.slice(0, mark.indexOf('@'))
+    const gaps = /(?:^|\s)gap:(\S+)/.exec(meta)?.[1]
+    if (gaps?.split(',').includes(String(line))) node.properties['data-gap'] = ''
     const spec = /(?:^|\s)steps:(\S+)/.exec(meta)?.[1]
     if (!spec) return
     const own = spec

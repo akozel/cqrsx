@@ -50,6 +50,5 @@ Cents are only the case. The same kinds of work come with any change of what an 
 a field renamed or split, a unit changed, a rule that needs a new fact. Adding a part is not such a change: a new
 command, event, view or task is written as Getting started shows.
 
-Which kind of work a part needs, one question tells: [Lifetime before change](/changes/lifetime). The chapters
-after it take the parts in the order of Getting started and make this change in each, on the real code of the
-example.
+The next chapters take the parts in the order of Getting started and make this change in each, on the real code
+of the example.
