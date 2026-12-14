@@ -69,7 +69,7 @@ workspace of its own). The paths of the library below are relative to `cqrsx/`.
   `doc/components.md` — the components and the naming contract: read both before adding a component or a crate.
 - `demo/` — the demo projects on the library, a directory each; `demo/README.md` lists them.
   `demo/ticketing-example/` is the box office the documentation walks through: the application in `back-end/` (a Cargo
-  workspace), its UI in `front-end/`, the databases in `db/`, and `run.sh`, which starts, resets and stops them;
+  workspace), its UI in `front-end/`, the databases in `db/`, and a `Makefile`, which starts, resets and stops them;
   `demo/ticketing-example/README.md` is its entry.
 
 ## Documentation
@@ -175,7 +175,7 @@ cargo clippy --locked --workspace -- -D warnings   # lib and bin alone: no test-
 cargo test --locked --workspace
 ```
 
-Its README lists the checks of its UI (`front-end/`) and the smoke check (`./run.sh smoke`).
+Its README lists the checks of its UI (`front-end/`) and the smoke check (`make smoke`).
 
 Before finishing: fmt, clippy (also without features and the docs), the link check, full tests, all coverage runs and,
 for a change that touches the demo, its checks must pass.

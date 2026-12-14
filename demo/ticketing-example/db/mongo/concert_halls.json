@@ -14,16 +14,16 @@
         "$numberLong": "40"
       },
       "seats": {
-        "A1": {
+        "E1": {
           "fan_id": "dino",
           "price": {
-            "$numberLong": "120"
+            "$numberLong": "50"
           }
         },
-        "A2": {
+        "E2": {
           "fan_id": "dino",
           "price": {
-            "$numberLong": "120"
+            "$numberLong": "50"
           }
         }
       },
@@ -31,7 +31,7 @@
         "$numberLong": "2"
       },
       "revenue": {
-        "$numberLong": "240"
+        "$numberLong": "100"
       }
     }
   }

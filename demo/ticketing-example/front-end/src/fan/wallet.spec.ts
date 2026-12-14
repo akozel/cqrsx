@@ -14,8 +14,8 @@ const WALLET: WalletDoc = {
       },
       '01a2491d-19e2-751d-93d7-bcebca934666': {
         concert_id: 'metallica',
-        seat: 'A1',
-        price: 120,
+        seat: 'E1',
+        price: 50,
         state: 'active',
       },
       '01a2491d-19e2-751d-93d7-bcecf0000000': {
@@ -26,7 +26,7 @@ const WALLET: WalletDoc = {
       },
     },
     active: 2,
-    spent: 170,
+    spent: 100,
   },
 }
 
@@ -34,15 +34,15 @@ describe('a wallet', () => {
   it('lists the active tickets first, the newest booking first, with prices in cents', () => {
     expect(ticketsOf(WALLET).map((ticket) => [ticket.seat, ticket.priceCents, ticket.active])).toEqual([
       ['D1', 5_090, true],
-      ['A1', 12_000, true],
+      ['E1', 5_000, true],
       ['E5', 5_000, false],
     ])
     expect(ticketsOf(null)).toEqual([])
   })
 
   it('reads the sum spent of both releases in cents', () => {
-    expect(spentCents(WALLET)).toBe(17_000)
-    expect(spentCents({ ...WALLET, view: { ...WALLET.view, spent_cents: 17_090 } })).toBe(17_090)
+    expect(spentCents(WALLET)).toBe(10_000)
+    expect(spentCents({ ...WALLET, view: { ...WALLET.view, spent_cents: 10_090 } })).toBe(10_090)
     expect(spentCents(null)).toBe(0)
   })
 })

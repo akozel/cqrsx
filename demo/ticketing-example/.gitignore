@@ -1,4 +1,4 @@
-# The logs and the process ids of run.sh
+# The logs and the process ids of `make start`
 .run/
 # Node: the UI
 front-end/node_modules/

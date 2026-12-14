@@ -9,6 +9,12 @@
 // The figure leads nowhere. What a part is, the line under the map says while the pointer rests on the part (a tap on
 // a phone), and the part deepens its colour as the hint. On a narrow screen the grid turns a quarter: the rows become
 // columns, and the verbs of the arrows give way to the line under the map.
+//
+// A dotted line parts what happens while the caller of a command waits from what follows a moment later, with the
+// name of each side by the line. The grid stands that way: the two upper rows are written in the call (the event, its
+// place in the journal, the tasks the reaction plans), the lower row follows (the projection and its view, the task
+// handler). Two arrows cross the line, and their verbs stand under it: the journal is followed by the projection, the
+// task is run by its handler. On the turned grid the line stands upright and the two names head the columns.
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { PARTS, type PartId } from './parts'
 
@@ -27,17 +33,18 @@ const PLACES: Record<PartId, [number, number]> = {
 }
 const SHAPES: Partial<Record<PartId, 'cylinder' | 'queue'>> = { store: 'cylinder', view: 'cylinder', task: 'queue' }
 
-type Edge = { from: PartId; to: PartId; verb: string; command?: boolean; around?: boolean }
+// `later`: the arrow crosses the line between the call and what follows it.
+type Edge = { from: PartId; to: PartId; verb: string; command?: boolean; around?: boolean; later?: boolean }
 const EDGES: Edge[] = [
   { from: 'command', to: 'aggregate', verb: 'asks' },
   { from: 'aggregate', to: 'event', verb: 'decides one' },
   { from: 'event', to: 'store', verb: 'is appended to' },
-  { from: 'store', to: 'projection', verb: 'is followed by' },
+  { from: 'store', to: 'projection', verb: 'is followed by', later: true },
   { from: 'projection', to: 'view', verb: 'builds' },
   { from: 'query', to: 'view', verb: 'reads' },
   { from: 'event', to: 'reaction', verb: 'is followed by' },
   { from: 'reaction', to: 'task', verb: 'plans' },
-  { from: 'task', to: 'handler', verb: 'is run by' },
+  { from: 'task', to: 'handler', verb: 'is run by', later: true },
   // A command, like the one at the start: in the colour of a command, dashed because it may not come; it goes round
   // the map, the way a caller from outside does.
   { from: 'handler', to: 'command', verb: 'may send the next', command: true, around: true },
@@ -45,7 +52,9 @@ const EDGES: Edge[] = [
 
 // The two grids, in the units of their drawings: the columns and rows of the wide one, turned for the narrow one.
 const WIDE = { width: 800, height: 420, xs: [115, 305, 495, 685], ys: [90, 222, 354], half: [54, 26] }
-const NARROW = { width: 440, height: 530, xs: [110, 235, 360], ys: [50, 185, 320, 455], half: [50, 24] }
+// The turned grid leaves a band above its first row for the names of the two sides.
+const NARROW = { width: 440, height: 562, xs: [110, 235, 360], ys: [82, 217, 352, 487], half: [50, 24] }
+const NARROW_BAND = 46
 // How far the arrow that goes round the map keeps from the shapes.
 const AROUND = 32
 
@@ -98,6 +107,30 @@ const parts = computed(() =>
   }),
 )
 
+// The line between the call and what follows it, in the gap before the last row (on the turned grid: the last
+// column), and the two names of its sides: beside the line on the wide grid, above the columns on the turned one.
+const SIDES = [
+  { id: 'call', name: 'Synchronous', says: 'the caller waits' },
+  { id: 'later', name: 'Asynchronous', says: 'a moment later' },
+]
+const boundary = computed(() => {
+  const [w, h] = grid.value.half
+  if (narrow.value) {
+    const x = (NARROW.xs[1] + w + NARROW.xs[2] - w) / 2
+    const centres = [(NARROW.xs[0] - w + x) / 2, (x + NARROW.width) / 2]
+    return {
+      line: { x1: x, y1: 8, x2: x, y2: Math.max(...NARROW.ys) + h },
+      sides: SIDES.map((side, i) => ({ ...side, style: percent(centres[i], NARROW_BAND / 2) })),
+    }
+  }
+  const y = (WIDE.ys[1] + h + WIDE.ys[2] - h) / 2
+  const left = WIDE.xs[0] - w
+  return {
+    line: { x1: left, y1: y, x2: Math.max(...WIDE.xs) + w, y2: y },
+    sides: SIDES.map((side) => ({ ...side, style: percent(left, y) })),
+  }
+})
+
 // Every arrow runs along a row or a column, from the edge of one shape to the edge of the next; the arrow that goes
 // round leaves its shape away from the map, runs past the last column and above the first row, and comes down (on the
 // turned grid: from the left) into its target.
@@ -132,7 +165,11 @@ const edges = computed(() =>
       Math.abs(each.to.x - each.from.x) + Math.abs(each.to.y - each.from.y) > Math.abs(best.to.x - best.from.x) + Math.abs(best.to.y - best.from.y) ? each : best,
     )
     const along = longest.from.y === longest.to.y
-    const middle = percent((longest.from.x + longest.to.x) / 2, (longest.from.y + longest.to.y) / 2)
+    // The verb of an arrow that crosses the line stands under the line, on the side the arrow goes to.
+    const middle =
+      edge.later && !narrow.value
+        ? percent(end.x, (boundary.value.line.y1 + end.y) / 2)
+        : percent((longest.from.x + longest.to.x) / 2, (longest.from.y + longest.to.y) / 2)
     return { ...edge, line: points.map((point) => `${point.x},${point.y}`).join(' '), head, along, middle }
   }),
 )
@@ -149,6 +186,7 @@ const tap = (id: PartId) => (tapped.value = tapped.value === id ? '' : id)
   <figure ref="root" class="engine-map" :class="{ 'engine-map--narrow': narrow }">
     <div class="engine-map__canvas" :style="{ aspectRatio: `${grid.width} / ${grid.height}` }">
       <svg class="engine-map__drawing" :viewBox="`0 0 ${grid.width} ${grid.height}`" aria-hidden="true">
+        <line class="engine-map__boundary" v-bind="boundary.line" />
         <g v-for="edge in edges" :key="`${edge.from}-${edge.to}`" class="engine-map__edge" :class="{ 'engine-map__edge--command': edge.command }">
           <polyline :points="edge.line" />
           <polygon :points="edge.head" />
@@ -173,6 +211,16 @@ const tap = (id: PartId) => (tapped.value = tapped.value === id ? '' : id)
         :style="edge.middle"
       >
         {{ edge.verb }}
+      </span>
+
+      <span
+        v-for="side in boundary.sides"
+        :key="side.id"
+        class="engine-map__side"
+        :class="`engine-map__side--${side.id}`"
+        :style="side.style"
+      >
+        <strong>{{ side.name }}</strong> {{ side.says }}
       </span>
 
       <div
@@ -231,6 +279,14 @@ const tap = (id: PartId) => (tapped.value = tapped.value === id ? '' : id)
 .engine-map__edge--command polygon {
   fill: #d97706;
 }
+/* The line between the call and what follows it: dotted, so that it is no arrow and no dashed command. */
+.engine-map__boundary {
+  stroke: var(--vp-c-text-2);
+  stroke-width: 2;
+  stroke-dasharray: 1 6;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+}
 .engine-map__shape path {
   fill: color-mix(in srgb, var(--tone) 12%, var(--vp-c-bg));
   stroke: var(--tone);
@@ -279,6 +335,27 @@ const tap = (id: PartId) => (tapped.value = tapped.value === id ? '' : id)
 .engine-map__verb--command {
   color: #d97706;
 }
+/* The name of a side of the line: above the line what the caller waits for, under the line what follows. */
+.engine-map__side {
+  position: absolute;
+  font-size: clamp(10px, 1.25cqw, 12.5px);
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--vp-c-text-2);
+}
+.engine-map__side strong {
+  margin-right: 0.5em;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--vp-c-text-1);
+}
+.engine-map__side--call {
+  transform: translateY(calc(-100% - 6px));
+}
+.engine-map__side--later {
+  transform: translateY(6px);
+}
 .engine-map__told {
   min-height: 3.2em;
   margin-top: 12px;
@@ -295,9 +372,20 @@ const tap = (id: PartId) => (tapped.value = tapped.value === id ? '' : id)
 .engine-map__hint {
   color: var(--vp-c-text-3);
 }
-/* A narrow screen: the turned grid without the verbs. */
+/* A narrow screen: the turned grid without the verbs; the name of a side heads its columns, in two lines. */
 .engine-map--narrow .engine-map__verb {
   display: none;
+}
+.engine-map--narrow .engine-map__side {
+  transform: translate(-50%, -50%);
+  font-size: 11px;
+  text-align: center;
+}
+.engine-map--narrow .engine-map__side strong {
+  display: block;
+  margin-right: 0;
+  font-size: 10px;
+  letter-spacing: 0.05em;
 }
 .engine-map--narrow .engine-map__part strong {
   font-size: 12.5px;

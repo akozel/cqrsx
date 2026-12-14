@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// One event as the event store keeps it: one row of the PostgreSQL table `events`, the booking of A1 by Dino from the
+// One event as the event store keeps it: one row of the PostgreSQL table `events`, the booking of E1 by Dino from the
 // history of the example (db/postgres/20-history.sql). The row is drawn as a table, a column per line: its name and its
 // value. The lines stand in two groups: the event itself (its name, its version, its JSON) and what the event store
-// keeps with it, which a full upcast reads (An event changes). The line under the figure says what the row is, and,
+// keeps with it, which a full upcast reads (Changing an event). The line under the figure says what the row is, and,
 // while the pointer rests on a column (a tap on a phone), what that column is; the line deepens its colour as the hint.
 import { computed, ref } from 'vue'
 
@@ -24,7 +24,7 @@ const GROUPS: { kind: 'event' | 'kept'; title: string; columns: Column[] }[] = [
       },
       {
         name: 'payload',
-        value: '{"seat":"A1","fan_id":"dino","fan_name":"Dino","booking_id":"01a2491d-19e2-751d-93d7-bcf2eb2e7fa5","price":120}',
+        value: '{"seat":"E1","fan_id":"dino","fan_name":"Dino","booking_id":"01a2491d-19e2-751d-93d7-bcf2eb2e7fa5","price":50}',
         note: 'The fields of the event as JSON, with their names.',
       },
     ],

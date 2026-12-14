@@ -61,14 +61,18 @@ mod release_1 {
         pub price: u32,
     }
 
+    /// The step reads the price the event holds, 50 euros, and never the price list: row E costs 50.90
+    /// today.
     #[test]
     fn a_booking_release_1_wrote_reads_in_cents() {
+        let seat = VENUE.seat("E1").unwrap();
+        assert_eq!(seat.price_cents, 5_090, "the price of the seat today");
         let written = SeatBooked {
-            seat: VENUE.seat("A1").unwrap().id,
+            seat: seat.id,
             fan_id: "dino".parse().unwrap(),
             fan_name: "Dino".into(),
             booking_id: Uuid::nil(),
-            price: 120,
+            price: 50,
         };
         let payload = serde_json::to_string(&written).unwrap();
         let metadata = HashMap::new();
@@ -88,7 +92,7 @@ mod release_1 {
 
         let read = super::SeatBooked::decode(format, &payload, &stored).unwrap();
 
-        assert_eq!((read.seat, read.price_cents), (written.seat, 12_000));
+        assert_eq!((read.seat, read.price_cents), (written.seat, 5_000));
     }
 }
 
@@ -133,7 +137,7 @@ mod release_3 {
         }
     }
 
-    const SEAT_BOOKED_V1: &str = r#"{"seat":"A1","fan_id":"dino","fan_name":"Dino","booking_id":"00000000-0000-0000-0000-000000000001","price":120}"#;
+    const SEAT_BOOKED_V1: &str = r#"{"seat":"E1","fan_id":"dino","fan_name":"Dino","booking_id":"00000000-0000-0000-0000-000000000001","price":50}"#;
     const SEAT_BOOKED_V2: &str = r#"{"seat":"D1","fan_id":"fox","fan_name":"Fox","booking_id":"00000000-0000-0000-0000-000000000002","price_cents":5090}"#;
 
     fn decode(event_version: i32, payload: &str, recorded_at: DateTime<Utc>) -> SeatBooked {
@@ -165,9 +169,6 @@ mod release_3 {
     fn an_event_of_version_1_goes_through_both_upcasts() {
         let recorded_at = Utc::now();
         let booked = decode(1, SEAT_BOOKED_V1, recorded_at);
-        assert_eq!(
-            (booked.price_cents, booked.booked_at),
-            (12_000, recorded_at)
-        );
+        assert_eq!((booked.price_cents, booked.booked_at), (5_000, recorded_at));
     }
 }

@@ -10,12 +10,12 @@ A draft of the chapter on event versions: how the engine behaves when an event c
 :::
 
 What if release 1 computed the stored [snapshot](/under-the-hood/write-path/one-attempt) of a concert? The state of a
-concert keeps the price of every booking. Release 1 keeps it in whole euros, `"price":120`; release 2 keeps it in
-cents, `"price_cents":12000`. Release 2 must not take that state as its own.
+concert keeps the price of every booking. Release 1 keeps it in whole euros, `"price":50`; release 2 keeps it in
+cents, `"price_cents":5000`. Release 2 must not take that state as its own.
 
 In the example the field was renamed, so the JSON of release 1 would not even parse as the state of release 2. That
-is luck. If the field had kept the name `price` with the new meaning, the JSON would parse: 120 euros would read as
-120 cents, and a refund would be a hundred times too small, with no error.
+is luck. If the field had kept the name `price` with the new meaning, the JSON would parse: 50 euros would read as
+50 cents, and a refund would be a hundred times too small, with no error.
 
 The **format of a snapshot** says what code computed the snapshot, in two halves around `|`. The snapshot is refused
 by its format before its JSON is read.

@@ -139,17 +139,19 @@ mod tests {
         assert_eq!((view.sold, view.revenue_cents), (0, Some(0)));
     }
 
-    /// The document release 1 left for `metallica`: two seats of 120 euros, in whole euros.
-    const HALL_OF_RELEASE_1: &str = r#"{"artist":"Metallica","date":"2027-06-12","capacity":40,"seats":{"A1":{"fan_id":"dino","price":120},"A2":{"fan_id":"dino","price":120}},"sold":2,"revenue":240}"#;
+    /// The document release 1 left for `metallica`: two seats of row E at 50 euros, in whole euros.
+    const HALL_OF_RELEASE_1: &str = r#"{"artist":"Metallica","date":"2027-06-12","capacity":40,"seats":{"E1":{"fan_id":"dino","price":50},"E2":{"fan_id":"dino","price":50}},"sold":2,"revenue":100}"#;
 
     #[test]
     fn a_document_of_release_1_still_reads() {
         let view: ConcertHallView = serde_json::from_str(HALL_OF_RELEASE_1).unwrap();
-        assert_eq!((view.revenue, view.revenue_cents), (Some(240), None));
+        assert_eq!((view.revenue, view.revenue_cents), (Some(100), None));
         assert!(view.seats.values().all(|seat| seat.price_cents.is_none()));
-        assert!(view.seats.values().all(|seat| seat.price == Some(120)));
+        assert!(view.seats.values().all(|seat| seat.price == Some(50)));
     }
 
+    /// A booking of release 2, at 50.90, moves the document to cents. The seats release 1 sold at 50 euros
+    /// stay at 5000 cents, though their row costs 5090 today.
     #[test]
     fn an_event_moves_a_document_of_release_1_to_cents() {
         let mut view: ConcertHallView = serde_json::from_str(HALL_OF_RELEASE_1).unwrap();
@@ -163,11 +165,11 @@ mod tests {
             payload: booked("D1", "fox", Uuid::now_v7()),
             metadata: HashMap::new(),
         });
-        assert_eq!((view.revenue, view.revenue_cents), (None, Some(29_090)));
+        assert_eq!((view.revenue, view.revenue_cents), (None, Some(15_090)));
         assert_eq!(view.sold, 3);
-        for held in ["A1", "A2"] {
+        for held in ["E1", "E2"] {
             let seat = &view.seats[&crate::concert::domain::test_support::seat(held)];
-            assert_eq!((seat.price, seat.price_cents), (None, Some(12_000)));
+            assert_eq!((seat.price, seat.price_cents), (None, Some(5_000)));
         }
         let document = serde_json::to_value(&view).unwrap();
         assert!(document.get("revenue").is_none());

@@ -21,8 +21,8 @@ Two applications, each in a directory of its own, and what runs them:
 |---|---|
 | `back-end/` | the application on cqrsx (Rust, a Cargo workspace of its own): the modules, the HTTP API, the tests |
 | `front-end/` | the UI (Vue 3, Vite, Tailwind): the concerts, the hall of one, the wallet of Fox or Panda; `src/` has a directory per module of the back-end and `box-office.ts`, the state of the screen |
-| `db/` | the clean databases and the operating history of the release before: the journal, the task queue, the views and the checkpoints that `run.sh` loads |
-| `run.sh` | starts the databases, the back-end and the UI, resets the databases, stops it all; and the smoke check of CI |
+| `db/` | the clean databases and the operating history of the release before: the journal, the task queue, the views and the checkpoints that `make start` loads |
+| `Makefile` | starts the databases, the back-end and the UI, resets the databases, stops it all; and the smoke check of CI |
 
 The back-end, from `back-end/`:
 
@@ -32,7 +32,7 @@ The back-end, from `back-end/`:
 | `src/fan.rs`, `src/fan/` | a fan's ticket ledger: the `Fan` aggregate, the four tasks it runs (two steps between the aggregates, two e-mails) with their policies, the fan wallets, the route of a wallet |
 | `src/shared/` | the ids and the venue, the mail service and its stand-in that logs, the HTTP error shape |
 | `src/main.rs` | the process: the modules over PostgreSQL and MongoDB, served over HTTP |
-| `tests/` | the application in memory, one file per step of the documentation, and its HTTP API; `tests/release.rs` continues the history of release 1 in release 2 in memory, `tests/samples.rs` holds a sample of every stored format of an event, a task and a snapshot |
+| `tests/` | the application in memory, one file per step of the documentation, and its HTTP API; `tests/release.rs` continues the history of release 1 in release 2 in memory and checks what the hall expects of the change (a ticket and its refund keep the price paid), `tests/samples.rs` holds a sample of every stored format of an event, a task and a snapshot |
 
 A module is a directory with its layers (`domain`, `application`, `presentation`) and a root file next to it, which
 registers what the module plugs into the framework. The tree reads as the business model: one file per command, event,
@@ -57,13 +57,14 @@ or a rejection.
 
 ## Run it
 
-`run.sh` runs the whole box office on one machine. It needs Docker or Podman (`CONTAINER_ENGINE` names one; `docker`
-when it is installed), cargo, Node 22.12 or later and curl:
+The `Makefile` runs the whole box office on one machine, with four commands and no other; `make` alone lists them.
+It needs GNU Make, Docker or Podman (`CONTAINER_ENGINE` names one; `docker` when it is installed), cargo, Node 22.12
+or later and curl. From this directory:
 
 ```bash
-./run.sh start              # clean databases with the history of release 1, then the back-end and the UI
-./run.sh reset              # the databases again as start made them; the back-end restarts, the UI goes on
-./run.sh stop               # the UI and the back-end stopped, the containers removed
+make start                  # clean databases with the history of release 1, then the back-end and the UI
+make reset                  # the databases again as start made them; the back-end restarts, the UI goes on
+make stop                   # the UI and the back-end stopped, the containers removed
 ```
 
 `start` stops what an earlier `start` left running, builds the back-end, starts PostgreSQL and MongoDB in two
@@ -72,12 +73,13 @@ of release 1 from `db/`, then starts the back-end on `http://127.0.0.1:8081` and
 The output of both goes to `.run/back-end.log` and `.run/front-end.log`.
 
 The databases live in the memory of their containers: `start` and `reset` begin with clean databases in the state
-release 1 left, and whatever a session did is gone. The state is the concert `metallica`; Dino booked the row E at 50
-euros, cancelled it and took `A1` and `A2` at 120; the task that records the ticket of `A2` was still in the queue when
-release 1 was stopped.
+release 1 left, and whatever a session did is gone. The state is the concert `metallica`; Dino booked `E5` to `E8` at
+50 euros, the price of row E in release 1, cancelled them and took `E1` and `E2` at the same price; the task that
+records the ticket of `E2` was still in the queue when release 1 was stopped. Release 2 sells rows D and E at 50.90,
+so Dino holds two seats at a price their row no longer has.
 
-`./run.sh smoke` walks the path below on clean databases (the back-end, the requests) and stops everything at the
-end; CI runs it. It refuses while a `start` is running.
+`make smoke`, the fourth, is `make reset`, the requests of the path below, each answer checked, and `make stop`
+whatever the outcome; CI runs it, and it needs jq. It refuses while a `start` is running.
 
 The tests need no database, from `back-end/`:
 
@@ -109,7 +111,7 @@ names the aggregate type and the formats ([G-46](../../doc/guarantees.md)).
 
 ### Ask the API
 
-Right after `./run.sh start` (or `reset`):
+Right after `make start` (or `make reset`):
 
 ```bash
 api=http://127.0.0.1:8081/api
@@ -122,7 +124,7 @@ The hall is still the document of release 1, in whole euros: no event has touche
 field in cents where a document has it and the field in euros, times 100, otherwise.
 
 ```
-{"artist":"Metallica","date":"2027-06-12","capacity":40,"seats":{"A1":{"fan_id":"dino","price":120},"A2":{"fan_id":"dino","price":120}},"sold":2,"revenue":240}
+{"artist":"Metallica","date":"2027-06-12","capacity":40,"seats":{"E1":{"fan_id":"dino","price":50},"E2":{"fan_id":"dino","price":50}},"sold":2,"revenue":100}
 ```
 
 At the start the back-end runs the task of version 1 that was left in the queue, and the wallet of Dino moves to cents:
@@ -132,10 +134,11 @@ curl $api/fans/dino/wallet | jq -c '.view | {active, spent_cents}'
 ```
 
 ```
-{"active":2,"spent_cents":24000}
+{"active":2,"spent_cents":10000}
 ```
 
-A seat of release 2 is booked at 50.90, and the hall moves to cents; a second fan asking for the same seat is refused:
+A seat of release 2 is booked at 50.90, and the hall moves to cents: the seats of Dino stay at the 5000 cents they
+were sold at. A second fan asking for the same seat is refused:
 
 ```bash
 curl -X POST $api/concerts/metallica/commands -H "$json" \
@@ -147,22 +150,23 @@ curl -X POST $api/concerts/metallica/commands -H "$json" \
 
 ```
 {"outcome":"accepted","command_id":"01a2492c-e945-72cf-9b16-fd32c774a4d7","sequence":12}
-{"artist":"Metallica","date":"2027-06-12","capacity":40,"seats":{"A1":{"fan_id":"dino","price_cents":12000},"A2":{"fan_id":"dino","price_cents":12000},"D1":{"fan_id":"fox","price_cents":5090}},"sold":3,"revenue_cents":29090}
+{"artist":"Metallica","date":"2027-06-12","capacity":40,"seats":{"D1":{"fan_id":"fox","price_cents":5090},"E1":{"fan_id":"dino","price_cents":5000},"E2":{"fan_id":"dino","price_cents":5000}},"sold":3,"revenue_cents":15090}
 {"outcome":"rejected","command_id":"01a2492c-f50e-774f-ad9d-b4e8d5252238","error":{"code":"seat_taken","params":{"seat":"D1"},"message":"seat D1 is already taken"}}
 ```
 
-Dino cancels a seat booked in release 1, and the refund is the price paid then, 12000 cents; the e-mail is a line in
-the log of the back-end (`.run/back-end.log`), `Refund of 120.00 EUR for metallica, seat A1`:
+Dino cancels a seat booked in release 1, and the refund is the price paid then, 5000 cents, though the row costs 5090
+today; the e-mail is a line in the log of the back-end (`.run/back-end.log`), `Refund of 50.00 EUR for metallica, seat
+E1`:
 
 ```bash
 curl -X POST $api/concerts/metallica/commands -H "$json" \
-  -d '{"type": "CancelBooking", "seat": "A1", "fan_id": "dino"}'
+  -d '{"type": "CancelBooking", "seat": "E1", "fan_id": "dino"}'
 curl $api/concerts/metallica | jq -c .view
 ```
 
 ```
 {"outcome":"accepted","command_id":"01a2492c-f518-7536-9b91-7588e7929897","sequence":13}
-{"artist":"Metallica","date":"2027-06-12","capacity":40,"seats":{"A2":{"fan_id":"dino","price_cents":12000},"D1":{"fan_id":"fox","price_cents":5090}},"sold":2,"revenue_cents":17090}
+{"artist":"Metallica","date":"2027-06-12","capacity":40,"seats":{"D1":{"fan_id":"fox","price_cents":5090},"E2":{"fan_id":"dino","price_cents":5000}},"sold":2,"revenue_cents":10090}
 ```
 
 A document that no event touched stays in euros until its view is rebuilt. The ids in your answers differ from these.
@@ -185,8 +189,8 @@ A command sent again under the same `Idempotency-Key` (a UUID) is applied once: 
 
 The framework reads its settings from the variables `TICKETING_*` (and the task runtime's `OUTBOX_*`); the
 [framework's README](../../cqrsx/cqrsx-framework/README.md#configuration) lists them. `DEFAULTS` in
-`back-end/src/lib.rs` points them at the databases `run.sh` starts and serves the API on `127.0.0.1:8081`. The modules
-add two of their own:
+`back-end/src/lib.rs` points them at the databases `make start` starts and serves the API on `127.0.0.1:8081`. The
+modules add two of their own:
 
 | Variable | Default | Setting |
 |---|---|---|

@@ -19,7 +19,7 @@ export const VERSION_SCENES = {
             0,
             'read',
             'row: SeatBooked · 2',
-            '<strong>A row of the journal names its format</strong> in two columns, <code>event_type</code> and <code>event_version</code>. The payload is the JSON of the struct, written by release 2: <code>{"seat":"A1","fan_id":"dino",…,"price_cents":12000}</code>.',
+            '<strong>A row of the journal names its format</strong> in two columns, <code>event_type</code> and <code>event_version</code>. The payload is the JSON of the struct, written by release 2: <code>{"seat":"D1","fan_id":"fox",…,"price_cents":5090}</code>.',
           ),
           say(
             0,
@@ -47,7 +47,7 @@ export const VERSION_SCENES = {
             0,
             'read',
             'row: SeatBooked · 1',
-            '<strong>A row written by release 1</strong>: <code>{"seat":"A1","fan_id":"dino",…,"price":120}</code>, the price in whole euros.',
+            '<strong>A row written by release 1</strong>: <code>{"seat":"E1","fan_id":"dino",…,"price":50}</code>, the price in whole euros.',
           ),
           say(0, 1, 'read', 'decode', '<strong>The enum picks the variant</strong>: <code>SeatBooked</code> lists format 1 too.'),
           act(
@@ -60,15 +60,15 @@ export const VERSION_SCENES = {
           act(
             2,
             'event',
-            'parse · price 120',
+            'parse · price 50',
             '<strong>The old struct parses the old JSON.</strong> It is the struct the journal holds, and it is never edited again.',
           ),
           say(2, 1, 'event', 'SeatBookedV1', '<strong>The event of version 1</strong>, typed.'),
           act(
             1,
             'decide',
-            'upcast: 120 → 12 000',
-            '<strong>The upcast</strong> <code>From&lt;SeatBookedV1&gt;</code> makes the current event: 120 euros × 100 = 12 000 cents. A full upcast, <code>Step</code>, may also read the envelope of the row: its instant, its aggregate, its metadata.',
+            'upcast: 50 → 5 000',
+            '<strong>The upcast</strong> <code>From&lt;SeatBookedV1&gt;</code> makes the current event: 50 euros × 100 = 5 000 cents. A full upcast, <code>Step</code>, may also read the envelope of the row: its instant, its aggregate, its metadata.',
           ),
           say(
             1,
@@ -231,7 +231,7 @@ export const VERSION_SCENES = {
             0,
             'read',
             'v1 | ConcertAnnounced.1;SeatBooked.1;BookingCancelled.1',
-            '<strong>Written by release 1</strong>, whose state keeps prices in whole euros: <code>"price":120</code>.',
+            '<strong>Written by release 1</strong>, whose state keeps prices in whole euros: <code>"price":50</code>.',
           ),
           act(
             0,
@@ -282,14 +282,14 @@ export const VERSION_SCENES = {
         outcome:
           '<strong>A document of release 1 reads, and an event moves it to cents</strong>: the new field beside the old one, the old one gone from that document. The other documents wait for a rebuild.',
         steps: [
-          say(0, 1, 'event', 'SeatBooked · D1', '<strong>A new event</strong> of concert metallica on the live feed: a booking of seat D1 at 50.90.'),
+          say(0, 1, 'event', 'SeatBooked · D1', '<strong>A new event</strong> of concert metallica on the live feed: a booking of seat D1 at €50.90.'),
           say(1, 2, 'read', 'load the document', '<strong>The document of metallica</strong> is loaded to fold the event into it.'),
           say(
             2,
             1,
             'read',
-            '{ "revenue": 240 }',
-            '<strong>A document of release 1</strong>: <code>revenue</code> in whole euros, 120 + 120 for two seats. The type of the view in release 2 has <code>revenue_cents</code> beside it.',
+            '{ "revenue": 100 }',
+            '<strong>A document of release 1</strong>: <code>revenue</code> in whole euros, 50 + 50 for two seats. The type of the view in release 2 has <code>revenue_cents</code> beside it.',
           ),
           act(
             1,
@@ -301,14 +301,14 @@ export const VERSION_SCENES = {
             1,
             'decide',
             'moves to cents',
-            '<strong>The fold moves the document</strong>: each price in whole euros becomes cents, 120 → 12 000, and the booking of D1 adds 5 090.',
+            '<strong>The fold moves the document</strong>: each price in whole euros becomes cents, 50 → 5 000, and the booking of D1 adds 5 090.',
           ),
           say(
             1,
             2,
             'view',
-            'revenue_cents: 29090',
-            '<strong>The document is written in cents</strong>: <code>revenue_cents</code> is 29 090, and the fields <code>revenue</code> and <code>price</code> are gone from it.',
+            'revenue_cents: 15090',
+            '<strong>The document is written in cents</strong>: <code>revenue_cents</code> is 15 090, and the fields <code>revenue</code> and <code>price</code> are gone from it.',
           ),
         ],
       },
@@ -323,8 +323,8 @@ export const VERSION_SCENES = {
             2,
             1,
             'read',
-            '{ "revenue": 240 }',
-            '<strong>A document of release 1</strong>: <code>revenue</code> in whole euros, 120 + 120 for two seats. A type of the view with <code>revenue_cents</code> instead, and no default for it, cannot read it.',
+            '{ "revenue": 100 }',
+            '<strong>A document of release 1</strong>: <code>revenue</code> in whole euros, 50 + 50 for two seats. A type of the view with <code>revenue_cents</code> instead, and no default for it, cannot read it.',
           ),
           act(1, 'rejected', 'does not decode', '<strong>The document does not decode</strong> into the type of the view: the field <code>revenue_cents</code> is required and missing.'),
           act(
@@ -438,7 +438,7 @@ export const VERSION_SCENES = {
           say(0, 1, 'task', 'claim record_ticket · 1', '<strong>A worker claims only the formats it has handlers for</strong>: release 1 has version 1.'),
           act(1, 'wait', 'v2 stays pending', '<strong>The task of version 2 waits</strong>, pending, for as long as only release 1 runs. A build of release 1 no longer starts: the queue holds a version of <code>record_ticket</code> the build has no handler for.'),
           say(2, 1, 'task', 'claim · 1 and 2', '<strong>Release 2 keeps the handler of version 1</strong> while the queue may hold such a task.'),
-          act(2, 'task', 'ticket: 12 000 cents', '<strong>Release 2 runs both versions</strong>, each by its handler. A task of version 1 for seat A2 carries 120 euros; its handler records a ticket of 12 000 cents.'),
+          act(2, 'task', 'ticket: 5 000 cents', '<strong>Release 2 runs both versions</strong>, each by its handler. A task of version 1 for seat E2 carries 50 euros; its handler records a ticket of 5 000 cents.'),
         ],
       },
     ],
@@ -505,7 +505,7 @@ export const VERSION_SCENES = {
         outcome:
           '<strong>The rollback is closed</strong>: the old build does not start over a journal that holds a format it does not read.',
         steps: [
-          say(2, 1, 'event', 'BookingCancelled · 2', '<strong>Release 2 cancelled the booking of A1 in the concert metallica</strong>: event #12 of metallica is <code>BookingCancelled</code> of version 2.'),
+          say(2, 1, 'event', 'BookingCancelled · 2', '<strong>Release 2 cancelled the booking of E1 in the concert metallica</strong>: event #12 of metallica is <code>BookingCancelled</code> of version 2.'),
           act(0, 'read', 'starts', '<strong>The old build is started again.</strong>'),
           say(0, 1, 'read', 'stored formats', '<strong>One question per aggregate type.</strong>'),
           say(1, 0, 'read', 'BookingCancelled · 2', '<strong>A format release 1 does not list.</strong>'),

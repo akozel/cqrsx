@@ -5,10 +5,10 @@ pageClass: wide
 
 # A command
 
-A **command** asks one [aggregate](/getting-started/aggregate/aggregate) for a change, in the words of
+A **command** asks one [aggregate](/getting-started/aggregates) for a change, in the words of
 [the business](/getting-started/example-app): book seat B4 for Fox. A command is a plain value that runs
 nothing itself, and the aggregate may refuse it. Next to the command stands its **decision**: the rules that
-answer the command with one [event](/getting-started/events/event) or a rejection.
+answer the command with one [event](/getting-started/events) or a rejection.
 
 <TermPath path="write" lit="command" />
 

@@ -11,6 +11,8 @@ yours, the rest is its work.
 ## The engine
 
 The engine has three paths. A command becomes an event; the events become views; an event is followed
-by tasks. [Getting started](/getting-started/example-app) builds every part of it on an example app.
+by tasks. Only the first path is synchronous: the aggregate takes one command at a time, and the caller waits
+for its answer. Views and tasks are reactive: they follow the event a moment later.
+[Getting started](/getting-started/example-app) builds every part of it on an example app.
 
 <EngineMap />

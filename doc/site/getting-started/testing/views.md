@@ -3,9 +3,9 @@ aside: false
 pageClass: wide
 ---
 
-# Testing
+# Testing a view
 
-A [view](/getting-started/views-and-queries/view) is tested twice. As a **fold**: events in, a document
+A [view](/getting-started/views) is tested twice. As a **fold**: events in, a document
 out, with no store and no processor. And **in memory**, where the framework follows the journal as a
 process does, a step behind, until the test calls `catch_up`.
 

@@ -108,7 +108,7 @@ reads a sample as that type, by the decoder every task handler's adapter uses, a
 demands, of the formats the handlers are registered for (`TaskDispatcher::formats`), a `TaskSample` of each and of no
 other, which decodes and reads back, written again, as the same JSON.
 
-How a new version of an event is declared and its step checked is on the page [An event changes](https://github.com/akozel/cqrsx/blob/main/doc/site/getting-started/events/versions.md).
+How a new version of an event is declared and its step checked is on the page [Changing an event](https://github.com/akozel/cqrsx/blob/main/doc/site/changes/event.md).
 
 ```
 # use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Events, event}};

@@ -18,7 +18,7 @@ aggregate type and the format, and the process ends with the code 70.
 
 <WhatIf scene="journal-check" />
 
-The example runs no rollback. In its test of release 2 the first command on `metallica` cancels `A1`: event 12, a
+The example runs no rollback. In its test of release 2 the first command on `metallica` cancels `E1`: event 12, a
 `BookingCancelled` of version 2. Brought back after it, release 1 would not start:
 ``the journal of `Concert` holds formats this build does not read: BookingCancelled v2``.
 

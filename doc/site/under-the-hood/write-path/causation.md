@@ -16,7 +16,7 @@ never reads it.
 <WhatIf scene="causation" />
 
 - **A command from outside starts a chain**: its chain is its own id.
-- **The command of a [task](/getting-started/tasks/handler) continues the chain.** Its id is the id of
+- **The command of a [task](/getting-started/tasks#a-task-handler) continues the chain.** Its id is the id of
   the task, derived from the command that planned the task, so a task delivered twice is a duplicate too.
 
 Guarantees G-12 and G-13 of `doc/guarantees.md`.

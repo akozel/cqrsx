@@ -6,7 +6,7 @@ pageClass: wide
 # Testing the aggregate
 
 A **decision test** checks the rules of one command without a store or a runtime: **given** the events of
-an [aggregate](/getting-started/aggregate/aggregate), **when** a command, **then** an event or a rejection.
+an [aggregate](/getting-started/aggregates), **when** a command, **then** an event or a rejection.
 
 <TermPath path="write" :lit="['aggregate', 'command', 'event']" />
 

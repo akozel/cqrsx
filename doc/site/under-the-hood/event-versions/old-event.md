@@ -18,9 +18,9 @@ turns one version into the next.
 
 The chapter follows one change of `demo/ticketing-example`, a box office. A **release** is a version of the
 application's code that goes out, and its **build** is the program made of it. Release 1 keeps prices in whole euros:
-Dino's booking of seat A1 costs 120, and the event `SeatBooked`, version 1, is stored as
-`{"seat":"A1","fan_id":"dino",…,"price":120}`. Release 2 sells the rows D and E at 50.90, which whole euros cannot
-hold, so it keeps prices in cents: its `SeatBooked` is version 2, `"price_cents":12000` for the same seat. The
+Dino's booking of seat E1 costs €50, and the event `SeatBooked`, version 1, is stored as
+`{"seat":"E1","fan_id":"dino",…,"price":50}`. Release 2 sells the rows D and E at €50.90, which whole euros cannot
+hold, so it keeps prices in cents: its `SeatBooked` is version 2, `"price_cents":5000` for the same seat. The
 databases of the example start with the state release 1 left (`db/`), so the journal of a concert sold by both
 releases holds both versions.
 
@@ -53,8 +53,8 @@ the error names the step to write.
   `None` for old rows.
 - **The rest of the code sees one version.** The variant `ConcertEvent::SeatBooked(SeatBooked)` does not change:
   `apply`, the views and `decide` know only the current struct, in cents.
-- **The compiler does not see the value.** It checks that a step exists, not that 120 euros become 12 000 cents. A
+- **The compiler does not see the value.** It checks that a step exists, not that 50 euros become 5 000 cents. A
   wrong step or an edited old struct is caught only by **samples**: tests over literal JSON of every stored format
-  ([An event changes](/getting-started/events/versions)).
+  ([Changing an event](/changes/event)).
 
 Guarantees G-34 and G-40 of `doc/guarantees.md`.

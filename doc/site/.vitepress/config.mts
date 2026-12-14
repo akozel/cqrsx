@@ -60,38 +60,51 @@ export default defineConfig({
         ],
       },
       {
-        // The example app, step by step: what it is, its model, then a chapter for every kind of part: the pages that
-        // declare it, its configuration and its tests; last, the configuration of the framework as a whole. How the
-        // engine works inside is the part after it.
+        // The example app, step by step: what it is, its model, then a page for every kind of part of the model, in
+        // which the part is declared; then how each is tested, a chapter of three pages; last, the configuration of
+        // them all. How the engine works inside is the part after it.
         text: 'Getting started',
         items: [
           { text: 'Example app: a box office', link: '/getting-started/example-app' },
           { text: '<span class="sidebar-bookmark">Model before code</span>', link: '/getting-started/model' },
-          { text: 'Aggregates', link: '/getting-started/aggregate/aggregate' },
-          chapter('Commands', 'getting-started/commands', [
-            ['A command', 'command'],
-            ['A command changes', 'changes'],
+          { text: 'Aggregates', link: '/getting-started/aggregates' },
+          { text: 'Commands', link: '/getting-started/commands' },
+          { text: 'Events', link: '/getting-started/events' },
+          { text: 'Views', link: '/getting-started/views' },
+          { text: 'Tasks', link: '/getting-started/tasks' },
+          chapter('Testing', 'getting-started/testing', [
+            ['Aggregates', 'aggregates'],
+            ['Views', 'views'],
+            ['Tasks', 'tasks'],
           ]),
-          chapter('Events', 'getting-started/events', [
-            ['An event', 'event'],
-            ['An event changes', 'versions'],
-          ]),
-          // The aggregate with its commands and events, tested: after the three chapters it needs.
-          { text: 'Testing the aggregate', link: '/getting-started/testing' },
-          chapter('Views and queries', 'getting-started/views-and-queries', [
+          // The modules and the framework, put to work: a service page, last, with a gear before it.
+          { text: '<span class="sidebar-gear">Configuration</span>', link: '/getting-started/configuration' },
+        ],
+      },
+      {
+        // How an application that already runs is changed: the same chapters as Getting started, in the same order,
+        // each changing its part for release 2 of the box office. The idea of the part is the lifetime of what is
+        // stored; the last page is the release itself.
+        text: 'Changing a running app',
+        items: [
+          { text: 'Release 2 of the box office', link: '/changes/release-2' },
+          { text: '<span class="sidebar-bookmark">Lifetime before change</span>', link: '/changes/lifetime' },
+          { text: 'Aggregates', link: '/changes/aggregate' },
+          { text: 'Commands', link: '/changes/command' },
+          { text: 'Events', link: '/changes/event' },
+          { text: 'Testing a change', link: '/changes/testing' },
+          chapter('Views and queries', 'changes/views-and-queries', [
             ['A view', 'view'],
             ['A query', 'query'],
-            ['Configuration', 'configuration'],
+            ['Rebuild', 'rebuild'],
             ['Testing', 'testing'],
           ]),
-          chapter('Tasks', 'getting-started/tasks', [
+          chapter('Tasks', 'changes/tasks', [
             ['A reaction', 'reaction'],
             ['A task handler', 'handler'],
-            ['Configuration', 'configuration'],
             ['Testing', 'testing'],
           ]),
-          // The framework as a whole, put to work: a service page, last, with a gear before it.
-          { text: '<span class="sidebar-gear">Configuration</span>', link: '/getting-started/configuration' },
+          { text: '<span class="sidebar-gear">Releasing</span>', link: '/changes/releasing' },
         ],
       },
       {
@@ -118,6 +131,11 @@ export default defineConfig({
             ['What a version does not do', 'limits'],
           ]),
         ],
+      },
+      {
+        // DRAFT: pages of ideas for the owner's reading, not in the order of reading and not part of the book yet.
+        text: 'Drafts',
+        items: [{ text: 'What a build checks when it starts', link: '/drafts/start-check' }],
       },
       ...reference,
     ],

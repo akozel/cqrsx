@@ -43,9 +43,9 @@
         },
         "01a2491d-19e2-751d-93d7-bcf2eb2e7fa5": {
           "concert_id": "metallica",
-          "seat": "A1",
+          "seat": "E1",
           "price": {
-            "$numberLong": "120"
+            "$numberLong": "50"
           },
           "state": "active"
         }
@@ -54,7 +54,7 @@
         "$numberLong": "1"
       },
       "spent": {
-        "$numberLong": "120"
+        "$numberLong": "50"
       }
     }
   }

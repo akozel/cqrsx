@@ -26,7 +26,7 @@ type Action = {
 
 const ROWS = ['A', 'B', 'C', 'D', 'E']
 const SEATS = [1, 2, 3, 4, 5, 6, 7, 8]
-const PRICE: Record<string, string> = { A: '120', B: '80', C: '80', D: '50.90', E: '50.90' }
+const PRICE: Record<string, string> = { A: '€120', B: '€80', C: '€80', D: '€50', E: '€50' }
 // Two seats held by Panda, so that the hall is not empty after the first booking.
 const OTHERS = { A2: '🐼', C6: '🐼' }
 
@@ -54,7 +54,7 @@ const ACTIONS: Action[] = [
     taken: { ...OTHERS, B4: '🦊' },
     touched: 'B4',
     announced: true,
-    wallet: { lines: ['B4 · 80'], total: '80' },
+    wallet: { lines: ['B4 · €80'], total: '€80' },
     mail: 'e-ticket for B4',
     says: '🦊 Fox books seat B4, at the price of row B. Then, by itself, the ticket goes into Fox’s wallet and an e-ticket goes out by mail.',
     rules: [
@@ -77,8 +77,8 @@ const ACTIONS: Action[] = [
     taken: { ...OTHERS },
     touched: 'B4',
     announced: true,
-    wallet: { lines: ['B4 · cancelled'], total: '0' },
-    mail: 'refund of 80',
+    wallet: { lines: ['B4 · cancelled'], total: '€0' },
+    mail: 'refund of €80',
     says: '🦊 Fox cancels the booking of B4, and the seat is free again. Then, by itself, the ticket leaves Fox’s wallet and the price that was paid goes back by mail.',
     rules: ['Somebody holds the seat.', 'Only the holder of the ticket cancels it.'],
   },
@@ -185,7 +185,7 @@ const follows = computed(() => Boolean(action.value.wallet))
           <span class="box-office__from">for the fan</span>
           <span class="box-office__block" :style="{ background: 'var(--fan-soft)' }">
             <span v-for="line in action.wallet?.lines ?? ['no tickets']" :key="line">{{ line }}</span>
-            <span>total {{ action.wallet?.total ?? '0' }}</span>
+            <span>total {{ action.wallet?.total ?? '€0' }}</span>
           </span>
         </div>
         <div class="box-office__sheet" :class="{ 'box-office__part--told': told === 'mail' }" v-bind="point('mail')">

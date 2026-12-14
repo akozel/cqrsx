@@ -9,9 +9,9 @@ const RELEASE_1: HallDoc = {
     artist: 'Metallica',
     date: '2027-06-12',
     capacity: 40,
-    seats: { A1: { fan_id: 'dino', price: 120 }, D1: { fan_id: 'fox', price_cents: 5_090 } },
+    seats: { E1: { fan_id: 'dino', price: 50 }, D1: { fan_id: 'fox', price_cents: 5_090 } },
     sold: 2,
-    revenue: 240,
+    revenue: 100,
   },
 }
 
@@ -33,10 +33,10 @@ describe('a concert', () => {
   })
 
   it('reads the prices of both releases in cents', () => {
-    expect(paidCents(RELEASE_1.view.seats.A1!)).toBe(12_000)
+    expect(paidCents(RELEASE_1.view.seats.E1!)).toBe(5_000)
     expect(paidCents(RELEASE_1.view.seats.D1!)).toBe(5_090)
-    expect(revenueCents(RELEASE_1)).toBe(24_000)
-    expect(revenueCents({ ...RELEASE_1, view: { ...RELEASE_1.view, revenue_cents: 29_090 } })).toBe(29_090)
+    expect(revenueCents(RELEASE_1)).toBe(10_000)
+    expect(revenueCents({ ...RELEASE_1, view: { ...RELEASE_1.view, revenue_cents: 15_090 } })).toBe(15_090)
   })
 
   it('writes its date for a reader', () => {

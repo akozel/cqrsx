@@ -18,7 +18,7 @@ history.
 - **One load.** The snapshot and the events after it; a snapshot is taken every ten events
   (`TICKETING_SNAPSHOT_EVERY`).
 - **One event.** The decision answers one event or a rejection, never two events.
-- **Tasks are planned, not run.** The [reaction](/getting-started/tasks/reaction) of the aggregate names
+- **Tasks are planned, not run.** The [reaction](/getting-started/tasks) of the aggregate names
   the tasks that follow the event; the tasks run later.
 - **One write, all or nothing.** The event, the snapshot when one is due and the tasks go in one
   statement. A task without its event is never written.

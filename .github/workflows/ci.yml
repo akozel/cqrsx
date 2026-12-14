@@ -286,4 +286,4 @@ jobs:
       - name: Run the smoke check
         if: matrix.project == 'ticketing-example'
         working-directory: demo/${{ matrix.project }}
-        run: ./run.sh smoke
+        run: make smoke

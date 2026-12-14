@@ -34,14 +34,15 @@ The site is read as a book; the reader downloads the example only after it, to s
 Its two levels of depth are two parts of the menu:
 
 - **Getting started** is the road of a newcomer. It builds one example app: what it is, its model ("Model before
-  code": every name on the model becomes a type; model, declare, run), then a chapter for every kind of part, folded
-  in the menu (a chapter of one page is a plain item). A chapter holds only the pages that declare the part, with a
-  tiny fragment of the real code, its **Configuration** when it has one and its **Testing** when it has one, last.
-  The configuration of the framework as a whole (register a module, build the process) is not a page of Commands:
-  it is the last item of the part, a service page with a gear before it. What a reader does with a part stays with
-  the part: the call that executes a command closes the page Commands.
-  The tests of the aggregate with its commands and events (the decision test, the module in memory) are a page of
-  their own, Testing the aggregate, right after the chapter Events: they test no single chapter.
+  code": every name on the model becomes a type; model, declare, run), then one page for every kind of part of the
+  model: Aggregates, Commands, Events, Views, Tasks. A page declares its part with tiny fragments of the real code;
+  where it declares two (a view and a query, a reaction and a task handler), each is a section under its own name.
+  The tests come after the parts, as a chapter of their own, **Testing**, with a page per kind of part: Aggregates,
+  Views, Tasks. The configuration of all the parts is one page, **Configuration**, the last item of the part, a
+  service page with a gear before it: a file is shown once, and a line takes the colour of the part it registers
+  (the aggregate indigo, a view blue, the tasks plum, the journal grey). The page of a part keeps one sentence with
+  the line that registers the part and a link to Configuration. What a reader does with a part stays with the part:
+  the call that executes a command closes the page Commands.
   Reading Getting started alone, in order, must give a whole picture.
 - **Under the hood** is how the engine works inside: delivery, deduplication, locks, order, retries. It is grouped
   by the paths of the map of the engine (write path, read path, task path, the process), as `doc/guarantees.md` and
@@ -49,6 +50,21 @@ Its two levels of depth are two parts of the menu:
   with a figure of that failure, and names the guarantees it rests on (`G-39`) as they stand in
   `doc/guarantees.md`, without copying their table. What the engine does not promise is the last section of the
   last page of a path.
+- **Changing a running app** stands between the two in the menu: how an application that already runs is changed.
+  Getting started writes what does not exist yet; this part changes what has already stored something. It mirrors
+  Getting started chapter by chapter, in the same order, and changes each part for release 2 of the box office (prices
+  in cents). Its idea is the lifetime of what is stored: one call (a command, a rule, a query), until it is done (a
+  task), until it is computed again (a snapshot, a document of a view), for ever (an event). A chapter page opens
+  with that lifetime (`Lifetimes` with its row lit) and answers the same questions in the same sections: **What is
+  free**, **In code**, **When the old leaves**. The page says what the reader does and what the engine answers; the
+  mechanisms and the numbers of the guarantees stay in Under the hood, behind a link.
+  The part opens as Example app does, with the business: the change the hall asks for, shown on what people see (the
+  price list, the wallets, the takings), then the model of Getting started lit by what that request means for a
+  developer: what is never rewritten, the old code that stays, the stored data that is moved, the code that simply
+  changes. The business does not care how the data is stored: the first page does not say it.
+  A version is shown as a tile inside its part, not told in words alone: outlined for a shape of the release
+  before that the code still reads (`v1`), filled for a new one (`v2`), struck for one the code reads no more. The
+  owner found the model with such tiles "much better" than the model with a line of text per part.
 - **A page explains, a card defines.** A term is defined once, in its card; a page builds on it and links to it.
 
 ## A change, step by step
@@ -74,10 +90,15 @@ Nothing is committed unless he asks for that commit.
 - **A page opens with its terms.** First the definition of every term the page introduces, the term in bold,
   then a figure that shows where it stands (`TermPath`: its path with it lit), then the code. A story about the
   box office comes after the terms, not instead of them.
+- **A general concept is defined in general words.** The box office is only the example: a definition names no
+  concert, seat or fan. "Every change of one concert goes through its aggregate" was sent back; the definition says
+  "its commands run one at a time", and the example follows as an example: "In the box office an aggregate is one
+  concert with all its bookings."
 - **The common format of a page.** A title (`#`), then an introduction: the idea of the page and its terms, in
   bold, in one or two paragraphs; then its figure (`TermPath` on the page of a part). The rest stands in sections
   (`##`), each a sentence or two and a scene or a figure. On a page that declares a part, the first section shows
-  its code and is called **In code**, the same on every page, so that the reader knows it; what a reader does with
+  its code and is called **In code**, the same on every page, so that the reader knows it (a page that declares two
+  parts names each section by its part instead: "A view", "A query"); what a reader does with
   the part (Executing a command) or how it is kept (In the event store) is a section of its own after it. A section
   title follows the rules of a title below; the owner may rename them.
 - **One idea per page.** He split a page in two "so that it is easier to read", and later merged two that said one
@@ -137,11 +158,19 @@ Nothing is committed unless he asks for that commit.
 - **The examples.** The introduction uses a student (a CRUD entity: `name`, `groupId`, `year`) and an order (an
   aggregate of four entities, actions `PlaceOrder`, `PayOrder`, `ShipOrder`). The pages about the engine use the
   box office of `demo/ticketing-example`, the code the reader downloads.
+- **A price carries its sign.** A number that is a price, a total or a refund is written with the euro sign before
+  it and no space, as the UI of the example prints it: `€50.90`, `€120`; in the text and in the figures alike. A
+  value quoted from the code or from stored JSON stays as it is written there (`"price":120`, `price_cents: 5090`),
+  and a sentence that names both units in words keeps them ("120 euros become 12 000 cents").
 - **Words** come from the cards of the vocabulary and from `doc/components.md`; a new term gets a card before a
   page uses it.
 - **No pronoun with two readings.** When "it", "its" or "they" could point at two nouns of the sentence, name the
   noun again: "a command asks the aggregate for one; the aggregate checks its rules", never "asks it for one; it
   checks". Repeating a word is cheaper than a reader who has to guess.
+- **A rule of the business is one plain sentence, its example one case with numbers.** Say it in the verbs of the
+  example (a fan books, cancels, pays): "A refund returns what the fan paid", then "Dino cancels E1 and gets €50
+  back". A figure of speech reads as a riddle: "a ticket on its way still arrives" and "the books are never
+  corrected" were sent back as confusing.
 - **Link a related term once per page**, at its first mention, to the page that explains it, or to its card where
   no page does. The term the page defines is in bold, not linked. Links are welcome in the text and never in a
   figure.

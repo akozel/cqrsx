@@ -10,8 +10,8 @@ const GROUPS: { kind: 'old' | 'new'; title: string; note: string; rows: Row[] }[
     note: 'stay in the journal as written; converted to version 2 each time they are read',
     rows: [
       { number: '#2', format: 'SeatBooked · 1', payload: '{"seat":"E5",…,"price":50}' },
-      { number: '#10', format: 'SeatBooked · 1', payload: '{"seat":"A1",…,"price":120}' },
-      { number: '#11', format: 'SeatBooked · 1', payload: '{"seat":"A2",…,"price":120}' },
+      { number: '#10', format: 'SeatBooked · 1', payload: '{"seat":"E1",…,"price":50}' },
+      { number: '#11', format: 'SeatBooked · 1', payload: '{"seat":"E2",…,"price":50}' },
     ],
   },
   {

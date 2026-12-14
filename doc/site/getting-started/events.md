@@ -5,7 +5,7 @@ pageClass: wide
 
 # An event
 
-An **event** is a fact the [aggregate](/getting-started/aggregate/aggregate) accepted, in the words of
+An **event** is a fact the [aggregate](/getting-started/aggregates) accepted, in the words of
 [the business](/getting-started/example-app): seat B4 was booked by Fox. An event is written once and never
 changed. The state of the aggregate is what its events add up to.
 
@@ -35,7 +35,7 @@ A variant holds the event itself:
 **A name and a version.** The event store keeps them with every event: by them it knows how to read the event.
 ```
 
-To get the state of the [aggregate](/getting-started/aggregate/aggregate), the framework loads its last
+To get the state of the [aggregate](/getting-started/aggregates), the framework loads its last
 snapshot, a saved copy of its state, and the events written after it in the
 [event store](/reference/event-store). It applies these events one after another, in the order they were
 written; the result is the current state:

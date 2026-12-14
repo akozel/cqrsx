@@ -103,18 +103,21 @@ mod tests {
     use std::sync::Arc;
 
     /// The task of release 1 is handed to its handler as the task runtime would do it, over
-    /// ledgers in memory: the ledger records the price in cents.
+    /// ledgers in memory: the ledger records the price in cents. The price is the one the task
+    /// carries, 50 euros, not the price of the seat today.
     #[tokio::test]
     async fn a_task_of_version_1_records_the_price_in_cents() {
         let ledgers = Arc::new(TestCommandExecutor::<Fan>::new(()));
         let concert_id: ConcertId = "metallica".parse().unwrap();
-        let seat = crate::shared::domain::venue::VENUE.seat("A2").unwrap().id;
+        let seat = crate::shared::domain::venue::VENUE.seat("E2").unwrap();
+        assert_eq!(seat.price_cents, 5_090, "the price of the seat today");
+        let seat = seat.id;
         let booking_id = Uuid::now_v7();
         let task = RecordTicketV1 {
             booking_id,
             concert_id: concert_id.clone(),
             seat: seat.clone(),
-            price: 120,
+            price: 50,
             fan_id: "dino".parse().unwrap(),
         };
         let attempt = TaskAttempt::try_first(&task, json!({})).unwrap();
@@ -136,7 +139,7 @@ mod tests {
                 booking_id,
                 concert_id,
                 seat,
-                price_cents: 12_000,
+                price_cents: 5_000,
             })]
         );
     }

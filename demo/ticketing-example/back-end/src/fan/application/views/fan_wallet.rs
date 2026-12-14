@@ -154,14 +154,14 @@ mod tests {
         );
     }
 
-    /// The wallet release 1 left for `dino`: the ticket of A1 for 120 euros is active, the tickets
-    /// of E5 and E6 for 50 euros are cancelled.
-    const WALLET_OF_RELEASE_1: &str = r#"{"tickets":{"01a2491d-19e2-751d-93d7-bcea9913edf2":{"concert_id":"metallica","seat":"E5","price":50,"state":"cancelled"},"01a2491d-19e2-751d-93d7-bcebca934666":{"concert_id":"metallica","seat":"E6","price":50,"state":"cancelled"},"01a2491d-19e2-751d-93d7-bcf2eb2e7fa5":{"concert_id":"metallica","seat":"A1","price":120,"state":"active"}},"active":1,"spent":120}"#;
+    /// The wallet release 1 left for `dino`: the ticket of E1 is active, the tickets of E5 and E6 are
+    /// cancelled, all three for 50 euros.
+    const WALLET_OF_RELEASE_1: &str = r#"{"tickets":{"01a2491d-19e2-751d-93d7-bcea9913edf2":{"concert_id":"metallica","seat":"E5","price":50,"state":"cancelled"},"01a2491d-19e2-751d-93d7-bcebca934666":{"concert_id":"metallica","seat":"E6","price":50,"state":"cancelled"},"01a2491d-19e2-751d-93d7-bcf2eb2e7fa5":{"concert_id":"metallica","seat":"E1","price":50,"state":"active"}},"active":1,"spent":50}"#;
 
     #[test]
     fn a_document_of_release_1_still_reads() {
         let view: FanWalletView = serde_json::from_str(WALLET_OF_RELEASE_1).unwrap();
-        assert_eq!((view.spent, view.spent_cents), (Some(120), None));
+        assert_eq!((view.spent, view.spent_cents), (Some(50), None));
         assert!(
             view.tickets
                 .values()
@@ -170,6 +170,8 @@ mod tests {
         assert!(view.tickets.values().all(|ticket| ticket.price.is_some()));
     }
 
+    /// The ticket of E2, sold by release 1 at 50 euros and recorded by release 2, moves the document to
+    /// cents: every ticket keeps the 5000 cents it was sold at, though row E costs 5090 today.
     #[test]
     fn an_event_moves_a_document_of_release_1_to_cents() {
         let mut view: FanWalletView = serde_json::from_str(WALLET_OF_RELEASE_1).unwrap();
@@ -180,10 +182,15 @@ mod tests {
             command_id,
             correlation_id: command_id,
             recorded_at: Utc::now(),
-            payload: recorded("A2", Uuid::now_v7()),
+            payload: FanEvent::TicketRecorded(TicketRecorded {
+                booking_id: Uuid::now_v7(),
+                concert_id: "metallica".parse().unwrap(),
+                seat: VENUE.seat("E2").unwrap().id,
+                price_cents: 5_000,
+            }),
             metadata: HashMap::new(),
         });
-        assert_eq!((view.spent, view.spent_cents), (None, Some(24_000)));
+        assert_eq!((view.spent, view.spent_cents), (None, Some(10_000)));
         assert_eq!((view.tickets.len(), view.active), (4, 2));
         let cents: Vec<_> = view
             .tickets
@@ -191,7 +198,7 @@ mod tests {
             .map(|ticket| (ticket.price, ticket.price_cents))
             .collect();
         assert!(cents.iter().all(|(price, _)| price.is_none()));
-        assert_eq!(cents.iter().filter(|(_, c)| *c == Some(5_000)).count(), 2);
+        assert!(cents.iter().all(|(_, cents)| *cents == Some(5_000)));
         let document = serde_json::to_value(&view).unwrap();
         assert!(document.get("spent").is_none());
         assert!(

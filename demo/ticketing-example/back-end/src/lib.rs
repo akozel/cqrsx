@@ -23,7 +23,7 @@ pub mod shared;
 use cqrsx_framework::settings::ApplicationDefaults;
 
 /// The application's values of the framework's settings where they differ from the library's, used
-/// only when the variable is absent: the databases `run.sh` starts and the address of the HTTP
+/// only when the variable is absent: the databases `make start` starts and the address of the HTTP
 /// API. The name is that of its connections and log lines.
 pub const DEFAULTS: ApplicationDefaults = ApplicationDefaults::new(
     "ticketing-example",

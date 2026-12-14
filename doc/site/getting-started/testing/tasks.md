@@ -3,9 +3,9 @@ aside: false
 pageClass: wide
 ---
 
-# Testing
+# Testing a task
 
-A [task](/getting-started/tasks/reaction) is tested in a framework in memory: `run_tasks` runs every task
+A [task](/getting-started/tasks) is tested in a framework in memory: `run_tasks` runs every task
 that is due, and the test moves the clock to the next attempt itself. A stand-in mail service refuses as
 often as the test says.
 

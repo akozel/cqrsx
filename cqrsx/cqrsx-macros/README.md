@@ -11,7 +11,7 @@ Examples of the macros together are in
 
 `#[event(name = "...", version = N)]` on a type gives a fact its persisted type and
 version; it stands above or below the type's `#[derive(...)]`. `#[derive(Events)]` delegates the aggregate's event enum to the single event in each variant.
-A later version of an event names the one before it, `#[event(name = "...", version = 2, previous = SeatBookedV1)]`; the step between the two is a `From<SeatBookedV1>` that the application writes, and the chain is checked when it compiles. [An event changes](https://github.com/akozel/cqrsx/blob/main/doc/site/getting-started/events/versions.md) walks through a change step by step.
+A later version of an event names the one before it, `#[event(name = "...", version = 2, previous = SeatBookedV1)]`; the step between the two is a `From<SeatBookedV1>` that the application writes, and the chain is checked when it compiles. [Changing an event](https://github.com/akozel/cqrsx/blob/main/doc/site/changes/event.md) walks through a change step by step.
 
 ## Commands
 

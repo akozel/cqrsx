@@ -11,7 +11,7 @@ A draft of the chapter on event versions: how the engine behaves when an event c
 
 What if a view keeps its name and its documents must count in cents? The view `concert_halls` of the example keeps one
 document per concert, with the seats sold and the revenue. Release 1 left the document of `metallica` with
-`"revenue":240`, two seats at 120. Release 2 writes `"revenue_cents"`, so a document of release 1 has no such field.
+`"revenue":100`, two seats at €50. Release 2 writes `"revenue_cents"`, so a document of release 1 has no such field.
 Unless the type of the view allows that, the [view](/reference/view) stops at the first such document.
 
 A **migration of a view** adds the new field beside the old one. A document moves to the new field as a whole when an
@@ -30,7 +30,7 @@ changes takes one of three roads:
 <WhatIf scene="view-shape" />
 
 The first road in code. The document of release 1 reads, because `revenue_cents` has a default. When the booking
-of `D1` at 50.90 reaches it, the document holds `"revenue_cents":29090`, and `revenue` and `price` are gone:
+of `D1` at €50.90 reaches it, the document holds `"revenue_cents":15090`, and `revenue` and `price` are gone:
 
 ```scene demo/ticketing-example/back-end/src/concert/application/views/concert_hall.rs
 @lines pub sold: u32, .. pub revenue_cents: Option<u64>,

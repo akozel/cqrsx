@@ -5,12 +5,17 @@ pageClass: wide
 
 # Aggregates
 
-An **aggregate** is a group of entities that change together and keep their rules together: one concert
-with all its bookings. The concert is the **root** and owns the rest: what the concert is, and every
-booking, an entity with its own id. Nothing outside reaches a booking but through its concert, so the
-aggregate is the only judge of its own changes. A
-[command](/getting-started/commands/command) asks the aggregate for one; the aggregate checks its rules against
-its state and answers with one [event](/getting-started/events/event) or a refusal.
+An **aggregate** is two things at once:
+
+1. **A point of synchronisation.** Its [commands](/getting-started/commands) run one at a time, and the
+   caller waits for the answer: the aggregate is synchronous by nature.
+
+2. **A group of entities** that change together and keep their rules together. The aggregate is the **root** and
+   owns its entities.
+
+Both serve the decision. A command asks for a change; the aggregate checks its rules against a state that nobody
+else can change, and answers with one [event](/getting-started/events) or a refusal. In the box office an
+aggregate is one concert with all its bookings.
 
 <TermPath path="write" lit="aggregate" />
 
