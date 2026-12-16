@@ -1,11 +1,20 @@
 # cqrsx-macros
 
 Procedural macros for [cqrsx-core](https://github.com/akozel/cqrsx/blob/main/cqrsx/cqrsx-core/README.md). Each macro is re-exported by `cqrsx-core` next to the
-trait it implements (`cqrsx_core::domain::event::{Events, event}`, `cqrsx_core::domain::command::{Command, Decide}`,
+trait it implements (`cqrsx_core::domain::aggregate::aggregate`, `cqrsx_core::domain::event::{Events, event}`, `cqrsx_core::domain::command::{Command, Decide}`,
 `cqrsx_core::task::task`, `cqrsx_core::domain::rejection::Rejection`, `cqrsx_core::worker::task_handler`): one `use` brings
 a trait and its derive, and an attribute is imported from the module of its trait. The macro crate has no feature flags.
 Examples of the macros together are in
 [`cqrsx-framework/tests/framework/modules.rs`](https://github.com/akozel/cqrsx/blob/main/cqrsx/cqrsx-framework/tests/framework/modules.rs).
+
+## Aggregates
+
+`#[aggregate(name = "...", version = N)]` on `impl Aggregate for Type` gives an aggregate its persisted name (`TYPE`)
+and the version of its state (`STATE_VERSION`), which a snapshot is stored with. The tests of the crate do not compile
+until the module of the aggregate has the test of the sample of its snapshot, `tests::snapshot_sample`: a `pub(super)`
+`#[test]` of its `mod tests` that calls `cqrsx_core::testing::stored::assert_snapshot_sample`; `test = path` names
+another function. [Changing an aggregate](https://github.com/akozel/cqrsx/blob/main/doc/site/changes/aggregate.md)
+shows when the version is raised.
 
 ## Events
 

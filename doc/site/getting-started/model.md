@@ -9,7 +9,7 @@ With cqrsx the work starts with a model, not with code. The model names the busi
 what is asked (**commands**), who decides (**aggregates**), what happened (**events**), what follows
 (**tasks**) and what people see (**views**).
 
-This is not paperwork. Every name on the model becomes a type in the code, one to one, and the engine
+Every name on the model becomes a type in the code, one to one, and the engine
 runs exactly what the model shows: model, declare, run.
 
 <BoxOfficeModel />

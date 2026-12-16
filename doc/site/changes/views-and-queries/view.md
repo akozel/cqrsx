@@ -16,7 +16,7 @@ and the view is complete when it has caught up.
 
 ## Three roads
 
-A view that changes takes one of three roads. They differ in where the new document comes from and in what
+The roads differ in where the new document comes from and in what
 becomes of the old one:
 
 <ShapeChange scene="view" />

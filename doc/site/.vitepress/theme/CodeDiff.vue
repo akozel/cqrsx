@@ -38,6 +38,8 @@ withDefaults(defineProps<{ file: string; before?: string; after?: string }>(), {
 }
 .code-diff__sides {
   display: grid;
+  /* One column on a phone, no wider than the page: a long line scrolls inside its block of code. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   margin-top: 8px;
 }

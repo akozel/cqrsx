@@ -1066,3 +1066,92 @@ async fn a_task_handler_function_with_a_command_runs_it_under_the_id_of_the_task
     let command = TaskCommand::new(&attempt, Executors::default());
     assert_eq!(reset_tally.call(refund(), command).await, TaskResult::retry("tally"));
 }
+
+/// Aggregates under `#[aggregate(…)]` with the tests of their snapshot samples, as an application writes them: the
+/// attribute gives the version of the state and requires the test, `tests::snapshot_sample` or the function of
+/// `test = path`, which the harness runs as any other.
+mod sampled {
+    use super::{ConcertEvent, Noted, SeatBooked};
+    use cqrsx_core::domain::{
+        aggregate::{Aggregate, aggregate},
+        command::Decide,
+    };
+    use serde::{Deserialize, Serialize};
+
+    const HISTORY: &[(&str, i32, &str)] = &[("SeatBooked", 1, r#"{"seat":"B4"}"#), ("Noted", 1, r#"{"note":"late"}"#)];
+
+    /// The one command of the halls and the stages: refused.
+    struct Close;
+
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Hall {
+        seats: Vec<String>,
+        notes: u32,
+    }
+
+    #[aggregate(name = "Hall", version = 3)]
+    impl Aggregate for Hall {
+        type Id = String;
+        type Command = Close;
+        type Event = ConcertEvent;
+        type Rejection = std::fmt::Error;
+        type Rules = ();
+
+        fn apply(&mut self, event: ConcertEvent) {
+            match event {
+                ConcertEvent::SeatBooked(SeatBooked { seat }) => self.seats.push(seat),
+                ConcertEvent::Noted(Noted { .. }) => self.notes += 1,
+            }
+        }
+    }
+
+    impl Decide<Hall> for Close {
+        fn decide(self, _: &Hall, _: &()) -> Result<ConcertEvent, std::fmt::Error> {
+            Err(std::fmt::Error)
+        }
+    }
+
+    /// An aggregate whose test of the sample has a name of its own.
+    #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
+    struct Stage {
+        notes: Vec<String>,
+    }
+
+    #[aggregate(name = "Stage", version = 1, test = tests::stage_snapshot)]
+    impl Aggregate for Stage {
+        type Id = String;
+        type Command = Close;
+        type Event = ConcertEvent;
+        type Rejection = std::fmt::Error;
+        type Rules = ();
+
+        fn apply(&mut self, event: ConcertEvent) {
+            if let ConcertEvent::Noted(Noted { note }) = event {
+                self.notes.push(note);
+            }
+        }
+    }
+
+    impl Decide<Stage> for Close {
+        fn decide(self, _: &Stage, _: &()) -> Result<ConcertEvent, std::fmt::Error> {
+            Err(std::fmt::Error)
+        }
+    }
+
+    mod tests {
+        use super::{HISTORY, Hall, Stage};
+        use cqrsx_core::{domain::aggregate::Aggregate, testing::stored::assert_snapshot_sample};
+
+        #[test]
+        pub(super) fn snapshot_sample() {
+            assert_eq!((Hall::TYPE, Hall::STATE_VERSION), ("Hall", 3));
+            assert_snapshot_sample::<Hall>(3, HISTORY, r#"{"seats":["B4"],"notes":1}"#);
+        }
+
+        #[test]
+        pub(super) fn stage_snapshot() {
+            assert_eq!((Stage::TYPE, Stage::STATE_VERSION), ("Stage", 1));
+            assert_snapshot_sample::<Stage>(1, HISTORY, r#"{"notes":["late"]}"#);
+        }
+    }
+}

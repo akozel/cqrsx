@@ -15,7 +15,7 @@
 //! journal does, [`stored::assert_every_format_has_a_sample`] demands a decoding sample of every format the events list and
 //! of no other,
 //! [`stored::stored_history`] makes the rows of an aggregate's journal of them (for a journal in memory, beside the snapshot
-//! of an older release), and [`stored::assert_state_sample`] checks that the events of such a history fold into the state a
+//! of an older release), and [`stored::assert_snapshot_sample`] checks that the events of such a history fold into the state a
 //! snapshot sample holds, which reads back as it was written. A task has no chain of versions, every format is read by a
 //! type of its own: [`stored::stored_task`] reads a sample as that type, by the decoder every task handler's adapter uses,
 //! and [`stored::assert_every_task_format_has_a_sample`] demands, of the formats the handlers are registered for
@@ -86,8 +86,8 @@
 //! use cqrsx_core::{
 //!     task::format::TaskFormat,
 //!     testing::stored::{
-//!         TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_state_sample, stored_event,
-//!         stored_task,
+//!         TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_snapshot_sample,
+//!         stored_event, stored_task,
 //!     },
 //! };
 //!
@@ -104,7 +104,7 @@
 //!     stored_event::<ConcertEvent>("SeatBooked", 2, SEAT_BOOKED_V2).unwrap(),
 //! );
 //! // The state a snapshot holds is what the stored events fold into.
-//! assert_state_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"booked":{"B4":8000}}"#);
+//! assert_snapshot_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"booked":{"B4":8000}}"#);
 //! // Every format a task handler is registered for has a sample that reads and reads back as it was written.
 //! assert_every_task_format_has_a_sample(
 //!     &[TaskFormat::of::<RefundV1>(), TaskFormat::of::<RefundV2>()],

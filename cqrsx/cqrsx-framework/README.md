@@ -35,7 +35,7 @@ in the fan's wallet, a second task mails it, and the hall view catches up. It ru
 
 ```rust
 use cqrsx_core::{
-    domain::{aggregate::Aggregate, command::{Command, CommandId, Decide}, event::{EventEnvelope, Events, event}, rejection::Rejection},
+    domain::{aggregate::{Aggregate, aggregate}, command::{Command, CommandId, Decide}, event::{EventEnvelope, Events, event}, rejection::Rejection},
     reactions::{Decided, Reactions, Then},
     task::{policy::{RetryPause, TaskPolicy}, task},
     view::View,
@@ -83,8 +83,9 @@ enum ShowError {
     SeatTaken { seat: String },
 }
 
+// The test of the sample of its snapshot, `tests::snapshot_sample`, lies with the tests of the module.
+#[aggregate(name = "show", version = 1)]
 impl Aggregate for Show {
-    const TYPE: &'static str = "show";
     type Id = String;
     type Command = BookSeat;
     type Event = ShowEvent;
@@ -148,8 +149,8 @@ enum WalletError {
     AlreadyRecorded { seat: String },
 }
 
+#[aggregate(name = "wallet", version = 1)]
 impl Aggregate for Wallet {
-    const TYPE: &'static str = "wallet";
     type Id = String;
     type Command = Record;
     type Event = WalletEvent;

@@ -15,7 +15,7 @@ Then the hall asks for a change. Rows D and E cost **€50.90** from now on. Not
 
 ## Business requirements
 
-The request of the hall as a list. The first requirement is the change itself; the others say what the change
+The first requirement is the change itself; the others say what the change
 must not touch. In the examples 🦖 Dino has seats E1 and E2, booked at €50 each before the change.
 
 | Requirement | Example |
@@ -49,6 +49,3 @@ release 2: the same parts in the same places, with what the change means for eac
 Cents are only the case. The same kinds of work come with any change of what an application has already written:
 a field renamed or split, a unit changed, a rule that needs a new fact. Adding a part is not such a change: a new
 command, event, view or task is written as Getting started shows.
-
-The next chapters take the parts in the order of Getting started and make this change in each, on the real code
-of the example.

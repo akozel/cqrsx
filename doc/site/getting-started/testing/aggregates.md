@@ -33,9 +33,6 @@ an [aggregate](/getting-started/aggregates), **when** a command, **then** an eve
 ```scene demo/ticketing-example/back-end/src/concert/domain/commands/book_seat.rs
 @show fn a_taken_seat_is_refused
 
-@line TestFramework::<Concert>::new(rules())
-**The aggregate under test**, with its rules.
-
 @line .given(
 **Given** a history: the concert was announced and Fox booked B4.
 

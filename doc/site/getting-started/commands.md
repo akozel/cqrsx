@@ -27,8 +27,6 @@ to the decision of its own command.
 **A variant per command**, holding the command's own type.
 ```
 
-A variant holds the command itself:
-
 ```scene demo/ticketing-example/back-end/src/concert/domain/commands/book_seat.rs
 @show pub struct BookSeat
 
@@ -78,5 +76,5 @@ with the id of the concert and a [command id](/reference/command-id).
 an API entry point of the application
 
 @line .execute::<Concert>(&concert_id, command_id, command)
-**One call.** The answer is one of five, listed in the card [Command](/reference/command).
+**The answer is one of five**, listed in the card [Command](/reference/command).
 ```

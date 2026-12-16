@@ -17,7 +17,9 @@ and the [fan root](../demo/ticketing-example/back-end/src/fan.rs).
 ## Aggregate, events and typed ID
 
 An `Aggregate` has an `Id`, command, event, error and rules type. It starts with `Default` and `apply`
-folds a committed event into its state. A typed ID's `Display` supplies the journal key. `#[event(…)]` gives a fact its
+folds a committed event into its state. `#[aggregate(name = "…", version = N)]` on its `impl Aggregate` gives it its
+persisted name and the version of its state, and requires the test of the sample of its snapshot,
+`tests::snapshot_sample`. A typed ID's `Display` supplies the journal key. `#[event(…)]` gives a fact its
 persisted name and version, and `Events` derives them for the aggregate's enum. A snapshot and the
 events after it restore the state. How an event changes after it has been stored is
 [An event changes](#an-event-changes). See [Concert](../demo/ticketing-example/back-end/src/concert/domain/aggregate.rs)

@@ -15,7 +15,7 @@ use cqrsx_core::{
     testing::{
         command_executor::TestCommandExecutor,
         stored::{
-            TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_state_sample,
+            TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_snapshot_sample,
             stored_event, stored_history, stored_task,
         },
     },
@@ -35,7 +35,7 @@ fn every_stored_format_of_the_ledger_reads_as_the_current_event() {
         stored_event::<LedgerEvent>("delta", 1, DELTA_V1).unwrap(),
         stored_event::<LedgerEvent>("delta", 2, DELTA_V2).unwrap(),
     );
-    assert_state_sample::<Ledger>(
+    assert_snapshot_sample::<Ledger>(
         1,
         &[("delta", 1, DELTA_V1), ("delta", 2, DELTA_V2)],
         r#"{"balance":100,"history":[50,50]}"#,

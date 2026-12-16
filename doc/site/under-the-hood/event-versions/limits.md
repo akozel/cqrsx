@@ -22,8 +22,8 @@ column is what notices when the application forgets it or gets it wrong.
 | An event type is renamed | a new version under the new name; the old version keeps the old name | the start of the build: it refuses the stored format of the old name |
 | A new event type | a variant of version 1 | the engine: old nodes refuse it wherever it lies |
 | An event is no longer written | its variant and its `apply` stay for good | the start of the build, if the variant is removed: it refuses the stored format |
-| A step was wrong and is corrected | the fix, a raised `STATE_VERSION`, a rebuild of the views | the sample of the state |
-| The state's type or `apply` | a raised `STATE_VERSION` | the sample of the state |
+| A step was wrong and is corrected | the fix, a raised version of the state, a rebuild of the views | the sample of the snapshot |
+| The state's type or `apply` | a raised version of the state | the sample of the snapshot |
 | A value type parses more strictly | not allowed: a value type may accept more values, never fewer | a sample that holds such a value; else the first read of an old row: it fails (`payload`) |
 | A view's shape or `apply` | a new name; a field next to the old one, then a rebuild; or a rebuild and `verify` | the view's failure, for a shape; nothing, for a meaning |
 | A task's payload | a new task version, with the old handler kept | the start of the build: it refuses a queue that holds a task of a version it has no handler for |

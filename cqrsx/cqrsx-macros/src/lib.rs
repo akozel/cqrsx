@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod aggregate;
 mod attribute;
 mod command;
 mod event;
@@ -10,7 +11,7 @@ mod task_handler;
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
-use syn::{DeriveInput, ItemFn};
+use syn::{DeriveInput, ItemFn, ItemImpl};
 
 /// The name an observer reports a command by: on a struct, implements `cqrsx_core::domain::command::Command` with the
 /// type's name (`CancelBooking`). On an enum of commands, every variant carrying one command type
@@ -83,6 +84,25 @@ pub fn derive_rejection(input: TokenStream) -> TokenStream {
     run(rejection::expand_rejection, input.into()).into()
 }
 
+/// The stored name of an aggregate, the version of its state, and the test of the sample of its snapshot, which the
+/// aggregate requires: `#[aggregate(name = "Concert", version = 2)]` on `impl Aggregate for Concert` writes
+/// `const TYPE: &'static str = "Concert";` and `const STATE_VERSION: i32 = 2;` into the `impl`. The name is stored with
+/// the aggregate's events and snapshots and never changes; it is not taken from the type, whose name a refactoring may
+/// change. The tests of the crate do not compile until the module of the aggregate has the function
+/// `tests::snapshot_sample`, a `pub(super)` function of its `mod tests`: the test written by hand that calls
+/// `cqrsx_core::testing::stored::assert_snapshot_sample`. `test = path` names another function, e.g.
+/// `#[aggregate(name = "Concert", version = 2, test = tests::concert_snapshot)]`. The attribute names the test and does
+/// not call it: what the test checks is its own.
+///
+/// Does not compile: a missing `name` or `version`, another key, a key given twice, the attribute given twice, a name
+/// that is not a string or is empty, a version that is not a positive `i32`, a `test` that is not a path, `TYPE` or
+/// `STATE_VERSION` written in the `impl` as well, an `impl` without a trait, an item that is not an `impl`. Examples:
+/// `cqrsx_core::testing::stored::assert_snapshot_sample`.
+#[proc_macro_attribute]
+pub fn aggregate(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    run_on_impl(aggregate::expand_aggregate, arguments.into(), &item.into()).into()
+}
+
 /// A task handler written as a function: `#[task_handler] async fn issue_refund(task: IssueRefund, ctx: &TaskContext,
 /// mail: &Mailer) -> TaskResult`, or, for a task that runs a command, `#[task_handler] async fn record_ticket(task:
 /// RecordTicket, command: TaskCommand) -> TaskResult`. The function becomes a value of its name (a unit struct) that
@@ -123,6 +143,23 @@ fn run_on_type(
         .and_then(|input| expand(arguments, &input))
         .unwrap_or_else(syn::Error::into_compile_error);
     quote! { #item #implementation }
+}
+
+/// Parses the `impl` an attribute is on and expands it with the attribute's arguments: the expansion holds the
+/// `impl`. A refused expansion and an item that is not an `impl` keep the item as it is written, next to its
+/// `compile_error!`, so that the error is the attribute's and not also every use of a missing `impl`.
+fn run_on_impl(
+    expand: fn(TokenStream2, ItemImpl) -> syn::Result<TokenStream2>,
+    arguments: TokenStream2,
+    item: &TokenStream2,
+) -> TokenStream2 {
+    match syn::parse2(item.clone()).and_then(|implementation| expand(arguments, implementation)) {
+        Ok(expanded) => expanded,
+        Err(error) => {
+            let error = error.into_compile_error();
+            quote! { #item #error }
+        }
+    }
 }
 
 /// Parses a derive input and expands it; an input that does not parse and a refused expansion become a
@@ -201,6 +238,35 @@ mod tests {
         let unparsable = run_on_type(named_type, TokenStream2::new(), &quote! { fn seat() {} }).to_string();
         assert!(
             unparsable.starts_with("fn seat () { } :: core :: compile_error !"),
+            "{unparsable}"
+        );
+    }
+
+    fn named_impl(arguments: TokenStream2, implementation: ItemImpl) -> syn::Result<TokenStream2> {
+        let written = quote! { #implementation };
+        let ty = implementation.self_ty;
+        let arguments = arguments.into_iter();
+        Ok(quote! { #written const _: &str = stringify!(#ty #(#arguments)*); })
+    }
+
+    fn refused_impl(_: TokenStream2, implementation: ItemImpl) -> syn::Result<TokenStream2> {
+        Err(syn::Error::new_spanned(implementation.self_ty, "refused"))
+    }
+
+    #[test]
+    fn run_on_impl_expands_a_parsed_impl_and_keeps_a_refused_item_as_written() {
+        let concert = quote! { impl Aggregate for Concert { const TYPE: &'static str = "Concert"; } };
+        assert_eq!(
+            run_on_impl(named_impl, quote! { x }, &concert).to_string(),
+            quote! { #concert const _: &str = stringify!(Concert x); }.to_string()
+        );
+        assert_eq!(
+            run_on_impl(refused_impl, TokenStream2::new(), &concert).to_string(),
+            quote! { #concert ::core::compile_error! { "refused" } }.to_string()
+        );
+        let unparsable = run_on_impl(named_impl, TokenStream2::new(), &quote! { struct Concert; }).to_string();
+        assert!(
+            unparsable.starts_with("struct Concert ; :: core :: compile_error !"),
             "{unparsable}"
         );
     }

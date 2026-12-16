@@ -21,8 +21,8 @@ The **format of a snapshot** says what code computed the snapshot, in two halves
 by its format before its JSON is read.
 
 - Before `|`: the version of the aggregate's state and the formats of its events above version 1. This half is the
-  same for every snapshot of one build. The version of the state is `STATE_VERSION`, a number the aggregate
-  declares, 1 by default.
+  same for every snapshot of one build. The version of the state is the `version` the aggregate
+  declares in `#[aggregate]`, its `STATE_VERSION`.
 - After `|`: the formats of the events the snapshot folds.
 
 <WhatIf scene="snapshot-format" />
@@ -50,9 +50,9 @@ cancellation of release 2.
 - **The second half names what is folded** because the first half stays the same when a type is added. A node of the
   old release must not use a state that folds an event it cannot read. Snapshots that fold no such event stay good
   for both releases, and that keeps a rollback open.
-- **`STATE_VERSION` is raised by hand** when the state may differ for the same events: its type or `apply` changed,
+- **The version of the state is raised by hand** when the state may differ for the same events: its type or `apply` changed,
   or a step was corrected. Release 2 raises it to 2, because its state keeps cents. Nothing else in the format would
-  show such a change. The sample of the state folds a literal history and compares the result with a literal JSON;
+  show such a change. The sample of the snapshot folds a literal history and compares the result with a literal JSON;
   it fails on such a change and asks for the version to be raised.
 - **The cost is one replay per aggregate**: the whole history at its first command that commits, about 0.4 µs an
   event.

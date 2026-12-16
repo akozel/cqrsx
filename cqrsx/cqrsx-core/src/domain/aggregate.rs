@@ -1,4 +1,5 @@
 use crate::domain::{command::Decide, event::Events};
+pub use cqrsx_macros::aggregate;
 use serde::{Serialize, de::DeserializeOwned};
 use std::{fmt, hash::Hash, str::FromStr};
 

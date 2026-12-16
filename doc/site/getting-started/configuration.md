@@ -7,7 +7,7 @@ pageClass: wide
 
 A **module** registers what one aggregate brings: the [aggregate](/getting-started/aggregates) with its rules, its
 [views](/getting-started/views) and the handlers of its [tasks](/getting-started/tasks). The **framework** assembles
-the modules over its stores and runs them. Two steps put the box office to work.
+the modules over its stores and runs them.
 
 ## Register
 
@@ -64,7 +64,7 @@ apart from it, marked blue.
 **The journal** lives in PostgreSQL.
 
 @line:blue .projections(MongoDb)
-**The views** live in MongoDB; the journal stays in PostgreSQL.
+**The views** live in MongoDB.
 
 @line:orange .module(concert::module) .. .module(fan::module)
 **The modules** of the box office and of the fan's ledger.

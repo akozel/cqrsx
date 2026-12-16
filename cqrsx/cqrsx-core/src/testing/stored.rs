@@ -110,11 +110,80 @@ pub fn stored_history<A: Aggregate>(aggregate_id: &str, samples: &[(&str, i32, &
 /// every reader of the journal gets it, encodes to the JSON `sample`; the JSON decodes back into that state; and
 /// `state_version` is the aggregate's.
 ///
+/// An aggregate under `#[aggregate(name = "…", version = N)]` requires the test that calls it: the function `snapshot_sample` of
+/// the `mod tests` of its module, `pub(super)` so that the module sees it (or the function its `test = path` names).
+/// The sample is written with the first version of the state; the test then tells when the state changes and the
+/// version did not.
+///
 /// # Panics
 /// When the version is not `A::STATE_VERSION`, when an event of the history or the sample does not decode, or when
 /// the state is another JSON: the type of the state, `apply` or a step of a chain changed, and the version of the
 /// state did not.
-pub fn assert_state_sample<A: Aggregate>(state_version: i32, history: &[(&str, i32, &str)], sample: &str) {
+///
+/// # Examples
+/// ```
+/// use cqrsx_core::domain::{
+///     aggregate::{Aggregate, aggregate},
+///     command::Decide,
+///     event::{Events, event},
+/// };
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// #[event(name = "SeatBooked", version = 1)]
+/// struct SeatBooked {
+///     seat: String,
+/// }
+///
+/// #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Events)]
+/// enum ConcertEvent {
+///     SeatBooked(SeatBooked),
+/// }
+///
+/// #[derive(Default, Serialize, Deserialize)]
+/// struct Concert {
+///     booked: Vec<String>,
+/// }
+///
+/// #[aggregate(name = "Concert", version = 1)]
+/// impl Aggregate for Concert {
+///     type Id = String;
+///     type Command = ();
+///     type Event = ConcertEvent;
+///     type Rejection = std::fmt::Error;
+///     type Rules = ();
+///
+///     fn apply(&mut self, event: ConcertEvent) {
+///         match event {
+///             ConcertEvent::SeatBooked(booked) => self.booked.push(booked.seat),
+///         }
+///     }
+/// }
+/// # impl Decide<Concert> for () {
+/// #     fn decide(self, _: &Concert, _: &()) -> Result<ConcertEvent, std::fmt::Error> {
+/// #         Err(std::fmt::Error)
+/// #     }
+/// # }
+///
+/// #[cfg(test)]
+/// mod tests {
+///     use super::Concert;
+///     use cqrsx_core::testing::stored::assert_snapshot_sample;
+///
+///     #[test]
+///     pub(super) fn snapshot_sample() {
+///         assert_snapshot_sample::<Concert>(1, &[("SeatBooked", 1, r#"{"seat":"B4"}"#)], r#"{"booked":["B4"]}"#);
+///     }
+/// }
+/// # use cqrsx_core::testing::stored::assert_snapshot_sample;
+/// # assert_eq!((Concert::TYPE, Concert::STATE_VERSION), ("Concert", 1));
+/// # assert_snapshot_sample::<Concert>(1, &[("SeatBooked", 1, r#"{"seat":"B4"}"#)], r#"{"booked":["B4"]}"#);
+/// ```
+#[allow(
+    clippy::test_attr_in_doctest,
+    reason = "the example shows the test the attribute requires; the doctest calls the check itself"
+)]
+pub fn assert_snapshot_sample<A: Aggregate>(state_version: i32, history: &[(&str, i32, &str)], sample: &str) {
     assert!(
         state_version == A::STATE_VERSION,
         "the sample is of the state version {state_version}, the aggregate {} is at {}: update the sample with the version",
@@ -131,8 +200,14 @@ pub fn assert_state_sample<A: Aggregate>(state_version: i32, history: &[(&str, i
     }
     let folded = state_json(&folded);
     let expected: Value = serde_json::from_str(sample).unwrap_or_else(|error| panic!("the sample is not JSON: {error}"));
-    let decoded: A = serde_json::from_value(expected.clone())
-        .unwrap_or_else(|error| panic!("the sample does not decode into the state of {}: {error}", A::TYPE));
+    let decoded: A = serde_json::from_value(expected.clone()).unwrap_or_else(|error| {
+        panic!(
+            "the sample does not decode into the state of {}: {error}\nthe type of the state changed and the version \
+                 of the state did not: raise `STATE_VERSION` of {} and update the sample",
+            A::TYPE,
+            A::TYPE,
+        )
+    });
     assert!(
         folded == expected,
         "the events of the history fold into another state than the sample.\nfolded:  {folded}\nsample:  {expected}\n\
@@ -597,78 +672,85 @@ mod tests {
 
     #[test]
     fn the_state_the_samples_fold_into_is_its_sample() {
-        assert_state_sample::<Till>(1, &SAMPLES, r#"{"totals":{"a":100},"closed":false}"#);
+        assert_snapshot_sample::<Till>(1, &SAMPLES, r#"{"totals":{"a":100},"closed":false}"#);
         // The order of the keys of a map is not a difference.
         let two = [("Paid", 2, PAID_V2), ("Paid", 2, r#"{"till":"b","cents":5}"#)];
-        assert_state_sample::<Till>(1, &two, r#"{"closed":false,"totals":{"b":5,"a":100}}"#);
-        assert_state_sample::<Till>(1, &[], r#"{"totals":{},"closed":false}"#);
-        assert_state_sample::<other_apply::Till>(1, &SAMPLES[1..], r#"{"totals":{},"closed":false}"#);
-        assert_state_sample::<Till>(1, &SAMPLES[1..], TOTALS);
+        assert_snapshot_sample::<Till>(1, &two, r#"{"closed":false,"totals":{"b":5,"a":100}}"#);
+        assert_snapshot_sample::<Till>(1, &[], r#"{"totals":{},"closed":false}"#);
+        assert_snapshot_sample::<other_apply::Till>(1, &SAMPLES[1..], r#"{"totals":{},"closed":false}"#);
+        assert_snapshot_sample::<Till>(1, &SAMPLES[1..], TOTALS);
     }
 
     #[test]
     #[should_panic(expected = "fold into another state than the sample")]
-    fn the_state_sample_fails_on_a_field_the_state_does_not_have() {
-        assert_state_sample::<Till>(1, &SAMPLES[..2], r#"{"totals":{"a":100},"closed":false,"extra":1}"#);
+    fn the_snapshot_sample_fails_on_a_field_the_state_does_not_have() {
+        assert_snapshot_sample::<Till>(1, &SAMPLES[..2], r#"{"totals":{"a":100},"closed":false,"extra":1}"#);
     }
 
     #[test]
     #[should_panic(expected = "fold into another state than the sample")]
-    fn the_state_sample_fails_on_a_default_field_the_sample_lacks() {
-        assert_state_sample::<Till>(1, &SAMPLES[..2], r#"{"totals":{"a":100}}"#);
+    fn the_snapshot_sample_fails_on_a_default_field_the_sample_lacks() {
+        assert_snapshot_sample::<Till>(1, &SAMPLES[..2], r#"{"totals":{"a":100}}"#);
     }
 
     #[test]
-    #[should_panic(expected = "the sample does not decode into the state of till")]
-    fn the_state_sample_fails_on_a_sample_that_does_not_decode() {
-        assert_state_sample::<Till>(1, &SAMPLES, r#"{"totals":"none"}"#);
+    fn the_snapshot_sample_fails_on_a_sample_that_does_not_decode_and_says_to_raise_the_version() {
+        let message = panic_message(|| assert_snapshot_sample::<Till>(1, &SAMPLES, r#"{"totals":"none"}"#));
+        assert!(
+            message.starts_with("the sample does not decode into the state of till: "),
+            "{message}"
+        );
+        assert!(
+            message.ends_with("raise `STATE_VERSION` of till and update the sample"),
+            "{message}"
+        );
     }
 
     #[test]
     #[should_panic(expected = "the sample is not JSON")]
-    fn the_state_sample_fails_on_a_sample_that_is_not_json() {
-        assert_state_sample::<Till>(1, &[], "totals");
+    fn the_snapshot_sample_fails_on_a_sample_that_is_not_json() {
+        assert_snapshot_sample::<Till>(1, &[], "totals");
     }
 
     #[test]
     #[should_panic(expected = "the event Paid v1 of the history does not decode")]
-    fn the_state_sample_fails_on_an_event_of_the_history_that_does_not_decode() {
-        assert_state_sample::<Till>(1, &[("Paid", 1, r#"{"till":"a"}"#)], TOTALS);
+    fn the_snapshot_sample_fails_on_an_event_of_the_history_that_does_not_decode() {
+        assert_snapshot_sample::<Till>(1, &[("Paid", 1, r#"{"till":"a"}"#)], TOTALS);
     }
 
     #[test]
     #[should_panic(expected = "the sample is of the state version 2, the aggregate till is at 1")]
-    fn the_state_sample_fails_on_another_version_of_the_state() {
-        assert_state_sample::<Till>(2, &[], r#"{"totals":{},"closed":false}"#);
+    fn the_snapshot_sample_fails_on_another_version_of_the_state() {
+        assert_snapshot_sample::<Till>(2, &[], r#"{"totals":{},"closed":false}"#);
     }
 
     #[test]
     #[should_panic(expected = "fold into another state than the sample")]
-    fn the_state_sample_fails_on_another_apply() {
-        assert_state_sample::<other_apply::Till>(1, &SAMPLES[1..], TOTALS);
+    fn the_snapshot_sample_fails_on_another_apply() {
+        assert_snapshot_sample::<other_apply::Till>(1, &SAMPLES[1..], TOTALS);
     }
 
     #[test]
     #[should_panic(expected = "fold into another state than the sample")]
-    fn the_state_sample_fails_on_another_step() {
-        assert_state_sample::<other_step::Till>(1, &SAMPLES[..1], r#"{"totals":{"a":100},"closed":false}"#);
+    fn the_snapshot_sample_fails_on_another_step() {
+        assert_snapshot_sample::<other_step::Till>(1, &SAMPLES[..1], r#"{"totals":{"a":100},"closed":false}"#);
     }
 
     #[test]
-    fn the_state_sample_of_another_step_matches_its_own_factor() {
-        assert_state_sample::<other_step::Till>(1, &SAMPLES[..1], r#"{"totals":{"a":10},"closed":false}"#);
+    fn the_snapshot_sample_of_another_step_matches_its_own_factor() {
+        assert_snapshot_sample::<other_step::Till>(1, &SAMPLES[..1], r#"{"totals":{"a":10},"closed":false}"#);
     }
 
     #[test]
     #[should_panic(expected = "read back and written again is another JSON")]
-    fn the_state_sample_fails_on_a_state_that_does_not_read_what_it_writes() {
-        assert_state_sample::<Skewed>(1, &[("Noted", 1, NOTED)], r#"{"seen":1}"#);
+    fn the_snapshot_sample_fails_on_a_state_that_does_not_read_what_it_writes() {
+        assert_snapshot_sample::<Skewed>(1, &[("Noted", 1, NOTED)], r#"{"seen":1}"#);
     }
 
     #[test]
     #[should_panic(expected = "the state of unencodable does not encode to JSON")]
-    fn the_state_sample_fails_on_a_state_that_does_not_encode() {
-        assert_state_sample::<Unencodable>(1, &[("Noted", 1, NOTED)], r#"{"keyed":{}}"#);
+    fn the_snapshot_sample_fails_on_a_state_that_does_not_encode() {
+        assert_snapshot_sample::<Unencodable>(1, &[("Noted", 1, NOTED)], r#"{"keyed":{}}"#);
     }
 
     /// The tasks of the samples below: each type is stored under a format of its own, and the types that share a

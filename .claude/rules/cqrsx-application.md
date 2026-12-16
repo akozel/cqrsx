@@ -24,6 +24,8 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
 
 4. An aggregate has no command handler. `impl Aggregate` names its commands, events, rejection and rules
    (`type Command = ConcertCommand;`), and `apply` is its state machine: the command decides, the aggregate remembers.
+   Its stored name and the version of its state stand above it, `#[aggregate(name = "Concert", version = 2)]`, never
+   as `const TYPE` and `const STATE_VERSION` in the `impl`.
 5. Every command decides itself, in its own file: `impl Decide<Concert> for BookSeat`. The rules a decision depends on
    are `type Rules`, given at registration (`aggregate::<Concert>(ConcertRules { .. })`) and never read from history.
 6. A command carries business data only; its id is not one of its fields (rule 9).
@@ -82,14 +84,15 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     validates when it is parsed (an id, a seat) may accept more later, never less: an old event must still parse.
 22. Every stored format has a sample of its JSON in the tests (`assert_every_format_has_a_sample`), added in the
     release that adds the version; a test of a use case that starts from an old history stores a snapshot with it.
-    The state of every aggregate has a sample of its snapshot (`assert_state_sample`): a changed sample means a
-    raised `STATE_VERSION`. Every format of a task a handler is registered for has a sample of its JSON too
-    (`assert_every_task_format_has_a_sample`, over the formats of the framework's dispatcher), added in the release
-    that adds the version. The structure of an existing version of a task is not edited in place: a renamed or
+    The state of every aggregate has a sample of its snapshot: the test `snapshot_sample` of the `mod tests` of its
+    module, `pub(super)`, which calls `assert_snapshot_sample` (`#[aggregate]` does not compile the tests without it).
+    A changed sample means a raised `version`. Every format of a task a handler is registered for has a sample of its
+    JSON too (`assert_every_task_format_has_a_sample`, over the formats of the framework's dispatcher), added in the
+    release that adds the version. The structure of an existing version of a task is not edited in place: a renamed or
     retyped field is a new version.
-23. The aggregate raises `STATE_VERSION` whenever the state may differ for the same events: the type of the state
-    changes (a field added, removed, renamed or retyped, with a default or without), `apply` changes, or a step of
-    a chain is corrected. Snapshots of another version are not used.
+23. The aggregate raises the `version` of its `#[aggregate]` (its `STATE_VERSION`) whenever the state may differ for
+    the same events: the type of the state changes (a field added, removed, renamed or retyped, with a default or
+    without), `apply` changes, or a step of a chain is corrected. Snapshots of another version are not used.
 24. A view whose `apply` or shape changes gets a new `NAME` (it is built from the start of the journal, and the
     old one is dropped later) or is rebuilt after the release (`request_rebuild`, then `verify`). A view that
     keeps its name and changed its shape stands with a `deserialization` failure until the rebuild is requested;

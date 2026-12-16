@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use chrono::NaiveDate;
-use cqrsx_core::domain::aggregate::Aggregate;
+use cqrsx_core::domain::aggregate::{Aggregate, aggregate};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -71,16 +71,13 @@ impl Concert {
     }
 }
 
+#[aggregate(name = "Concert", version = 2)]
 impl Aggregate for Concert {
-    const TYPE: &'static str = "Concert";
     type Id = ConcertId;
     type Command = ConcertCommand;
     type Event = ConcertEvent;
     type Rejection = ConcertError;
     type Rules = ConcertRules;
-
-    /// 2: the price of a booking is kept in cents.
-    const STATE_VERSION: i32 = 2;
 
     /// The state machine: how every fact changes the concert. Loading a concert from the journal
     /// calls only this.
@@ -108,5 +105,27 @@ impl Aggregate for Concert {
                 self.bookings.remove(&seat);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Concert;
+    use cqrsx_core::testing::stored::assert_snapshot_sample;
+
+    const CONCERT_ANNOUNCED: &str =
+        r#"{"artist":"Radiohead","city":"Tbilisi","date":"2026-11-21","capacity":40}"#;
+    const SEAT_BOOKED_V1: &str = r#"{"seat":"B4","fan_id":"fox","fan_name":"Fox","booking_id":"00000000-0000-0000-0000-000000000001","price":80}"#;
+
+    #[test]
+    pub(super) fn snapshot_sample() {
+        assert_snapshot_sample::<Concert>(
+            2,
+            &[
+                ("ConcertAnnounced", 1, CONCERT_ANNOUNCED),
+                ("SeatBooked", 1, SEAT_BOOKED_V1),
+            ],
+            r#"{"info":{"artist":"Radiohead","city":"Tbilisi","date":"2026-11-21"},"bookings":{"B4":{"fan_id":"fox","fan_name":"Fox","booking_id":"00000000-0000-0000-0000-000000000001","price_cents":8000}}}"#,
+        );
     }
 }

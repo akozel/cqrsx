@@ -92,7 +92,7 @@ errors of building and running a framework are in
 |---|---|---|
 | `TestFramework` | `cqrsx-core` (feature `test-utils`) | Aggregate given/when/then tests of a decision and a rejection, without a runtime. |
 | `TestCommandExecutor` | `cqrsx-core` (feature `test-utils`) | Use-case tests over a journal in memory, or a store of the test's own. |
-| `stored_event`, `assert_every_format_has_a_sample`, `stored_history`, `assert_state_sample`, `stored_task`, `TaskSample`, `assert_every_task_format_has_a_sample` | `cqrsx-core` (feature `test-utils`) | Samples of stored events, of a snapshot's state and of stored tasks: every format of the events is read, the history of an older release is put in a journal in memory, every format a task handler is registered for has a sample that reads. |
+| `stored_event`, `assert_every_format_has_a_sample`, `stored_history`, `assert_snapshot_sample`, `stored_task`, `TaskSample`, `assert_every_task_format_has_a_sample` | `cqrsx-core` (feature `test-utils`) | Samples of stored events, of a snapshot's state and of stored tasks: every format of the events is read, the history of an older release is put in a journal in memory, every format a task handler is registered for has a sample that reads. |
 | `UnavailableStore` | `cqrsx-core` (feature `test-utils`) | An aggregate store that is never reachable, for the unavailable branches. |
 | `TaskContext::new`, `TaskCommand::new` | `cqrsx-core` (`TaskCommand::new`: feature `test-utils`) | Exercise a handler with an attempt, a retry pause and dependencies, and its command with the executors. |
 | `MemoryEventRepository`, `MemoryTaskQueue`, `MemoryCheckpointStore`, `MemoryViewRepository` | `cqrsx-core` (feature `test-utils`) | The stores in memory (`cqrsx_core::memory`): the journal with its outbox, the task queue over that outbox (inspect its delivery and settlement), the checkpoints and the views. |
@@ -102,8 +102,9 @@ The functions of `cqrsx_core::testing::stored` check samples of what the journal
 row keeps it: a type, a version and a payload. `stored_event` reads one through the chain of versions, as every reader of the journal
 does. `assert_every_format_has_a_sample` demands a decoding sample of every format the events list and of no other.
 `stored_history` makes the rows of an aggregate's journal of them, for a journal in memory beside the snapshot of an older
-release. `assert_state_sample` checks that the events of such a history fold into the state a snapshot sample holds, which
-reads back as it was written. A task has no chain of versions, every format is read by a type of its own: `stored_task`
+release. `assert_snapshot_sample` checks that the events of such a history fold into the state a snapshot sample holds,
+which reads back as it was written; an aggregate under `#[aggregate(name = "…", version = N)]` does not compile its tests
+until its module has that test, `tests::snapshot_sample`. A task has no chain of versions, every format is read by a type of its own: `stored_task`
 reads a sample as that type, by the decoder every task handler's adapter uses, and `assert_every_task_format_has_a_sample`
 demands, of the formats the handlers are registered for (`TaskDispatcher::formats`), a `TaskSample` of each and of no
 other, which decodes and reads back, written again, as the same JSON.
@@ -111,7 +112,7 @@ other, which decodes and reads back, written again, as the same JSON.
 How a new version of an event is declared and its step checked is on the page [Changing an event](https://github.com/akozel/cqrsx/blob/main/doc/site/changes/event.md).
 
 ```
-# use cqrsx_core::domain::{aggregate::Aggregate, command::Decide, event::{Events, event}};
+# use cqrsx_core::domain::{aggregate::{Aggregate, aggregate}, command::Decide, event::{Events, event}};
 # use serde::{Deserialize, Serialize};
 # use std::{collections::BTreeMap, convert::Infallible};
 # #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -139,8 +140,8 @@ How a new version of an event is declared and its step checked is on the page [C
 # struct Concert {
 #     booked: BTreeMap<String, u32>,
 # }
+# #[aggregate(name = "Concert", version = 1)]
 # impl Aggregate for Concert {
-#     const TYPE: &'static str = "concert";
 #     type Id = String;
 #     type Command = ();
 #     type Event = ConcertEvent;
@@ -174,8 +175,8 @@ How a new version of an event is declared and its step checked is on the page [C
 use cqrsx_core::{
     task::format::TaskFormat,
     testing::stored::{
-        TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_state_sample, stored_event,
-        stored_task,
+        TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_snapshot_sample,
+        stored_event, stored_task,
     },
 };
 
@@ -191,8 +192,8 @@ assert_eq!(
     stored_event::<ConcertEvent>("SeatBooked", 1, SEAT_BOOKED_V1).unwrap(),
     stored_event::<ConcertEvent>("SeatBooked", 2, SEAT_BOOKED_V2).unwrap(),
 );
-// The state a snapshot holds is what the stored events fold into.
-assert_state_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"booked":{"B4":8000}}"#);
+// The state a snapshot holds is what the stored events fold into: the test `snapshot_sample` of the aggregate.
+assert_snapshot_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"booked":{"B4":8000}}"#);
 // Every format a task handler is registered for has a sample that reads and reads back as it was written.
 assert_every_task_format_has_a_sample(
     &[TaskFormat::of::<RefundV1>(), TaskFormat::of::<RefundV2>()],

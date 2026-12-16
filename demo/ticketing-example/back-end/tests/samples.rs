@@ -1,16 +1,16 @@
-//! The stored formats: a sample of the JSON of every event, of every task and of the snapshot of every
-//! aggregate, as literals. A change of a type that no longer reads or writes its sample fails here,
-//! before a release does.
+//! The stored formats: a sample of the JSON of every event and of every task, as literals. A change
+//! of a type that no longer reads its sample fails here, before a release does. The sample of the
+//! snapshot of an aggregate lies next to the aggregate, in the tests of its module.
 #![allow(clippy::unwrap_used)]
 mod support;
 
 use cqrsx_core::testing::stored::{
     TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample,
-    assert_state_sample, stored_event, stored_task,
+    stored_event, stored_task,
 };
 use support::{Mailbox, box_office};
 use ticketing_example::{
-    concert::domain::{Concert, ConcertEvent},
+    concert::domain::ConcertEvent,
     fan::{
         application::{
             issue_refund::{IssueRefundV1, IssueRefundV2},
@@ -18,7 +18,7 @@ use ticketing_example::{
             record_ticket::{RecordTicketV1, RecordTicketV2},
             send_e_ticket::SendETicketV1,
         },
-        domain::{Fan, FanEvent},
+        domain::FanEvent,
     },
 };
 
@@ -121,30 +121,6 @@ fn a_cancelled_ticket_of_release_1_reads_as_the_same_ticket_in_cents() {
     assert_eq!(
         read(1, TICKET_CANCELLED_V1).unwrap(),
         read(2, TICKET_CANCELLED_V2).unwrap()
-    );
-}
-
-#[test]
-fn the_concert_snapshot_is_what_its_events_fold_into() {
-    assert_state_sample::<Concert>(
-        2,
-        &[
-            ("ConcertAnnounced", 1, CONCERT_ANNOUNCED),
-            ("SeatBooked", 1, SEAT_BOOKED_V1),
-        ],
-        r#"{"info":{"artist":"Radiohead","city":"Tbilisi","date":"2026-11-21"},"bookings":{"B4":{"fan_id":"fox","fan_name":"Fox","booking_id":"00000000-0000-0000-0000-000000000001","price_cents":8000}}}"#,
-    );
-}
-
-#[test]
-fn the_fan_snapshot_is_what_its_events_fold_into() {
-    assert_state_sample::<Fan>(
-        2,
-        &[
-            ("TicketRecorded", 1, TICKET_RECORDED_V1),
-            ("TicketCancelled", 2, TICKET_CANCELLED_V2),
-        ],
-        r#"{"tickets":{"00000000-0000-0000-0000-000000000001":{"concert_id":"radiohead-2026-11-21","seat":"B4","price_cents":8000,"state":"cancelled"}}}"#,
     );
 }
 

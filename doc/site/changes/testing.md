@@ -30,13 +30,18 @@ edited.
 ```
 
 The state of an aggregate has a sample too: the JSON of a snapshot, compared with what the sample events fold
-into.
+into. It lies next to the aggregate, in the tests of its module, and `#[aggregate]` does not let the tests compile
+without it ([The snapshot](/getting-started/aggregates#the-snapshot)):
 
-```scene demo/ticketing-example/back-end/tests/samples.rs
-@lines assert_state_sample::<Concert>( .. ("SeatBooked", 1, SEAT_BOOKED_V1),
+```scene demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
+@lines mod tests {
+@lines #[test] .. ("SeatBooked", 1, SEAT_BOOKED_V1),
+
+@line pub(super) fn snapshot_sample() {
+**The test the aggregate requires**, by this name; `pub(super)`, so that the aggregate sees it.
 
 @line 2,
-**The version of the state.** A state that changes without a raised `STATE_VERSION` fails here.
+**The version of the state.** A state that changes without a raised `version` fails here.
 ```
 
 ## From the history of release 1

@@ -10,21 +10,22 @@ from the events each time the aggregate is loaded. So its type and its `apply` c
 
 ## In code
 
-Release 2 keeps the price of a booking in cents. The state changes, and its number, `STATE_VERSION`, is raised:
+Release 2 keeps the price of a booking in cents. The state changes, and its `version` is raised:
 
 ```scene-diff demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
 @show pub struct Booking
-@lines impl Aggregate for Concert {
-@lines const STATE_VERSION: i32 = 2;
+@lines #[aggregate(name = "Concert", version = 2)] .. type Id = ConcertId;
 
 @was pub price_cents: u64,
 pub price: u32,
 
-@added const STATE_VERSION: i32 = 2;
+@was #[aggregate(name = "Concert", version = 2)]
+#[aggregate(name = "Concert", version = 1)]
 ```
 
-The number is raised whenever the state may differ for the same events: the type of the state changes, `apply`
-changes, an upcast is corrected. An aggregate that does not write the number has version 1.
+The version is raised whenever the state may differ for the same events: the type of the state changes, `apply`
+changes, an upcast is corrected. The [sample of the snapshot](/changes/testing#a-sample-of-every-stored-format)
+changes with it.
 
 ## The snapshot
 

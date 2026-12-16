@@ -6,7 +6,7 @@ use crate::{
     },
     shared::domain::{ConcertId, FanId, venue::SeatId},
 };
-use cqrsx_core::domain::aggregate::Aggregate;
+use cqrsx_core::domain::aggregate::{Aggregate, aggregate};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -39,16 +39,13 @@ impl Fan {
     }
 }
 
+#[aggregate(name = "Fan", version = 2)]
 impl Aggregate for Fan {
-    const TYPE: &'static str = "Fan";
     type Id = FanId;
     type Command = FanCommand;
     type Event = FanEvent;
     type Rejection = FanError;
     type Rules = ();
-
-    /// 2: the price of a ticket is kept in cents.
-    const STATE_VERSION: i32 = 2;
 
     fn apply(&mut self, event: FanEvent) {
         match event {
@@ -72,5 +69,26 @@ impl Aggregate for Fan {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Fan;
+    use cqrsx_core::testing::stored::assert_snapshot_sample;
+
+    const TICKET_RECORDED_V1: &str = r#"{"booking_id":"00000000-0000-0000-0000-000000000001","concert_id":"radiohead-2026-11-21","seat":"B4","price":80}"#;
+    const TICKET_CANCELLED_V2: &str = r#"{"booking_id":"00000000-0000-0000-0000-000000000001","cancellation_id":"00000000-0000-0000-0000-000000000002","concert_id":"radiohead-2026-11-21","seat":"B4","refund_cents":8000}"#;
+
+    #[test]
+    pub(super) fn snapshot_sample() {
+        assert_snapshot_sample::<Fan>(
+            2,
+            &[
+                ("TicketRecorded", 1, TICKET_RECORDED_V1),
+                ("TicketCancelled", 2, TICKET_CANCELLED_V2),
+            ],
+            r#"{"tickets":{"00000000-0000-0000-0000-000000000001":{"concert_id":"radiohead-2026-11-21","seat":"B4","price_cents":8000,"state":"cancelled"}}}"#,
+        );
     }
 }

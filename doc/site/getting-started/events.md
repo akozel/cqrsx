@@ -26,13 +26,11 @@ version of every variant.
 **A variant per event**, holding the event's own type.
 ```
 
-A variant holds the event itself:
-
 ```scene demo/ticketing-example/back-end/src/concert/domain/events/seat_booked.rs
 @lines #[event(name = "SeatBooked", version = 1)] .. pub price: u32,
 
 @line #[event(name = "SeatBooked", version = 1)]
-**A name and a version.** The event store keeps them with every event: by them it knows how to read the event.
+**The event store keeps the name and the version** with every event: by them it knows how to read the event.
 ```
 
 To get the state of the [aggregate](/getting-started/aggregates), the framework loads its last
@@ -43,7 +41,7 @@ written; the result is the current state:
 ```scene demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
 @lines impl Aggregate for Concert {
 @show fn apply(&mut self, event: ConcertEvent)
-the name and the types of the aggregate
+the types of the aggregate
 
 @line fn apply(
 **One arm per event.** `apply` never refuses: a fact has already happened, so no rule is checked here.

@@ -40,12 +40,13 @@
 //
 //     ```scene-diff demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
 //     @show pub struct Booking
-//     @lines const STATE_VERSION: i32 = 2;
+//     @lines #[aggregate(name = "Concert", version = 2)]
 //
 //     @was pub price_cents: u64,
 //     pub price: u32,
 //
-//     @added const STATE_VERSION: i32 = 2;
+//     @was #[aggregate(name = "Concert", version = 2)]
+//     #[aggregate(name = "Concert", version = 1)]
 //     ```
 //
 // `@show`, `@lines` and `@fold` say what is shown, as in a scene. `@added` names a line of the file (or `a .. b`)

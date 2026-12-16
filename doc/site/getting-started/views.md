@@ -48,7 +48,7 @@ A query asks for one document by the id of the concert and never touches the jou
 @show match found.map_err(
 
 @line let found = cqrsx
-**One read** of one document. The journal is not touched.
+**One read** of one document.
 
 @line Some(hall) =>
 **The hall**, with `last_sequence`: the number of the last event it holds.

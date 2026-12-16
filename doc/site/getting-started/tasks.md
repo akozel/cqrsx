@@ -54,8 +54,6 @@ follow-up cannot exist.
 
 ## A task handler
 
-The work of a task handler is one command to another aggregate, or one effect outside: an e-mail.
-
 ### A command to another aggregate
 
 ```scene demo/ticketing-example/back-end/src/fan/application/record_ticket.rs
@@ -87,4 +85,3 @@ rejection fails the task.
 ```
 
 The module gives each type of task its handler and its policy: `.task(send_e_ticket, policies.mail)`.
-`tests/tasks.rs` follows a booking through both tasks, with a mail service that refuses twice.

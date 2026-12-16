@@ -235,8 +235,8 @@ const SCENES: Record<string, Scene> = {
       },
       {
         button: 'THE STATE CHANGED',
-        rows: [READS_E1, READS_E2, { stored: SAMPLE_STATE, by: 'equals', got: bad('the sample events, applied', 'another JSON: raise STATE_VERSION') }, READS_T1],
-        note: '<b>The state or <code>apply</code> changed, and <code>STATE_VERSION</code> did not.</b> The events fold into another JSON than the sample, so a snapshot of the old code would be taken for the new state.',
+        rows: [READS_E1, READS_E2, { stored: SAMPLE_STATE, by: 'equals', got: bad('the sample events, applied', 'another JSON: raise the version') }, READS_T1],
+        note: '<b>The state or <code>apply</code> changed, and its <code>version</code> did not.</b> The events fold into another JSON than the sample, so a snapshot of the old code would be taken for the new state.',
       },
       {
         button: 'A VERSION WITHOUT A SAMPLE',

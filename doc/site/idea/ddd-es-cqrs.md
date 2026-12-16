@@ -1,7 +1,7 @@
 # DDD + ES + CQRS
 
 Domain-Driven Design, Event Sourcing and CQRS are not three ways to build a system. They are three sides
-of one, and each begins where another ends. Look at one side at a time.
+of one, and each begins where another ends.
 
 <PatternTriangle />
 
