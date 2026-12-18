@@ -39,7 +39,7 @@ pub(crate) struct Show {
 
 /// The booking as the box office first stored it: the fan under `holder`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[event(name = "seat_booked", version = 1)]
+#[event(name = "seat_booked", version = 1, test = false)]
 pub(crate) struct SeatBookedV1 {
     pub(crate) seat: String,
     pub(crate) holder: String,
@@ -47,7 +47,7 @@ pub(crate) struct SeatBookedV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[event(name = "seat_booked", version = 2, previous = SeatBookedV1)]
+#[event(name = "seat_booked", version = 2, previous = SeatBookedV1, test = false)]
 pub(crate) struct SeatBooked {
     pub(crate) seat: String,
     pub(crate) fan: String,
@@ -127,7 +127,7 @@ pub(crate) struct Wallet {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[event(name = "ticket_recorded", version = 1)]
+#[event(name = "ticket_recorded", version = 1, test = false)]
 pub(crate) struct TicketRecorded {
     pub(crate) seat: String,
 }

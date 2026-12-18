@@ -13,12 +13,12 @@ pub(crate) struct Ledger {
 }
 /// The delta as the ledger first stored it: `{"amount": n}`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[event(name = "delta", version = 1)]
+#[event(name = "delta", version = 1, test = false)]
 pub(crate) struct DeltaV1 {
     pub amount: i32,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[event(name = "delta", version = 2, previous = DeltaV1)]
+#[event(name = "delta", version = 2, previous = DeltaV1, test = false)]
 pub(crate) struct Delta(pub i32);
 impl From<DeltaV1> for Delta {
     fn from(v1: DeltaV1) -> Self {

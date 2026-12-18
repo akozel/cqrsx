@@ -41,11 +41,18 @@ pub fn derive_decide(input: TokenStream) -> TokenStream {
 /// `From<Previous>` or a `Step<Previous>`; the type then reads every stored format of its chain. The attribute stands
 /// above or below the type's `#[derive(…)]`, and the type stays as it is written.
 ///
+/// The type requires the test of its sample, and a later version also the test of its upcast: compiled with the tests
+/// only, the attribute names the functions `tests::event_sample` and `tests::event_upcast` of the type's module without
+/// calling them, so the tests do not compile until they are written and their module shows them (`pub(super)`).
+/// `test = path` names another test of the sample, `test = false` requires neither. The test of the sample calls
+/// `cqrsx_core::testing::stored::assert_event_sample`, or `assert_event_roundtrip` for the version the code writes;
+/// the test of the upcast calls `assert_event_upcast`.
+///
 /// Checked when the application compiles: the first version is 1; the previous version is exactly one less; the step
 /// between the two is written. Does not compile: a missing key, another key, a key given twice, the attribute given
 /// twice, a name that is not a string, is empty or holds `;` or `|`, a version that is not a positive `i32`, a
-/// `previous` that is not a type, a type or an enum with parameters or a `where` clause, an item that is not a type.
-/// Examples: `cqrsx_core::domain::event::Event`.
+/// `previous` that is not a type, a `test` that is neither a path nor `false`, a type or an enum with parameters or a
+/// `where` clause, an item that is not a type. Examples: `cqrsx_core::domain::event::Event`.
 #[proc_macro_attribute]
 pub fn event(arguments: TokenStream, item: TokenStream) -> TokenStream {
     run_on_type(event::expand_event, arguments.into(), &item.into()).into()

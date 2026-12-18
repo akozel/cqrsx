@@ -16,3 +16,17 @@ pub struct BookingCancelledV1 {
     /// The price paid at the booking, taken from history, in whole euros.
     pub refund: u32,
 }
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::BookingCancelledV1;
+    use cqrsx_core::testing::stored::assert_event_sample;
+
+    /// The event as release 1 stored it; the test of the next version reads it through the step.
+    pub(crate) const SAMPLE_V1: &str = r#"{"seat":"B4","fan_id":"fox","booking_id":"00000000-0000-0000-0000-000000000001","cancellation_id":"00000000-0000-0000-0000-000000000002","refund":80}"#;
+
+    #[test]
+    pub(super) fn event_sample() {
+        assert_event_sample::<BookingCancelledV1>(SAMPLE_V1);
+    }
+}

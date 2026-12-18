@@ -66,6 +66,8 @@ A **snapshot** is the state of an aggregate as of one event: a load reads it and
 [events](/getting-started/events) after it. The event store keeps it as a row of `snapshots`: the `name` and the id
 of the aggregate, the number of that event, the `version` of the state and the state as JSON.
 
+## Contract test
+
 `snapshot_sample` is a contract test of the aggregate: it fixes how the state of one `version` is stored.
 `#[aggregate]` does not let the tests compile without it.
 

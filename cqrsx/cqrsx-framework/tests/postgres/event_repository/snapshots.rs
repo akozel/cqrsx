@@ -261,16 +261,16 @@ mod releases {
         use super::*;
 
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "Paid", version = 1)]
+        #[event(name = "Paid", version = 1, test = false)]
         pub(crate) struct Paid {
             pub(crate) seat: String,
             pub(crate) euros: u64,
         }
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "Noted", version = 1)]
+        #[event(name = "Noted", version = 1, test = false)]
         pub(crate) struct Noted;
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "Refunded", version = 1)]
+        #[event(name = "Refunded", version = 1, test = false)]
         pub(crate) struct Refunded {
             pub(crate) seat: String,
             pub(crate) amount: u64,
@@ -326,13 +326,13 @@ mod releases {
         use super::*;
 
         #[derive(Debug, Clone, PartialEq, Deserialize)]
-        #[event(name = "Paid", version = 1)]
+        #[event(name = "Paid", version = 1, test = false)]
         pub(crate) struct PaidInEuros {
             pub(crate) seat: String,
             pub(crate) euros: u64,
         }
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "Paid", version = 2, previous = PaidInEuros)]
+        #[event(name = "Paid", version = 2, previous = PaidInEuros, test = false)]
         pub(crate) struct Paid {
             pub(crate) seat: String,
             pub(crate) cents: u64,
@@ -346,10 +346,10 @@ mod releases {
             }
         }
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "Noted", version = 1)]
+        #[event(name = "Noted", version = 1, test = false)]
         pub(crate) struct Noted;
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "Refunded", version = 1)]
+        #[event(name = "Refunded", version = 1, test = false)]
         pub(crate) struct Refunded {
             pub(crate) seat: String,
             pub(crate) amount: u64,
@@ -411,7 +411,7 @@ mod releases {
         use super::*;
 
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "SeatBooked", version = 1)]
+        #[event(name = "SeatBooked", version = 1, test = false)]
         pub(crate) struct SeatBooked {
             pub(crate) seat: String,
         }
@@ -449,12 +449,12 @@ mod releases {
         use super::*;
 
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "SeatBooked", version = 1)]
+        #[event(name = "SeatBooked", version = 1, test = false)]
         pub(crate) struct SeatBooked {
             pub(crate) seat: String,
         }
         #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-        #[event(name = "SeatMoved", version = 1)]
+        #[event(name = "SeatMoved", version = 1, test = false)]
         pub(crate) struct SeatMoved {
             pub(crate) from: String,
             pub(crate) to: String,

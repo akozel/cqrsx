@@ -63,3 +63,24 @@ event itself: its name, its version and its JSON. The others are what the event 
 is, its number, when it was written and which command wrote it.
 
 <StoredEvent />
+
+## Contract test
+
+`event_sample` is a contract test of the event: it fixes how one `version` of the event is stored.
+`#[event]` does not let the tests compile without it. A new version of the event gets one of its own, and one more
+for its upcast: [Testing a change](/changes/testing).
+
+```scene demo/ticketing-example/back-end/src/concert/domain/events/seat_booked.rs
+@lines const SAMPLE_V1
+@lines /// Release 1 writes the sample of version 1 .. pub(super) fn event_sample() {
+@lines assert_event_roundtrip::<SeatBooked>(SAMPLE_V1);
+
+@line const SAMPLE_V1
+**The event as the event store holds it**: its JSON, written by hand.
+
+@line pub(super) fn event_sample() {
+**`pub(super)`**, so that the event sees the test.
+
+@line assert_event_roundtrip::<SeatBooked>(SAMPLE_V1);
+**It reads, and is written back as the same JSON**: a struct changed without a new version fails here.
+```

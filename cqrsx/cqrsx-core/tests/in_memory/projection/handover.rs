@@ -33,7 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 /// The delta as the next release writes it: `{"value": n}`, version 3; it reads the versions before.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[event(name = "delta", version = 3, previous = Delta)]
+#[event(name = "delta", version = 3, previous = Delta, test = false)]
 struct DeltaV3 {
     value: i64,
 }

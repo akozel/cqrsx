@@ -35,7 +35,7 @@ use uuid::Uuid;
 
 /// The booking as a build of the first release knows it, and no other: the format `seat_booked` v1 only.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[event(name = "seat_booked", version = 1)]
+#[event(name = "seat_booked", version = 1, test = false)]
 struct OldSeatBooked {
     seat: String,
     holder: String,

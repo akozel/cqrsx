@@ -451,14 +451,14 @@ mod tests {
 
     /// The amount as the aggregate first stored it: whole units.
     #[derive(Debug, Clone, PartialEq, Deserialize)]
-    #[crate::domain::event::event(name = "tallied", version = 1)]
+    #[crate::domain::event::event(name = "tallied", version = 1, test = false)]
     struct TalliedV1 {
         amount: i64,
     }
 
     /// The amount in hundredths, the current version.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[crate::domain::event::event(name = "tallied", version = 2, previous = TalliedV1)]
+    #[crate::domain::event::event(name = "tallied", version = 2, previous = TalliedV1, test = false)]
     struct Tallied {
         hundredths: i64,
     }

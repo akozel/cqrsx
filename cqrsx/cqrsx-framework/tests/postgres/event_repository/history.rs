@@ -50,13 +50,13 @@ mod contracts {
 
     /// The renaming of a thing as the journal first stored it: `{"title": …}`.
     #[derive(Debug, Clone, PartialEq, Deserialize)]
-    #[event(name = "renamed", version = 1)]
+    #[event(name = "renamed", version = 1, test = false)]
     struct RenamedV1 {
         title: String,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "renamed", version = 2, previous = RenamedV1)]
+    #[event(name = "renamed", version = 2, previous = RenamedV1, test = false)]
     struct Renamed {
         text: String,
     }
@@ -69,16 +69,16 @@ mod contracts {
 
     /// A unit struct: its payload is `null`.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "opened", version = 1)]
+    #[event(name = "opened", version = 1, test = false)]
     struct Opened;
 
     /// Tuple structs: their payload is a number and a string.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "counted", version = 1)]
+    #[event(name = "counted", version = 1, test = false)]
     struct Counted(i64);
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "labelled", version = 1)]
+    #[event(name = "labelled", version = 1, test = false)]
     struct Labelled(String);
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Events)]

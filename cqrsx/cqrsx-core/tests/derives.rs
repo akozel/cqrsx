@@ -38,13 +38,13 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[event(name = "SeatBooked", version = 1)]
+#[event(name = "SeatBooked", version = 1, test = false)]
 struct SeatBooked {
     seat: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[event(name = "Noted", version = 1)]
+#[event(name = "Noted", version = 1, test = false)]
 struct Noted {
     note: String,
 }
@@ -86,7 +86,7 @@ mod chain {
 
     /// Version 1, stored as `TicketSold`: the price in whole euros.
     #[derive(Debug, Clone, PartialEq, Deserialize)]
-    #[event(name = "TicketSold", version = 1)]
+    #[event(name = "TicketSold", version = 1, test = false)]
     pub(super) struct SeatBookedV1 {
         pub(super) seat: String,
         pub(super) price: u32,
@@ -94,7 +94,7 @@ mod chain {
 
     /// Version 2: the price in cents.
     #[derive(Debug, Clone, PartialEq, Deserialize)]
-    #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+    #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1, test = false)]
     pub(super) struct SeatBookedV2 {
         pub(super) seat: String,
         pub(super) price_cents: u64,
@@ -112,7 +112,7 @@ mod chain {
     /// Version 3, the current one: the seat as its row and number. A seat that does not parse becomes row `?`,
     /// number 0: the step is total.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "SeatBooked", version = 3, previous = SeatBookedV2)]
+    #[event(name = "SeatBooked", version = 3, previous = SeatBookedV2, test = false)]
     pub(super) struct SeatBooked {
         pub(super) row: char,
         pub(super) number: u8,
@@ -140,13 +140,13 @@ mod chain {
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "ConcertAnnounced", version = 1)]
+    #[event(name = "ConcertAnnounced", version = 1, test = false)]
     pub(super) struct ConcertAnnounced {
         pub(super) artist: String,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "BookingCancelled", version = 1)]
+    #[event(name = "BookingCancelled", version = 1, test = false)]
     pub(super) struct BookingCancelled {
         pub(super) seat: String,
     }
@@ -182,15 +182,15 @@ mod chain {
 
     /// Event types that are not a struct with fields: a unit struct, a tuple struct, an enum.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "DoorsOpened", version = 1)]
+    #[event(name = "DoorsOpened", version = 1, test = false)]
     pub(super) struct DoorsOpened;
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "Delta", version = 1)]
+    #[event(name = "Delta", version = 1, test = false)]
     pub(super) struct Delta(pub(super) i64);
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "Access", version = 1)]
+    #[event(name = "Access", version = 1, test = false)]
     pub(super) enum Access {
         Granted,
         Refused { reason: String },
@@ -205,7 +205,7 @@ mod chain {
 
     /// A field removed from an event without a new version: `Noted` once had `author`; the stored JSON still has it.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "Noted", version = 1)]
+    #[event(name = "Noted", version = 1, test = false)]
     pub(super) struct Noted {
         pub(super) text: String,
         /// Added later with a default: an old stored event has no such key.
@@ -215,7 +215,7 @@ mod chain {
 
     /// What a node of an older release still has: the field the newer release removed is required here.
     #[derive(Debug, Clone, PartialEq, Deserialize)]
-    #[event(name = "Noted", version = 1)]
+    #[event(name = "Noted", version = 1, test = false)]
     pub(super) struct NotedWithAuthor {
         pub(super) text: String,
         pub(super) author: String,
@@ -224,13 +224,13 @@ mod chain {
     /// A new field that the old payload does not have and its envelope does: the hall, when the doors were closed and
     /// in which shift.
     #[derive(Debug, Clone, PartialEq, Deserialize)]
-    #[event(name = "DoorsClosed", version = 1)]
+    #[event(name = "DoorsClosed", version = 1, test = false)]
     pub(super) struct DoorsClosedV1 {
         pub(super) by: String,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "DoorsClosed", version = 2, previous = DoorsClosedV1)]
+    #[event(name = "DoorsClosed", version = 2, previous = DoorsClosedV1, test = false)]
     pub(super) struct DoorsClosed {
         pub(super) by: String,
         pub(super) hall: String,
@@ -582,7 +582,7 @@ fn a_derived_task_has_its_format_and_publishes() {
 mod above_the_derives {
     use serde::{Deserialize, Serialize};
 
-    #[cqrsx_core::domain::event::event(name = "SeatMoved", version = 1)]
+    #[cqrsx_core::domain::event::event(name = "SeatMoved", version = 1, test = false)]
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     #[serde(rename_all = "camelCase")]
     pub(super) struct SeatMoved {

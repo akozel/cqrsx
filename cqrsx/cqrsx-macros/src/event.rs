@@ -1,9 +1,10 @@
-//! `#[event(…)]`: the stored name, version and format chain of one event type; `#[derive(Events)]`: an aggregate's
-//! enum of events, stored as the JSON of each variant's struct and decoded by the stored format.
-use crate::attribute::{Pairs, not_empty, once, required};
+//! `#[event(…)]`: the stored name, version and format chain of one event type, and the test of its sample that the
+//! type requires; `#[derive(Events)]`: an aggregate's enum of events, stored as the JSON of each variant's struct and
+//! decoded by the stored format.
+use crate::attribute::{Off, Pairs, not_empty, once, required, required_test};
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
-use syn::{Data, DeriveInput, Error, Fields, Generics, Ident, Type};
+use syn::{Data, DeriveInput, Error, Fields, Generics, Ident, Path, Type, parse_quote};
 
 /// Whether a type has parameters of any kind or a `where` clause.
 fn has_parameters(generics: &Generics) -> bool {
@@ -12,13 +13,17 @@ fn has_parameters(generics: &Generics) -> bool {
 
 /// `impl ::cqrsx_core::domain::event::Event` for the type `input` from the `arguments` of its
 /// `#[event(name = "…", version = N)]` and, for a later version, `previous = Type`: the constants, the formats the
-/// type reads and how it decodes them.
+/// type reads and how it decodes them. Next to it, a reference to the test of the sample of the type: `test = path` of
+/// the arguments, `tests::event_sample` by default; and for a later version, to the test of its upcast,
+/// `tests::event_upcast`. `test = false` requires neither. The references are compiled with the tests only, where they
+/// fail when a test is not written.
 pub(crate) fn expand_event(arguments: TokenStream, input: &DeriveInput) -> syn::Result<TokenStream> {
     once(&input.attrs, "event")?;
-    let attribute = Pairs::parse_arguments(arguments, "event", &["name", "version", "previous"])?;
+    let attribute = Pairs::parse_arguments(arguments, "event", &["name", "version", "previous", "test"])?;
     let name = required(attribute.string("name")?, "event", "name")?;
     let version = required(attribute.integer("version")?, "event", "version")?;
     let previous = attribute.type_of("previous")?;
+    let test = attribute.test(parse_quote! { tests::event_sample }, Off::Allowed)?;
     let name = not_empty(name, "the event name must not be empty")?;
     if name.value().contains([';', '|']) {
         return Err(Error::new(name.span(), "the event name must not contain `;` or `|`"));
@@ -36,6 +41,12 @@ pub(crate) fn expand_event(arguments: TokenStream, input: &DeriveInput) -> syn::
     let number = Literal::i32_unsuffixed(number);
     let ident = &input.ident;
     let own = quote! { ::cqrsx_core::domain::event::EventFormat { event_type: #name, event_version: #number } };
+    let upcast: Option<Path> = test
+        .as_ref()
+        .and(previous.as_ref())
+        .map(|_| parse_quote! { tests::event_upcast });
+    let test = required_test(test.as_ref());
+    let upcast = required_test(upcast.as_ref());
     let Some(previous) = previous else {
         return Ok(quote! {
             #[automatically_derived]
@@ -59,6 +70,7 @@ pub(crate) fn expand_event(arguments: TokenStream, input: &DeriveInput) -> syn::
                 <#ident as ::cqrsx_core::domain::event::Event>::VERSION == 1,
                 "the first version of an event is 1"
             );
+            #test
         });
     };
     Ok(quote! {
@@ -94,6 +106,8 @@ pub(crate) fn expand_event(arguments: TokenStream, input: &DeriveInput) -> syn::
                 == <#ident as ::cqrsx_core::domain::event::Event>::VERSION,
             "the previous version of an event is exactly one less"
         );
+        #test
+        #upcast
     })
 }
 
@@ -276,8 +290,98 @@ mod tests {
                 <BookingCancelled as ::cqrsx_core::domain::event::Event>::VERSION == 1,
                 "the first version of an event is 1"
             );
+            #[cfg(test)]
+            const _: () = {
+                let _ = tests::event_sample;
+            };
         };
         assert_eq!(expanded.to_string(), expected.to_string());
+    }
+
+    /// The tail of an expansion after its `impl`: the checks of the chain and the reference to the test.
+    fn after_the_impl(input: DeriveInput) -> String {
+        let expanded = expand(input).unwrap().to_string();
+        let at = expanded.find("const _ :").unwrap_or_default();
+        expanded[at..].to_owned()
+    }
+
+    #[test]
+    fn the_test_of_the_sample_may_be_another_function_or_none_and_a_later_version_requires_the_test_of_its_upcast() {
+        let first = quote! {
+            const _: () = assert!(
+                <Booked as ::cqrsx_core::domain::event::Event>::VERSION == 1,
+                "the first version of an event is 1"
+            );
+        };
+        assert_eq!(
+            after_the_impl(parse_quote! {
+                #[event(test = self::checks::booked_sample, name = "Booked", version = 1)]
+                struct Booked;
+            }),
+            quote! {
+                #first
+                #[cfg(test)]
+                const _: () = {
+                    let _ = self::checks::booked_sample;
+                };
+            }
+            .to_string()
+        );
+        assert_eq!(
+            after_the_impl(parse_quote! { #[event(name = "Booked", version = 1, test = false)] struct Booked; }),
+            first.to_string()
+        );
+        let chain = quote! {
+            const _: () = assert!(
+                <BookedV1 as ::cqrsx_core::domain::event::Event>::VERSION + 1
+                    == <Booked as ::cqrsx_core::domain::event::Event>::VERSION,
+                "the previous version of an event is exactly one less"
+            );
+        };
+        assert_eq!(
+            after_the_impl(parse_quote! {
+                #[event(name = "Booked", version = 2, previous = BookedV1, test = checks::booked_sample)]
+                struct Booked;
+            }),
+            quote! {
+                #chain
+                #[cfg(test)]
+                const _: () = {
+                    let _ = checks::booked_sample;
+                };
+                #[cfg(test)]
+                const _: () = {
+                    let _ = tests::event_upcast;
+                };
+            }
+            .to_string(),
+            "the test of the upcast keeps its name"
+        );
+        assert_eq!(
+            after_the_impl(
+                parse_quote! { #[event(name = "Booked", version = 2, previous = BookedV1, test = false)] struct Booked; }
+            ),
+            chain.to_string()
+        );
+    }
+
+    #[test]
+    fn the_test_of_the_sample_is_the_path_of_a_function_or_false() {
+        let message = "`test` takes the path of a function or `false`";
+        for input in [
+            parse_quote! { #[event(name = "Booked", version = 1, test = true)] struct Booked; },
+            parse_quote! { #[event(name = "Booked", version = 1, test = "tests::sample")] struct Booked; },
+            parse_quote! { #[event(name = "Booked", version = 1, test = &tests::sample)] struct Booked; },
+            parse_quote! { #[event(name = "Booked", version = 1, test = <Booked as Checked>::sample)] struct Booked; },
+        ] {
+            assert_eq!(refusal(expand(input)), message);
+        }
+        assert_eq!(
+            refusal(expand(
+                parse_quote! { #[event(name = "Booked", version = 1, test = a, test = b)] struct Booked; }
+            )),
+            "`test` is given twice"
+        );
     }
 
     #[test]
@@ -324,6 +428,14 @@ mod tests {
                         == <SeatBooked as ::cqrsx_core::domain::event::Event>::VERSION,
                     "the previous version of an event is exactly one less"
                 );
+                #[cfg(test)]
+                const _: () = {
+                    let _ = tests::event_sample;
+                };
+                #[cfg(test)]
+                const _: () = {
+                    let _ = tests::event_upcast;
+                };
             };
             assert_eq!(expand(input).unwrap().to_string(), expected.to_string());
         }
@@ -378,7 +490,7 @@ mod tests {
     fn the_event_attribute_refuses_unknown_keys_repeated_keys_and_other_literals() {
         assert_eq!(
             refusal(expand(parse_quote! { #[event(name = "Booked", type = "x")] struct Booked; })),
-            "unknown key in `#[event]`: expected `name` or `version` or `previous`"
+            "unknown key in `#[event]`: expected `name` or `version` or `previous` or `test`"
         );
         assert_eq!(
             refusal(expand(

@@ -22,6 +22,15 @@ shows when the version is raised.
 version; it stands above or below the type's `#[derive(...)]`. `#[derive(Events)]` delegates the aggregate's event enum to the single event in each variant.
 A later version of an event names the one before it, `#[event(name = "...", version = 2, previous = SeatBookedV1)]`; the step between the two is a `From<SeatBookedV1>` that the application writes, and the chain is checked when it compiles. [Changing an event](https://github.com/akozel/cqrsx/blob/main/doc/site/changes/event.md) walks through a change step by step.
 
+Every version of an event requires the test of its sample, and a version with a `previous` also the test of its
+upcast: compiled with the tests only, `#[event]` names the functions `tests::event_sample` and `tests::event_upcast` of
+its module without calling them, so the tests do not compile until they are written and are `pub(super)`. They are
+ordinary `#[test]`s of the `mod tests` of the module. The test of the sample calls
+`cqrsx_core::testing::stored::assert_event_sample` for a version the code only reads and `assert_event_roundtrip` for
+the version the code writes; the test of the upcast calls `assert_event_upcast` with the sample of the previous
+version. `test = path` names another test of the sample; `test = false` requires neither, for the tests of cqrsx
+itself.
+
 ## Commands
 
 `#[derive(Command)]` on a struct gives a command the name an observer reports it by, the name of its type.

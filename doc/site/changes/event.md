@@ -56,3 +56,8 @@ the tasks know one version only:
 Never. The event store holds the events of version 1 for ever, so version 1 and its upcast stay in the code for
 ever. For the same reason a type of event is never removed or renamed, and the struct of an old version never
 reads more strictly than it did.
+
+## Contract test
+
+Every version has a test of its sample, and version 2 one more, of its upcast:
+[Testing a change](/changes/testing#an-event).

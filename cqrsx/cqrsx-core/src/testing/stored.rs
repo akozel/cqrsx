@@ -1,5 +1,5 @@
-//! Samples of what the journal and the queue store: the events of every format the code reads, the state a snapshot
-//! holds and the tasks of every format a handler is registered for. A sample is a type, a version and a payload, as a
+//! Samples of what the journal and the queue store: the events of every version, the state a snapshot holds and the
+//! tasks of every format a handler is registered for. A sample is a type, a version and a payload, as a
 //! row of the journal or of the queue keeps them; a failed check is a panic (`# Panics` of each function).
 #![allow(
     clippy::panic,
@@ -9,7 +9,7 @@ use crate::{
     domain::{
         aggregate::Aggregate,
         command::CommandId,
-        event::{DecodeError, EventFormat, Events, Stored},
+        event::{DecodeError, Event, EventFormat, Events, Stored},
     },
     journal::serialized_event::{SerializedEvent, decode_event},
     task::{
@@ -19,7 +19,7 @@ use crate::{
     },
 };
 use chrono::{SubsecRound, Utc};
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{collections::HashMap, fmt};
 use thiserror::Error;
@@ -28,60 +28,227 @@ use uuid::Uuid;
 /// The event the journal reads from a row stored as `event_type` v`event_version` with `payload`: through the
 /// chain of versions, as every reader of the journal gets it.
 pub fn stored_event<E: Events>(event_type: &str, event_version: i32, payload: &str) -> Result<E, DecodeError> {
+    let format = EventFormat {
+        event_type,
+        event_version,
+    };
+    under_the_envelope_of_a_sample(|stored| decode_event(format, payload, stored))
+}
+
+/// Runs `read` with the envelope of a sample: an empty aggregate id, the first sequence, nil command ids, recorded at
+/// the Unix epoch, no metadata.
+fn under_the_envelope_of_a_sample<T>(read: impl FnOnce(&Stored<'_>) -> T) -> T {
     let metadata = HashMap::new();
     let command_id = CommandId::from(Uuid::nil());
-    let stored = Stored {
+    read(&Stored {
         aggregate_id: "",
         sequence: 1,
         command_id,
         correlation_id: command_id,
         recorded_at: chrono::DateTime::UNIX_EPOCH,
         metadata: &metadata,
-    };
-    let format = EventFormat {
-        event_type,
-        event_version,
-    };
-    decode_event(format, payload, &stored)
+    })
 }
 
-/// Checks the samples of stored events of `E`, each a type, a version and a payload: every format `E` lists has a
-/// sample, every sample is of a format `E` reads, and every sample decodes.
+/// The format `E` writes: its name and its version.
+fn own_format<E: Event>() -> EventFormat<'static> {
+    EventFormat {
+        event_type: E::TYPE,
+        event_version: E::VERSION,
+    }
+}
+
+/// `payload` read as `E` from the stored `format`, through the chain of `E` and under the envelope of a sample.
+fn read_event_sample<E: Event>(format: EventFormat<'_>, payload: &str) -> E {
+    under_the_envelope_of_a_sample(|stored| E::decode(format, payload, stored)).unwrap_or_else(|error| {
+        panic!(
+            "the sample of {} v{} does not decode as {}: {error}\nstored events never change: \
+             restore the struct of this version and write the change as a new version",
+            format.event_type,
+            format.event_version,
+            std::any::type_name::<E>(),
+        )
+    })
+}
+
+/// Checks the sample of a version of an event: the JSON `sample`, stored under the name and the version of `E`,
+/// decodes as `E`. The test of a version the code only reads (a `previous` of another version) calls it.
+///
+/// A type under `#[event(name = "…", version = N)]` requires the test of its sample: the function `event_sample` of the
+/// `mod tests` of its module, `pub(super)` so that the module sees it (or the function its `test = path` names). The
+/// sample is written with the version and never changes after it, as the stored events of that version never do.
 ///
 /// # Panics
-/// Naming the formats without a sample, the samples of unknown formats and the samples that do not decode.
-pub fn assert_every_format_has_a_sample<E: Events>(samples: &[(&str, i32, &str)]) {
-    let mut violations: Vec<String> = Vec::new();
-    for format in E::FORMATS {
-        let has_sample = samples
-            .iter()
-            .any(|(event_type, event_version, _)| *event_type == format.event_type && *event_version == format.event_version);
-        if !has_sample {
-            violations.push(format!(
-                "no sample of the format {} v{}",
-                format.event_type, format.event_version
-            ));
-        }
-    }
-    for (event_type, event_version, payload) in samples {
-        let format = EventFormat {
-            event_type,
-            event_version: *event_version,
-        };
-        if !E::FORMATS.is_empty() && !E::FORMATS.contains(&format) {
-            violations.push(format!(
-                "the sample {event_type} v{event_version} is of a format the events do not read"
-            ));
-        } else if let Err(error) = stored_event::<E>(event_type, *event_version, payload) {
-            violations.push(format!("the sample {event_type} v{event_version} does not decode: {error}"));
-        }
-    }
-    if !violations.is_empty() {
+/// When the sample does not decode: the struct of a version changed after events of it were stored.
+///
+/// # Examples
+/// ```
+/// use cqrsx_core::domain::event::event;
+/// use serde::Deserialize;
+///
+/// #[derive(Debug, PartialEq, Deserialize)]
+/// #[event(name = "SeatBooked", version = 1)]
+/// pub struct SeatBookedV1 {
+///     seat: String,
+///     price: u32,
+/// }
+///
+/// #[cfg(test)]
+/// pub(crate) mod tests {
+///     use super::SeatBookedV1;
+///     use cqrsx_core::testing::stored::assert_event_sample;
+///
+///     pub(crate) const SAMPLE_V1: &str = r#"{"seat":"B4","price":80}"#;
+///
+///     #[test]
+///     pub(super) fn event_sample() {
+///         assert_event_sample::<SeatBookedV1>(SAMPLE_V1);
+///     }
+/// }
+/// # cqrsx_core::testing::stored::assert_event_sample::<SeatBookedV1>(r#"{"seat":"B4","price":80}"#);
+/// ```
+#[allow(
+    clippy::test_attr_in_doctest,
+    reason = "the example is the test module an application writes next to its event"
+)]
+pub fn assert_event_sample<E: Event>(sample: &str) {
+    read_event_sample::<E>(own_format::<E>(), sample);
+}
+
+/// Checks the round trip of the sample of the version of an event the code writes: the JSON `sample` decodes as `E`
+/// ([`assert_event_sample`]), and the event read from it is written again as the same JSON, whatever the order of
+/// its keys. The test `event_sample` of the current version of an event calls it.
+///
+/// # Panics
+/// When the sample does not decode, or when the event is written as another JSON: the struct changed (a field added
+/// with a default, renamed, skipped) and the version did not.
+///
+/// # Examples
+/// ```
+/// use cqrsx_core::domain::event::event;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Debug, PartialEq, Serialize, Deserialize)]
+/// #[event(name = "ConcertAnnounced", version = 1)]
+/// pub struct ConcertAnnounced {
+///     artist: String,
+/// }
+///
+/// #[cfg(test)]
+/// mod tests {
+///     use super::ConcertAnnounced;
+///     use cqrsx_core::testing::stored::assert_event_roundtrip;
+///
+///     #[test]
+///     pub(super) fn event_sample() {
+///         assert_event_roundtrip::<ConcertAnnounced>(r#"{"artist":"Radiohead"}"#);
+///     }
+/// }
+/// # cqrsx_core::testing::stored::assert_event_roundtrip::<ConcertAnnounced>(r#"{"artist":"Radiohead"}"#);
+/// ```
+#[allow(
+    clippy::test_attr_in_doctest,
+    reason = "the example is the test module an application writes next to its event"
+)]
+pub fn assert_event_roundtrip<E: Event + Serialize>(sample: &str) {
+    let expected: Value = serde_json::from_str(sample).unwrap_or_else(|error| panic!("the sample is not JSON: {error}"));
+    let event = read_event_sample::<E>(own_format::<E>(), sample);
+    let written = serde_json::to_value(&event)
+        .unwrap_or_else(|error| panic!("the event {} v{} does not encode to JSON: {error}", E::TYPE, E::VERSION));
+    assert!(
+        written == expected,
+        "the event {} v{} read from its sample is written as another JSON.\nsample:  {expected}\nwritten: {written}\n\
+         the struct of the event changed and its version did not: write the change as a new version",
+        E::TYPE,
+        E::VERSION,
+    );
+}
+
+/// Checks the upcast from the previous version of an event: the sample `previous`, stored under the previous format of
+/// the chain of `E`, reads through the step as the same event as the sample `sample` of `E`. Both are read under the
+/// envelope of a sample (recorded at the Unix epoch, no metadata): a step that reads the envelope gets that.
+///
+/// A type under `#[event(…, previous = Type)]` requires the test of its upcast that calls it: the function
+/// `event_upcast` of the `mod tests` of its module, `pub(super)`. The sample of the previous version is the one its own
+/// test `event_sample` checks. Each step of a chain is checked once, in the module of the version it leads to.
+///
+/// # Panics
+/// When `E` has no previous version, when a sample does not decode, or when the two events differ: the step does not
+/// bring the previous version to the meaning of the current one, or the samples are not of one fact.
+///
+/// # Examples
+/// ```
+/// use cqrsx_core::domain::event::event;
+/// use serde::{Deserialize, Serialize};
+///
+/// #[derive(Debug, PartialEq, Deserialize)]
+/// #[event(name = "SeatBooked", version = 1)]
+/// pub struct SeatBookedV1 {
+///     seat: String,
+///     price: u32,
+/// }
+///
+/// #[derive(Debug, PartialEq, Serialize, Deserialize)]
+/// #[event(name = "SeatBooked", version = 2, previous = SeatBookedV1)]
+/// pub struct SeatBooked {
+///     seat: String,
+///     price_cents: u64,
+/// }
+///
+/// impl From<SeatBookedV1> for SeatBooked {
+///     fn from(v1: SeatBookedV1) -> Self {
+///         Self { seat: v1.seat, price_cents: u64::from(v1.price) * 100 }
+///     }
+/// }
+///
+/// #[cfg(test)]
+/// mod tests {
+///     use super::SeatBooked;
+///     use cqrsx_core::testing::stored::{assert_event_roundtrip, assert_event_upcast};
+///
+///     const SAMPLE_V1: &str = r#"{"seat":"B4","price":80}"#; // the sample of the test of version 1
+///     const SAMPLE_V2: &str = r#"{"seat":"B4","price_cents":8000}"#;
+///
+///     #[test]
+///     pub(super) fn event_sample() {
+///         assert_event_roundtrip::<SeatBooked>(SAMPLE_V2);
+///     }
+///
+///     #[test]
+///     pub(super) fn event_upcast() {
+///         // 80 euros are 8000 cents.
+///         assert_event_upcast::<SeatBooked>(SAMPLE_V1, SAMPLE_V2);
+///     }
+/// }
+/// # cqrsx_core::testing::stored::assert_event_upcast::<SeatBooked>(
+/// #     r#"{"seat":"B4","price":80}"#,
+/// #     r#"{"seat":"B4","price_cents":8000}"#,
+/// # );
+/// ```
+#[allow(
+    clippy::test_attr_in_doctest,
+    reason = "the example is the test module an application writes next to its event"
+)]
+pub fn assert_event_upcast<E: Event + PartialEq + fmt::Debug>(previous: &str, sample: &str) {
+    let [.., before, _] = E::FORMATS else {
         panic!(
-            "the samples of the stored events do not fit the events:\n{}",
-            violations.join("\n")
-        );
-    }
+            "{} v{} has no previous version: an upcast is checked on a version that names its `previous`",
+            E::TYPE,
+            E::VERSION
+        )
+    };
+    let stepped = read_event_sample::<E>(*before, previous);
+    let current = read_event_sample::<E>(own_format::<E>(), sample);
+    assert!(
+        stepped == current,
+        "the sample of {} v{} reads through the step as another event than the sample of {} v{}.\nstepped: \
+         {stepped:?}\nsample:  {current:?}\nthe step does not keep the meaning of the previous version, or the two \
+         samples are not of one fact",
+        before.event_type,
+        before.event_version,
+        E::TYPE,
+        E::VERSION,
+    );
 }
 
 /// The samples as the rows of the journal of the aggregate `aggregate_id` of type `A`, numbered from 1, each under a
@@ -413,14 +580,14 @@ mod tests {
                 use super::*;
 
                 #[derive(Debug, Clone, PartialEq, Deserialize)]
-                #[event(name = "Paid", version = 1)]
+                #[event(name = "Paid", version = 1, test = false)]
                 pub struct PaidV1 {
                     pub till: String,
                     pub amount: i64,
                 }
 
                 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-                #[event(name = "Paid", version = 2, previous = PaidV1)]
+                #[event(name = "Paid", version = 2, previous = PaidV1, test = false)]
                 pub struct Paid {
                     pub till: String,
                     pub cents: i64,
@@ -436,7 +603,7 @@ mod tests {
                 }
 
                 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-                #[event(name = "Refunded", version = 1)]
+                #[event(name = "Refunded", version = 1, test = false)]
                 pub struct Refunded {
                     pub till: String,
                     pub cents: i64,
@@ -496,6 +663,8 @@ mod tests {
     const REFUNDED_V1: &str = r#"{"till":"a","cents":100}"#;
     const SAMPLES: [(&str, i32, &str); 3] = [("Paid", 1, PAID_V1), ("Paid", 2, PAID_V2), ("Refunded", 1, REFUNDED_V1)];
 
+    const NOTED: &str = r#"{"Noted":{"text":"hello"}}"#;
+
     /// Events written by hand: no list of formats.
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     enum Note {
@@ -510,8 +679,6 @@ mod tests {
             1
         }
     }
-
-    const NOTED: &str = r#"{"Noted":{"text":"hello"}}"#;
 
     /// A state that does not read what it writes: a field is skipped on reading.
     #[derive(Debug, Default, Serialize, Deserialize)]
@@ -587,65 +754,103 @@ mod tests {
     }
 
     #[test]
-    fn every_listed_format_with_a_sample_passes() {
-        assert_every_format_has_a_sample::<TillEvent>(&SAMPLES);
+    fn the_sample_of_a_version_reads_as_its_struct() {
+        assert_event_sample::<current::PaidV1>(PAID_V1);
+        assert_event_sample::<Paid>(PAID_V2);
+        assert_event_sample::<current::Refunded>(REFUNDED_V1);
     }
 
     #[test]
-    #[should_panic(expected = "no sample of the format Paid v2")]
-    fn a_format_without_a_sample_is_named() {
-        assert_every_format_has_a_sample::<TillEvent>(&[("Paid", 1, PAID_V1), ("Refunded", 1, REFUNDED_V1)]);
+    fn a_sample_is_read_as_the_version_of_its_struct_only() {
+        let message = panic_message(|| assert_event_sample::<Paid>(PAID_V1));
+        assert!(message.starts_with("the sample of Paid v2 does not decode as "), "{message}");
     }
 
     #[test]
-    #[should_panic(expected = "the sample Paid v3 is of a format the events do not read")]
-    fn a_sample_of_a_format_the_events_do_not_read_is_named() {
-        assert_every_format_has_a_sample::<TillEvent>(&[
-            ("Paid", 1, PAID_V1),
-            ("Paid", 2, PAID_V2),
-            ("Paid", 3, PAID_V2),
-            ("Refunded", 1, REFUNDED_V1),
-        ]);
+    #[should_panic(
+        expected = "PaidV1: the payload of Paid v1 does not decode: missing field `amount` at line 1 column 12\n\
+                    stored events never change: restore the struct of this version and write the change as a new version"
+    )]
+    fn a_sample_that_does_not_decode_says_that_stored_events_never_change() {
+        assert_event_sample::<current::PaidV1>(r#"{"till":"a"}"#);
     }
 
-    #[test]
-    #[should_panic(expected = "the sample Paid v1 does not decode: the payload of Paid v1 does not decode")]
-    fn a_sample_that_does_not_decode_is_named_with_its_format() {
-        assert_every_format_has_a_sample::<TillEvent>(&[
-            ("Paid", 1, r#"{"till":"a"}"#),
-            ("Paid", 2, PAID_V2),
-            ("Refunded", 1, REFUNDED_V1),
-        ]);
+    /// A payment with a field added later, with a default: the old sample reads, and the event writes another JSON.
+    #[derive(Debug, Serialize, Deserialize)]
+    #[event(name = "Tipped", version = 1, test = false)]
+    struct Tipped {
+        till: String,
+        cents: i64,
+        #[serde(default)]
+        note: String,
     }
 
-    #[test]
-    fn every_failed_sample_is_named_in_one_run() {
-        let message = panic_message(|| {
-            assert_every_format_has_a_sample::<TillEvent>(&[
-                ("Paid", 1, r#"{"till":"a"}"#),
-                ("Paid", 3, PAID_V2),
-                ("Refunded", 1, REFUNDED_V1),
-            ]);
-        });
-        for line in [
-            "no sample of the format Paid v2",
-            "the sample Paid v3 is of a format the events do not read",
-            "the sample Paid v1 does not decode: ",
-        ] {
-            assert!(message.contains(line), "`{line}` is not in:\n{message}");
+    /// An event that does not encode.
+    #[derive(Debug, Deserialize)]
+    #[event(name = "Unencodable", version = 1, test = false)]
+    struct UnencodableEvent {}
+
+    impl Serialize for UnencodableEvent {
+        fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+            Err(serde::ser::Error::custom("never written"))
         }
     }
 
     #[test]
-    fn events_written_by_hand_need_no_sample_per_format_and_their_samples_decode() {
-        assert_every_format_has_a_sample::<Note>(&[]);
-        assert_every_format_has_a_sample::<Note>(&[("Noted", 1, NOTED)]);
-        let message = panic_message(|| assert_every_format_has_a_sample::<Note>(&[("Noted", 2, NOTED)]));
-        assert!(message.contains("the sample Noted v2 does not decode: "), "{message}");
-        assert!(
-            !message.contains("do not read") && !message.contains("no sample"),
-            "{message}"
+    fn the_sample_makes_a_round_trip_whatever_the_order_of_its_keys() {
+        assert_event_roundtrip::<Paid>(PAID_V2);
+        assert_event_roundtrip::<Paid>(r#"{ "cents": 100, "till": "a" }"#);
+    }
+
+    #[test]
+    fn a_field_added_with_a_default_is_another_json_written() {
+        assert_event_sample::<Tipped>(PAID_V2);
+        let message = panic_message(|| assert_event_roundtrip::<Tipped>(PAID_V2));
+        assert_eq!(
+            message,
+            "the event Tipped v1 read from its sample is written as another JSON.\n\
+             sample:  {\"till\":\"a\",\"cents\":100}\nwritten: {\"till\":\"a\",\"cents\":100,\"note\":\"\"}\n\
+             the struct of the event changed and its version did not: write the change as a new version"
         );
+    }
+
+    #[test]
+    fn a_round_trip_of_a_sample_that_is_not_json_or_does_not_decode_or_encode_is_named() {
+        let message = panic_message(|| assert_event_roundtrip::<Paid>("{"));
+        assert!(message.starts_with("the sample is not JSON: "), "{message}");
+        let message = panic_message(|| assert_event_roundtrip::<Paid>(PAID_V1));
+        assert!(message.starts_with("the sample of Paid v2 does not decode as "), "{message}");
+        let message = panic_message(|| assert_event_roundtrip::<UnencodableEvent>("{}"));
+        assert_eq!(message, "the event Unencodable v1 does not encode to JSON: never written");
+    }
+
+    #[test]
+    fn the_upcast_reads_the_sample_of_the_previous_version_as_the_sample_of_the_current_one() {
+        assert_event_upcast::<Paid>(PAID_V1, PAID_V2);
+    }
+
+    #[test]
+    fn another_step_is_another_event_and_both_are_shown() {
+        let message = panic_message(|| assert_event_upcast::<other_step::Paid>(PAID_V1, PAID_V2));
+        assert_eq!(
+            message,
+            "the sample of Paid v1 reads through the step as another event than the sample of Paid v2.\n\
+             stepped: Paid { till: \"a\", cents: 10 }\nsample:  Paid { till: \"a\", cents: 100 }\n\
+             the step does not keep the meaning of the previous version, or the two samples are not of one fact"
+        );
+    }
+
+    #[test]
+    fn an_upcast_is_checked_on_a_version_with_a_previous_one_and_samples_that_decode() {
+        let message = panic_message(|| assert_event_upcast::<current::Refunded>(REFUNDED_V1, REFUNDED_V1));
+        assert_eq!(
+            message,
+            "Refunded v1 has no previous version: an upcast is checked on a version that names its `previous`"
+        );
+        let message = panic_message(|| assert_event_upcast::<Paid>(PAID_V2, PAID_V2));
+        assert!(message.starts_with("the sample of Paid v1 does not decode as "), "{message}");
+        let message = panic_message(|| assert_event_upcast::<Paid>(PAID_V1, PAID_V1));
+        assert!(message.starts_with("the sample of Paid v2 does not decode as "), "{message}");
     }
 
     #[test]

@@ -81,12 +81,12 @@ mod tests {
     use std::collections::{BTreeSet, HashMap};
 
     #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
-    #[event(name = "seat_booked", version = 1)]
+    #[event(name = "seat_booked", version = 1, test = false)]
     struct SeatBookedV1 {
         seat: String,
     }
     #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-    #[event(name = "seat_booked", version = 2, previous = SeatBookedV1)]
+    #[event(name = "seat_booked", version = 2, previous = SeatBookedV1, test = false)]
     struct SeatBooked {
         seat: String,
         row: u32,
@@ -97,7 +97,7 @@ mod tests {
         }
     }
     #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-    #[event(name = "show_opened", version = 1)]
+    #[event(name = "show_opened", version = 1, test = false)]
     struct ShowOpened {
         title: String,
     }

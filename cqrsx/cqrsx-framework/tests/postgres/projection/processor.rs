@@ -450,11 +450,11 @@ async fn two_processors_share_one_checkpoint_one_works_the_other_waits() {
 
 /// The delta of the next release of the code: version 2, `{"value": n}`; it reads the version before.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-#[event(name = "delta", version = 1)]
+#[event(name = "delta", version = 1, test = false)]
 struct DeltaV1(i32);
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[event(name = "delta", version = 2, previous = DeltaV1)]
+#[event(name = "delta", version = 2, previous = DeltaV1, test = false)]
 struct DeltaV2 {
     value: i32,
 }

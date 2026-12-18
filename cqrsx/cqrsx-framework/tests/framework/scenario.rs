@@ -8,7 +8,7 @@ use cqrsx_core::{
     domain::command::CommandId,
     journal::{repository::EventRepository, serialized_event::SerializedEvent, snapshot::SerializedSnapshot},
     memory::task_queue::TaskStatus,
-    testing::stored::{assert_every_format_has_a_sample, assert_snapshot_sample, stored_history},
+    testing::stored::{assert_event_roundtrip, assert_event_sample, assert_snapshot_sample, stored_history},
 };
 #[cfg(feature = "operation-utils")]
 use cqrsx_framework::views::ViewsError;
@@ -378,7 +378,8 @@ const SEAT_BOOKED_V2: &str = r#"{"seat":"A2","fan":"panda","booking_id":"0000000
 /// release and its snapshot are put in the journal, the samples of the formats and of the state are checked.
 #[tokio::test]
 async fn a_stored_history_and_a_snapshot_of_the_old_release_are_read_through_the_test_tools() {
-    assert_every_format_has_a_sample::<ShowEvent>(&[("seat_booked", 1, SEAT_BOOKED_V1), ("seat_booked", 2, SEAT_BOOKED_V2)]);
+    assert_event_sample::<SeatBookedV1>(SEAT_BOOKED_V1);
+    assert_event_roundtrip::<SeatBooked>(SEAT_BOOKED_V2);
     assert_snapshot_sample::<Show>(
         Show::STATE_VERSION,
         &[("seat_booked", 1, SEAT_BOOKED_V1), ("seat_booked", 2, SEAT_BOOKED_V2)],

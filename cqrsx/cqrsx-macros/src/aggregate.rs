@@ -1,9 +1,9 @@
 //! `#[aggregate(name = "…", version = N)]`: the stored name of an aggregate, the version of its state, and the test of
 //! the sample of its snapshot that the aggregate requires.
-use crate::attribute::{Pairs, not_empty, once, required};
+use crate::attribute::{Off, Pairs, not_empty, once, required, required_test};
 use proc_macro2::{Literal, TokenStream};
 use quote::quote;
-use syn::{Error, ImplItem, ItemImpl, Path, Type, parse_quote};
+use syn::{Error, ImplItem, ItemImpl, parse_quote};
 
 /// The `impl` of the aggregate `implementation` with `const TYPE: &'static str = "…";` and
 /// `const STATE_VERSION: i32 = N;` from the `arguments` of its `#[aggregate(name = "…", version = N)]`, and next to it
@@ -19,15 +19,11 @@ pub(crate) fn expand_aggregate(arguments: TokenStream, mut implementation: ItemI
     if number <= 0 {
         return Err(Error::new(version.span(), "the version of the state must be positive"));
     }
-    let not_a_path = "`test` takes the path of a function";
-    let test = attribute
-        .type_of("test")
-        .map_err(|error| Error::new(error.span(), not_a_path))?;
-    let test: Path = match test {
-        None => parse_quote! { tests::snapshot_sample },
-        Some(Type::Path(path)) if path.qself.is_none() => path.path,
-        Some(other) => return Err(Error::new_spanned(other, not_a_path)),
-    };
+    let test = required_test(
+        attribute
+            .test(parse_quote! { tests::snapshot_sample }, Off::Refused)?
+            .as_ref(),
+    );
     if !matches!(implementation.trait_, Some((None, _, _))) {
         return Err(Error::new_spanned(
             &implementation.self_ty,
@@ -50,15 +46,10 @@ pub(crate) fn expand_aggregate(arguments: TokenStream, mut implementation: ItemI
         parse_quote! { const STATE_VERSION: i32 = #number; },
     ];
     implementation.items.splice(0..0, constants);
-    // Names the test without calling it: a test that is not written, or that its module does not show (a function of
-    // `mod tests` without `pub(super)`), does not compile.
     Ok(quote! {
         #implementation
 
-        #[cfg(test)]
-        const _: () = {
-            let _ = #test;
-        };
+        #test
     })
 }
 
@@ -204,6 +195,10 @@ mod tests {
                 #[aggregate(name = "Concert", version = 2, test = <Concert as Checked>::state)]
                 impl Aggregate for Concert {}
             }),
+            path
+        );
+        assert_eq!(
+            refusal(parse_quote! { #[aggregate(name = "Concert", version = 2, test = false)] impl Aggregate for Concert {} }),
             path
         );
     }

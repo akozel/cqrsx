@@ -82,8 +82,15 @@ same change, and a changed decision edits its rule. Rust code style is `.claude/
     When that is wrong, the change is a new version.
 21. A struct of an old version holds primitives and types whose parsing never becomes stricter. A value type that
     validates when it is parsed (an id, a seat) may accept more later, never less: an old event must still parse.
-22. Every stored format has a sample of its JSON in the tests (`assert_every_format_has_a_sample`), added in the
-    release that adds the version; a test of a use case that starts from an old history stores a snapshot with it.
+22. Every version of an event has a sample of its JSON in the test `event_sample` of the `mod tests` of its module,
+    `pub(super)` (`#[event]` does not compile the tests without it; `test = false` is for the tests of cqrsx, not for
+    an application), written with the version and never changed after it. The test of a version the code only reads
+    calls `assert_event_sample`; its `mod tests` is `pub(crate)` and its sample a `pub(crate) const SAMPLE_V1`, named by
+    its version (`SAMPLE_V2` for version 2), so the name stays when the struct moves to a file of its own. The test
+    of the version the code writes calls `assert_event_roundtrip`. A version that names a `previous` also has the test
+    `event_upcast`, which calls `assert_event_upcast` with the samples of the previous version and of its own
+    (`SAMPLE_V1, SAMPLE_V2`): one fact in both, so every step is checked once, in the module of the version it leads
+    to. A test of a use case that starts from an old history stores a snapshot with it.
     The state of every aggregate has a sample of its snapshot: the test `snapshot_sample` of the `mod tests` of its
     module, `pub(super)`, which calls `assert_snapshot_sample` (`#[aggregate]` does not compile the tests without it).
     A changed sample means a raised `version`. Every format of a task a handler is registered for has a sample of its

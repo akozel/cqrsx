@@ -163,13 +163,13 @@ mod tests {
     use serde::{Deserialize, Serialize};
 
     #[derive(Debug, Clone, PartialEq, Deserialize)]
-    #[event(name = "boarded", version = 1)]
+    #[event(name = "boarded", version = 1, test = false)]
     struct BoardedV1 {
         gate: String,
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "boarded", version = 2, previous = BoardedV1)]
+    #[event(name = "boarded", version = 2, previous = BoardedV1, test = false)]
     struct Boarded {
         gate: String,
         row: u32,

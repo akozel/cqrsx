@@ -26,6 +26,6 @@ whose handler left.
 as another JSON.
 ```
 
-The test of [the history of release 1](/changes/testing#from-the-history-of-release-1) runs the old task on its
+The test of [the history of release 1](/changes/testing#the-history-of-release-1) runs the old task on its
 old handler: the ticket of seat E2, planned at €50, is recorded as 5000 cents. The price is the one the task
 carries, not the €50.90 of row E today.

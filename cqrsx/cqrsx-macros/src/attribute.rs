@@ -1,8 +1,9 @@
 //! The `key = value` arguments of the attributes (`#[event(name = "…", version = 1)]`, `#[rejection(code = "…")]`): a
 //! value is a literal or a type.
 use proc_macro2::{Span, TokenStream};
+use quote::quote;
 use syn::{
-    Attribute, Error, Lit, LitInt, LitStr, Type,
+    Attribute, Error, Lit, LitBool, LitInt, LitStr, Path, Type,
     meta::{ParseNestedMeta, parser},
     parse::Parser,
     spanned::Spanned,
@@ -97,6 +98,46 @@ impl Pairs {
             Some(other) => Err(Error::new(other.span(), format!("`{key}` takes a type"))),
         }
     }
+
+    /// The test an attribute requires, the function its `test` names: `default` when the key is not given, the path
+    /// of `test = path`, and none for `test = false` where `Off::Allowed`. Any other value is refused.
+    pub(crate) fn test(&self, default: Path, off: Off) -> syn::Result<Option<Path>> {
+        let refused = |span: Span| match off {
+            Off::Allowed => Error::new(span, "`test` takes the path of a function or `false`"),
+            Off::Refused => Error::new(span, "`test` takes the path of a function"),
+        };
+        match self.get("test") {
+            None => Ok(Some(default)),
+            Some(Value::Type(ty)) => match &**ty {
+                Type::Path(path) if path.qself.is_none() => Ok(Some(path.path.clone())),
+                other => Err(refused(other.span())),
+            },
+            Some(Value::Literal(Lit::Bool(LitBool { value: false, .. }))) if matches!(off, Off::Allowed) => Ok(None),
+            Some(other) => Err(refused(other.span())),
+        }
+    }
+}
+
+/// Names the test an attribute requires without calling it, compiled with the tests only: a test that is not written,
+/// or that its module does not show (a function of `mod tests` without `pub(super)`), does not compile. Nothing for
+/// `test = false`.
+pub(crate) fn required_test(test: Option<&Path>) -> TokenStream {
+    let Some(test) = test else {
+        return TokenStream::new();
+    };
+    quote! {
+        #[cfg(test)]
+        const _: () = {
+            let _ = #test;
+        };
+    }
+}
+
+/// Whether an attribute lets its required test be turned off by `test = false`.
+#[derive(Clone, Copy)]
+pub(crate) enum Off {
+    Allowed,
+    Refused,
 }
 
 /// `value`, refused with `message` when it is empty.

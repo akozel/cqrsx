@@ -24,7 +24,7 @@ pub price: u32,
 ```
 
 The version is raised whenever the state may differ for the same events: the type of the state changes, `apply`
-changes, an upcast is corrected. The [sample of the snapshot](/changes/testing#a-sample-of-every-stored-format)
+changes, an upcast is corrected. The [sample of the snapshot](/changes/testing#the-snapshot)
 changes with it.
 
 ## The snapshot

@@ -15,8 +15,8 @@ use cqrsx_core::{
     testing::{
         command_executor::TestCommandExecutor,
         stored::{
-            TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_snapshot_sample,
-            stored_event, stored_history, stored_task,
+            TaskSample, assert_event_roundtrip, assert_event_sample, assert_event_upcast, assert_every_task_format_has_a_sample,
+            assert_snapshot_sample, stored_event, stored_history, stored_task,
         },
     },
     worker::{TaskResult, handlers::TaskHandlers, task_handler},
@@ -29,8 +29,10 @@ const DELTA_V2: &str = "50";
 
 #[test]
 fn every_stored_format_of_the_ledger_reads_as_the_current_event() {
-    assert_every_format_has_a_sample::<LedgerEvent>(&[("delta", 1, DELTA_V1), ("delta", 2, DELTA_V2)]);
+    assert_event_sample::<DeltaV1>(DELTA_V1);
+    assert_event_roundtrip::<Delta>(DELTA_V2);
     // The meaning of the step: the amount of the first release is the value of the second.
+    assert_event_upcast::<Delta>(DELTA_V1, DELTA_V2);
     assert_eq!(
         stored_event::<LedgerEvent>("delta", 1, DELTA_V1).unwrap(),
         stored_event::<LedgerEvent>("delta", 2, DELTA_V2).unwrap(),
@@ -75,13 +77,13 @@ async fn a_history_of_the_old_release_with_its_snapshot_is_decided_by_the_new_me
 
 /// An event whose step reads the envelope of the row: the time and a metadata value of the stored event.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
-#[event(name = "DoorsClosed", version = 1)]
+#[event(name = "DoorsClosed", version = 1, test = false)]
 struct DoorsClosedV1 {
     by: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[event(name = "DoorsClosed", version = 2, previous = DoorsClosedV1)]
+#[event(name = "DoorsClosed", version = 2, previous = DoorsClosedV1, test = false)]
 struct DoorsClosed {
     by: String,
     at: DateTime<Utc>,

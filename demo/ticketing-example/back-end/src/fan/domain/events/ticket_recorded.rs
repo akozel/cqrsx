@@ -29,3 +29,22 @@ impl From<TicketRecordedV1> for TicketRecorded {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{TicketRecorded, v1::tests::SAMPLE_V1};
+    use cqrsx_core::testing::stored::{assert_event_roundtrip, assert_event_upcast};
+
+    const SAMPLE_V2: &str = r#"{"booking_id":"00000000-0000-0000-0000-000000000001","concert_id":"radiohead-2026-11-21","seat":"B4","price_cents":8000}"#;
+
+    #[test]
+    pub(super) fn event_sample() {
+        assert_event_roundtrip::<TicketRecorded>(SAMPLE_V2);
+    }
+
+    #[test]
+    pub(super) fn event_upcast() {
+        // 80 euros are 8000 cents.
+        assert_event_upcast::<TicketRecorded>(SAMPLE_V1, SAMPLE_V2);
+    }
+}

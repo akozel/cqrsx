@@ -32,3 +32,22 @@ impl From<TicketCancelledV1> for TicketCancelled {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{TicketCancelled, v1::tests::SAMPLE_V1};
+    use cqrsx_core::testing::stored::{assert_event_roundtrip, assert_event_upcast};
+
+    const SAMPLE_V2: &str = r#"{"booking_id":"00000000-0000-0000-0000-000000000001","cancellation_id":"00000000-0000-0000-0000-000000000002","concert_id":"radiohead-2026-11-21","seat":"B4","refund_cents":8000}"#;
+
+    #[test]
+    pub(super) fn event_sample() {
+        assert_event_roundtrip::<TicketCancelled>(SAMPLE_V2);
+    }
+
+    #[test]
+    pub(super) fn event_upcast() {
+        // A refund of 80 euros is 8000 cents.
+        assert_event_upcast::<TicketCancelled>(SAMPLE_V1, SAMPLE_V2);
+    }
+}

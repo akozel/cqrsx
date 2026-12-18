@@ -147,7 +147,7 @@ mod old_hall {
     use std::collections::BTreeMap;
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "SeatBooked", version = 1)]
+    #[event(name = "SeatBooked", version = 1, test = false)]
     pub struct SeatBooked {
         pub seat: String,
         pub fan: String,
@@ -196,13 +196,13 @@ mod new_hall {
     use std::collections::BTreeMap;
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "SeatBooked", version = 1)]
+    #[event(name = "SeatBooked", version = 1, test = false)]
     pub struct SeatBooked {
         pub seat: String,
         pub fan: String,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "SeatMoved", version = 1)]
+    #[event(name = "SeatMoved", version = 1, test = false)]
     pub struct SeatMoved {
         pub from: String,
         pub to: String,
@@ -363,16 +363,16 @@ mod euros {
     use std::collections::BTreeMap;
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "Paid", version = 1)]
+    #[event(name = "Paid", version = 1, test = false)]
     pub struct Paid {
         pub seat: String,
         pub euros: u64,
     }
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "Noted", version = 1)]
+    #[event(name = "Noted", version = 1, test = false)]
     pub struct Noted;
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-    #[event(name = "Refunded", version = 1)]
+    #[event(name = "Refunded", version = 1, test = false)]
     pub struct Refunded {
         pub seat: String,
         pub amount: u64,
@@ -438,13 +438,13 @@ macro_rules! ledger_release {
             use std::collections::BTreeMap;
 
             #[derive(Debug, Clone, PartialEq, Deserialize)]
-            #[event(name = "Paid", version = 1)]
+            #[event(name = "Paid", version = 1, test = false)]
             pub struct PaidInEuros {
                 pub seat: String,
                 pub euros: u64,
             }
             #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-            #[event(name = "Paid", version = 2, previous = PaidInEuros)]
+            #[event(name = "Paid", version = 2, previous = PaidInEuros, test = false)]
             pub struct Paid {
                 pub seat: String,
                 pub cents: u64,
@@ -458,10 +458,10 @@ macro_rules! ledger_release {
                 }
             }
             #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-            #[event(name = "Noted", version = 1)]
+            #[event(name = "Noted", version = 1, test = false)]
             pub struct Noted;
             #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-            #[event(name = "Refunded", version = 1)]
+            #[event(name = "Refunded", version = 1, test = false)]
             pub struct Refunded {
                 pub seat: String,
                 pub amount: u64,

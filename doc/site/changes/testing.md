@@ -9,29 +9,45 @@ The tests of Getting started start from nothing. The tests of a change start fro
 **sample** is the JSON of one stored thing, written by hand and never made from the code: the code may change,
 the sample may not.
 
+A change is tested twice: every stored format against its sample, and the whole release over the data release 1
+left.
+
+## Contract tests
+
+Every stored format has a sample. Release 2 passes the tests of the samples; the other slides are the
+mistakes they catch:
+
 <ShapeChange scene="samples" />
 
-## A sample of every stored format
+### An event
 
-One test lists the samples of the events of an aggregate. The test fails for a format without a sample and for a
-sample the code no longer reads:
+Every version of an event has the test of its sample in its own module, and `#[event]` does not let the tests
+compile without it. The test of version 1, in `v1.rs`, checks that its sample reads. Version 2 names a `previous`,
+so it has two tests: its sample and its upcast.
 
-```scene demo/ticketing-example/back-end/tests/samples.rs
-@lines const SEAT_BOOKED_V1
-@lines const SEAT_BOOKED_V2
-@show fn every_format_of_the_concert_events_has_a_sample
+```scene demo/ticketing-example/back-end/src/concert/domain/events/seat_booked.rs
+@lines mod tests {
+@lines use super::{SeatBooked, v1::tests::SAMPLE_V1};
+@lines use cqrsx_core::testing::stored
+@lines const SAMPLE_V2
+@show pub(super) fn event_sample()
+@show pub(super) fn event_upcast()
 
-@line const SEAT_BOOKED_V1
-**An event of release 1 as the event store holds it.** It is added in the release that adds the version and never
-edited.
+@line const SAMPLE_V2
+**An event of release 2 as the event store holds it.** It is added with the version and never edited.
 
-@block assert_every_format_has_a_sample::<ConcertEvent>
-**Every format the code lists**, each with its sample.
+@line assert_event_roundtrip::<
+**It reads, and is written back as the same JSON**: a struct changed without a new version fails here.
+
+@line assert_event_upcast::<
+**The sample of version 1 reads through the upcast as the same booking**: 80 euros are 8000 cents.
 ```
 
-The state of an aggregate has a sample too: the JSON of a snapshot, compared with what the sample events fold
-into. It lies next to the aggregate, in the tests of its module, and `#[aggregate]` does not let the tests compile
-without it ([The snapshot](/getting-started/aggregates#the-snapshot)):
+### The snapshot
+
+The sample of a snapshot is the JSON of the state, compared with what the sample events fold into. It lies next to
+the aggregate, in the tests of its module, and `#[aggregate]` does not let the tests compile without it
+([Contract test](/getting-started/aggregates#contract-test)):
 
 ```scene demo/ticketing-example/back-end/src/concert/domain/aggregate.rs
 @lines mod tests {
@@ -44,10 +60,13 @@ without it ([The snapshot](/getting-started/aggregates#the-snapshot)):
 **The version of the state.** A state that changes without a raised `version` fails here.
 ```
 
-## From the history of release 1
+## The release over the data of release 1
 
-One more test runs release 2 over the database release 1 left: its events, its snapshot and its task in the
-queue.
+One more test runs release 2 over the database release 1 left.
+
+### The history of release 1
+
+Its events, its snapshot and its task in the queue:
 
 ```scene demo/ticketing-example/back-end/tests/release.rs
 @lines let concert_rows = stored_history::<Concert>("metallica", METALLICA); .. .persist_with_tasks::<Concert>(&concert_rows[10..], None, &[pending_task()])
@@ -62,7 +81,7 @@ queue.
 **The eleventh event with its task**, which still waits.
 ```
 
-## A business requirement
+### A business requirement
 
 The same history carries the tests of the [business requirements](/changes/release-2#business-requirements) of
 the change. One of them: a refund returns what the fan paid. 🦖 Dino booked seat E1 at €50, and row E costs €50.90

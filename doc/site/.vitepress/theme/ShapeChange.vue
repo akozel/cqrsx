@@ -2,7 +2,8 @@
 // What is stored, the code that takes it, and what comes out: a row for every stored thing, the stored shape on the
 // left as the database (or a test) holds it, the result on the right. The rows keep their places; a slide changes what
 // stands in them. The values are those of the example: the history of `metallica` (tests/release.rs), the samples
-// (tests/samples.rs), the hall of release 1 (concert_hall.rs) and the walk-through of the README.
+// (the tests of the event modules and tests/samples.rs), the hall of release 1 (concert_hall.rs) and the walk-through
+// of the README.
 import { computed, ref } from 'vue'
 import OperationBar from './OperationBar.vue'
 
@@ -240,8 +241,8 @@ const SCENES: Record<string, Scene> = {
       },
       {
         button: 'A VERSION WITHOUT A SAMPLE',
-        rows: [READS_E1, { stored: { head: 'SeatBooked · 2', body: 'no sample', tone: 'grey', ghost: true }, by: '', got: bad('SeatBooked', 'a format without a sample') }, READS_STATE, READS_T1],
-        note: '<b>A version was added without its sample.</b> The test names the format: a sample is added in the release that adds the version.',
+        rows: [READS_E1, { stored: { head: 'SeatBooked · 2', body: 'no sample', tone: 'grey', ghost: true }, by: '', got: bad('SeatBooked', 'the tests do not compile') }, READS_STATE, READS_T1],
+        note: '<b>A version was added without its sample.</b> The tests do not compile: <code>#[event]</code> names the test of the sample the version lacks.',
       },
     ],
   },

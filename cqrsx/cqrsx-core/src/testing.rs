@@ -10,15 +10,17 @@
 //! task queue [`MemoryTaskQueue`](crate::memory::task_queue::MemoryTaskQueue), and the framework in memory
 //! (`cqrsx_framework::Cqrsx` with `event_store(InMemory)`) assembles all of them.
 //!
-//! The samples of what the journal and the queue store are written as a row keeps them, a type, a version and a payload,
-//! and checked without a store: [`stored::stored_event`] reads one through the chain of versions as every reader of the
-//! journal does, [`stored::assert_every_format_has_a_sample`] demands a decoding sample of every format the events list and
-//! of no other,
-//! [`stored::stored_history`] makes the rows of an aggregate's journal of them (for a journal in memory, beside the snapshot
-//! of an older release), and [`stored::assert_snapshot_sample`] checks that the events of such a history fold into the state a
-//! snapshot sample holds, which reads back as it was written. A task has no chain of versions, every format is read by a
-//! type of its own: [`stored::stored_task`] reads a sample as that type, by the decoder every task handler's adapter uses,
-//! and [`stored::assert_every_task_format_has_a_sample`] demands, of the formats the handlers are registered for
+//! The samples of what the journal and the queue store are checked without a store. Every version of an event has the
+//! test of its sample in its module, and a version with a `previous` the test of its upcast, which `#[event]` requires:
+//! [`stored::assert_event_sample`] checks that the stored JSON decodes as the struct of the version,
+//! [`stored::assert_event_roundtrip`] that the version the code writes is written as its sample, and
+//! [`stored::assert_event_upcast`] that the sample of the previous version reads through the step as the same event. A row of the journal is a type, a version and a payload: [`stored::stored_event`] reads one
+//! through the chain of versions as every reader of the journal does, [`stored::stored_history`] makes the rows of an
+//! aggregate's journal of such samples (for a journal in memory, beside the snapshot of an older release), and
+//! [`stored::assert_snapshot_sample`] checks that the events of such a history fold into the state a snapshot sample
+//! holds, which reads back as it was written. A task has no chain of versions, every format is read by a type of its own:
+//! [`stored::stored_task`] reads a sample as that type, by the decoder every task handler's adapter uses, and
+//! [`stored::assert_every_task_format_has_a_sample`] demands, of the formats the handlers are registered for
 //! (`TaskDispatcher::formats`), a [`stored::TaskSample`] of each and of no other, which decodes and reads back, written
 //! again, as the same JSON.
 //!
@@ -86,8 +88,8 @@
 //! use cqrsx_core::{
 //!     task::format::TaskFormat,
 //!     testing::stored::{
-//!         TaskSample, assert_every_format_has_a_sample, assert_every_task_format_has_a_sample, assert_snapshot_sample,
-//!         stored_event, stored_task,
+//!         TaskSample, assert_event_roundtrip, assert_event_sample, assert_event_upcast, assert_every_task_format_has_a_sample,
+//!         assert_snapshot_sample, stored_task,
 //!     },
 //! };
 //!
@@ -96,13 +98,12 @@
 //! const REFUND_V1: &str = r#"{"price":80}"#;
 //! const REFUND_V2: &str = r#"{"cents":8000}"#;
 //!
-//! // Every format of the events has a sample, and every sample decodes.
-//! assert_every_format_has_a_sample::<ConcertEvent>(&[("SeatBooked", 1, SEAT_BOOKED_V1), ("SeatBooked", 2, SEAT_BOOKED_V2)]);
-//! // The meaning of the step: 80 euros are 8000 cents.
-//! assert_eq!(
-//!     stored_event::<ConcertEvent>("SeatBooked", 1, SEAT_BOOKED_V1).unwrap(),
-//!     stored_event::<ConcertEvent>("SeatBooked", 2, SEAT_BOOKED_V2).unwrap(),
-//! );
+//! // The test `event_sample` of each version: the stored JSON of version 1 decodes, and version 2, which the code
+//! // writes, makes a round trip; the test `event_upcast` of version 2: the upcast keeps the meaning of version 1, 80
+//! // euros are 8000 cents.
+//! assert_event_sample::<SeatBookedV1>(SEAT_BOOKED_V1);
+//! assert_event_roundtrip::<SeatBooked>(SEAT_BOOKED_V2);
+//! assert_event_upcast::<SeatBooked>(SEAT_BOOKED_V1, SEAT_BOOKED_V2);
 //! // The state a snapshot holds is what the stored events fold into.
 //! assert_snapshot_sample::<Concert>(1, &[("SeatBooked", 1, SEAT_BOOKED_V1)], r#"{"booked":{"B4":8000}}"#);
 //! // Every format a task handler is registered for has a sample that reads and reads back as it was written.
